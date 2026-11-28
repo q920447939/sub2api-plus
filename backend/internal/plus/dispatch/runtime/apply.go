@@ -172,7 +172,7 @@ func judge(c cand, cfg Config, rates []float64) (float64, string) {
 	if c.v.attempts >= cfg.MinSamples {
 		if ex := c.v.rate - medianWithout(rates, sort.SearchFloat64s(rates, c.v.rate)); ex >= cfg.DeadZone {
 			cp := max(c.base*(1-ex), floor)
-			limit(cp, fmt.Sprintf("最近 %d 秒失败率 %.0f%%，比同线路其他账号高 %.0f 个百分点，分配上限降至 %.1f%%", cfg.WindowSeconds, c.v.rate*100, ex*100, cp*100))
+			limit(cp, fmt.Sprintf("最近 %s的失败率 %.0f%%，比同线路其他账号高 %.0f 个百分点，分配上限降至 %.1f%%", lookText(c.v.span, cfg.WindowSeconds), c.v.rate*100, ex*100, cp*100))
 		}
 	}
 	return capv, why
