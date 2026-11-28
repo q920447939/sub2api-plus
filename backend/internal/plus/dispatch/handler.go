@@ -27,6 +27,8 @@ func (h *Handler) Register(admin *gin.RouterGroup) {
 	g.GET("/accounts/:id/probes/:item", h.probe)
 	g.POST("/accounts/:id/probes/:item/retest", h.retest)
 	g.POST("/accounts/:id/probes/:item/ignore", h.ignore)
+	g.POST("/accounts/:id/snooze", h.snooze)
+	g.POST("/accounts/:id/lock", h.lock)
 
 	g.GET("/weights/sheet", h.sheet)
 	g.POST("/weights/preview", h.sheetPreview)
@@ -51,6 +53,10 @@ func (h *Handler) Register(admin *gin.RouterGroup) {
 	g.POST("/plans/:id/toggle", h.togglePlan)
 
 	g.GET("/audit", h.audit)
+
+	g.GET("/runtime", h.runtime)
+	g.GET("/timeline", h.timeline)
+	g.GET("/allocation", h.allocation)
 }
 
 func actorOf(c *gin.Context) (Actor, bool) {
@@ -423,5 +429,19 @@ func (h *Handler) audit(c *gin.Context) {
 	page, _ := strconv.Atoi(c.Query("page"))
 	size, _ := strconv.Atoi(c.Query("page_size"))
 	v, err := h.S.Audit(c.Request.Context(), AuditFilter{TargetType: c.Query("kind"), Keyword: strings.TrimSpace(c.Query("q")), Page: page, PageSize: size})
+	ok(c, v, err)
+}
+
+// ---------- 故障保护 / 账号履历 ----------
+
+func (h *Handler) runtime(c *gin.Context) {
+	v, err := h.S.Runtime(c.Request.Context())
+	ok(c, v, err)
+}
+
+func (h *Handler) timeline(c *gin.Context) {
+	acc, _ := strconv.ParseInt(c.Query("account_id"), 10, 64)
+	days, _ := strconv.Atoi(c.Query("days"))
+	v, err := h.S.TimelineOf(c.Request.Context(), acc, days)
 	ok(c, v, err)
 }

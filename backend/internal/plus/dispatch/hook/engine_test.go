@@ -3,284 +3,107 @@
 package hook
 
 import (
-	"context"
 	"testing"
-	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/plus/dispatch/alloc"
 )
 
-func cands(ids ...int64) []Candidate {
-	out := make([]Candidate, len(ids))
+func supp(ids ...int64) []alloc.Candidate {
+	out := make([]alloc.Candidate, len(ids))
 	for i, id := range ids {
-		out[i] = Candidate{ID: id, Supports: true}
+		out[i] = alloc.Candidate{AccountID: id, Supports: true}
 	}
 	return out
 }
 
-func kept(d Decision, cs []Candidate) []int64 {
-	var out []int64
-	for i, c := range cs {
-		if d.Keep[i] {
-			out = append(out, c.ID)
-		}
-	}
-	return out
+func on(rules ...alloc.BaseRule) *Engine {
+	e := New()
+	e.Replace(rules)
+	e.SetEnabled(true)
+	return e
 }
-
-func eq(a, b []int64) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
-// newReq 分组 1 上某个模型的一次新请求
-func newReq(model string) Request { return Request{GroupID: 1, Model: model} }
 
 func TestPauseDropsAndSoftPauseKeepsLastOne(t *testing.T) {
-	e := New()
-	e.SetEnabled(true)
-	e.Replace([]Rule{{GroupID: 1, AccountID: 10, Share: 0}})
-	cs := cands(10, 11)
-	if got := kept(e.Filter(nil, newReq("m"), cs), cs); !eq(got, []int64{11}) {
-		t.Fatalf("paused account must be dropped: %v", got)
+	e := on(alloc.BaseRule{GroupID: 1, AccountID: 1, Weight: 0})
+	d := e.Filter(Request{GroupID: 1, Model: "m"}, supp(1, 2))
+	if !d.Changed || d.Keep[0] || !d.Keep[1] {
+		t.Fatalf("paused account must leave the list while others serve: %+v", d)
 	}
-	only := cands(10)
-	if got := kept(e.Filter(nil, newReq("m"), only), only); !eq(got, []int64{10}) {
-		t.Fatalf("soft pause keeps the only account: %v", got)
+	d = e.Filter(Request{GroupID: 1, Model: "m"}, supp(1))
+	if !d.Keep[0] {
+		t.Fatal("soft pause: the only account stays as fallback")
 	}
-	e.Replace([]Rule{{GroupID: 1, AccountID: 10, Share: 0, Hard: true}})
-	if got := kept(e.Filter(nil, newReq("m"), only), only); len(got) != 0 {
-		t.Fatalf("hard pause empties the lane: %v", got)
+	hard := on(alloc.BaseRule{GroupID: 1, AccountID: 1, Weight: 0, Hard: true})
+	if hard.Filter(Request{GroupID: 1, Model: "m"}, supp(1)).Keep[0] {
+		t.Fatal("hard pause removes even the only account")
 	}
 }
 
-func TestShareDraw(t *testing.T) {
-	e := New()
-	e.SetEnabled(true)
-	e.Replace([]Rule{{GroupID: 1, AccountID: 10, Share: 0.6}})
-	cs := cands(10, 11, 12)
-	e.SetRandom(func() float64 { return 0.5 })
-	if got := kept(e.Filter(nil, newReq("m"), cs), cs); !eq(got, []int64{10}) {
-		t.Fatalf("draw < share picks the account: %v", got)
+func TestEveryKeptAccountGetsADistinctRank(t *testing.T) {
+	// 名单不再只留一个：全部保留，只排顺序。上游粘性、重试排除、满了换号都依赖这一点。
+	e := on(alloc.BaseRule{GroupID: 1, AccountID: 1, Weight: 9})
+	d := e.Filter(Request{GroupID: 1, Model: "m"}, supp(1, 2, 3))
+	seen := map[int]bool{}
+	for i, k := range d.Keep {
+		if !k || d.Rank[i] < 1 || seen[d.Rank[i]] {
+			t.Fatalf("all accounts kept with distinct ranks: %+v", d)
+		}
+		seen[d.Rank[i]] = true
 	}
-	e.SetRandom(func() float64 { return 0.7 })
-	if got := kept(e.Filter(nil, newReq("m"), cs), cs); !eq(got, []int64{11, 12}) {
-		t.Fatalf("draw ≥ share goes to the others: %v", got)
+}
+
+func TestShareDrivesFirstPick(t *testing.T) {
+	e := on(alloc.BaseRule{GroupID: 1, AccountID: 1, Weight: 3}, alloc.BaseRule{GroupID: 1, AccountID: 2, Weight: 1})
+	first := map[int64]int{}
+	for k := 0; k < 4000; k++ {
+		d := e.Filter(Request{GroupID: 1, Model: "m"}, supp(1, 2))
+		for i, r := range d.Rank {
+			if r == 1 {
+				first[int64(i+1)]++
+			}
+		}
+	}
+	if first[1] < 2700 || first[1] > 3300 {
+		t.Fatalf("account 1 should come first ~75%%: %v", first)
 	}
 }
 
 func TestModelRuleBeatsAllModels(t *testing.T) {
-	e := New()
-	e.SetEnabled(true)
-	e.Replace([]Rule{{GroupID: 1, AccountID: 10, Share: 0}, {GroupID: 1, AccountID: 10, Model: "a", Share: 1}})
-	cs := cands(10, 11)
-	e.SetRandom(func() float64 { return 0.9 })
-	if got := kept(e.Filter(nil, newReq("a"), cs), cs); !eq(got, []int64{10}) {
-		t.Fatalf("model rule wins: %v", got)
+	e := on(alloc.BaseRule{GroupID: 1, AccountID: 1, Weight: 0}, alloc.BaseRule{GroupID: 1, AccountID: 1, Model: "a", Weight: 1})
+	if !e.Filter(Request{GroupID: 1, Model: "a"}, supp(1, 2)).Keep[0] {
+		t.Fatal("model rule must win over the group-wide pause")
 	}
-	if got := kept(e.Filter(nil, newReq("b"), cs), cs); !eq(got, []int64{11}) {
-		t.Fatalf("all-models pause applies to other models: %v", got)
-	}
-	if !e.Paused(1, "b", 10) || e.Paused(1, "a", 10) {
-		t.Fatal("paused lookup")
+	if e.Filter(Request{GroupID: 1, Model: "b"}, supp(1, 2)).Keep[0] {
+		t.Fatal("group-wide pause still applies to other models")
 	}
 }
 
-func TestUnsupportedAccountsAreNotReceivers(t *testing.T) {
-	e := New()
-	e.SetEnabled(true)
-	e.Replace([]Rule{{GroupID: 1, AccountID: 10, Share: 0.3}})
-	cs := []Candidate{{ID: 10, Supports: true}, {ID: 11, Supports: false}}
-	e.SetRandom(func() float64 { return 0.9 })
-	// 没有能接的账号：设了比例的那个拿走全部
-	if got := kept(e.Filter(nil, newReq("m"), cs), cs); !eq(got, []int64{10, 11}) {
-		t.Fatalf("got %v", got)
+func TestUnsupportedAccountsStayAndRankLast(t *testing.T) {
+	e := on()
+	d := e.Filter(Request{GroupID: 1, Model: "m"}, []alloc.Candidate{{AccountID: 1}, {AccountID: 2, Supports: true}})
+	if !d.Keep[0] || d.Rank[0] <= d.Rank[1] {
+		t.Fatalf("unsupported account stays (upstream filters it) and ranks last: %+v", d)
 	}
 }
 
-type ctxKey struct{}
-
-// 真实流量测试发现的问题：上游每次选号都会用 WithValue 派生新的 ctx，按 ctx 本身认重试永远认不出来，
-// 重试又抽中刚失败（已被排除）的账号，名单被清空，客户端直接拿到 502。改成按 Done 通道 / 请求 ID 认。
-func TestRetryIsRecognisedAcrossDerivedContexts(t *testing.T) {
+func TestDisabledAndNoGroupPassThrough(t *testing.T) {
 	e := New()
+	e.Replace([]alloc.BaseRule{{GroupID: 1, AccountID: 1, Weight: 0}})
+	if e.Filter(Request{GroupID: 1}, supp(1, 2)).Changed || e.Paused(1, "", 1) {
+		t.Fatal("disabled engine must not touch anything")
+	}
 	e.SetEnabled(true)
-	e.Replace([]Rule{{GroupID: 1, AccountID: 10, Share: 0.6}, {GroupID: 1, AccountID: 12, Share: 0}})
-	base, cancel := context.WithCancel(context.Background())
-	cs := cands(10, 11, 12)
-	e.SetRandom(func() float64 { return 0.1 })
-	req := Request{GroupID: 1, Model: "m", Key: "req-1"}
-	if got := kept(e.Filter(context.WithValue(base, ctxKey{}, 1), req, cs), cs); !eq(got, []int64{10}) {
-		t.Fatalf("first call draws: %v", got)
-	}
-	if got := kept(e.Filter(context.WithValue(base, ctxKey{}, 2), req, cs), cs); !eq(got, []int64{10, 11}) {
-		t.Fatalf("retry with a new derived ctx keeps everyone except paused: %v", got)
-	}
-	other, cancelOther := context.WithCancel(context.Background())
-	defer cancelOther()
-	if got := kept(e.Filter(other, Request{GroupID: 1, Model: "m", Key: "req-2"}, cs), cs); !eq(got, []int64{10}) {
-		t.Fatalf("another request draws again: %v", got)
-	}
-	cancel()
-	waitGone(t, e, "req-1")
-	waitGone(t, e, base.Done())
-	if got := kept(e.Filter(context.WithValue(context.Background(), ctxKey{}, 3), req, cs), cs); !eq(got, []int64{10}) {
-		t.Fatalf("records are cleared when the request ends: %v", got)
+	if e.Filter(Request{GroupID: 0}, supp(1, 2)).Changed {
+		t.Fatal("requests without a group pass through")
 	}
 }
 
-func TestRetryWithoutRequestKeyUsesDoneChannel(t *testing.T) {
-	e := New()
-	e.SetEnabled(true)
-	e.Replace([]Rule{{GroupID: 1, AccountID: 10, Share: 0.6}})
-	base, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	cs := cands(10, 11)
-	e.SetRandom(func() float64 { return 0.1 })
-	if got := kept(e.Filter(context.WithValue(base, ctxKey{}, 1), newReq("m"), cs), cs); !eq(got, []int64{10}) {
-		t.Fatalf("first call draws: %v", got)
-	}
-	if got := kept(e.Filter(context.WithValue(base, ctxKey{}, 2), newReq("m"), cs), cs); !eq(got, []int64{10, 11}) {
-		t.Fatalf("same Done channel = retry: %v", got)
-	}
-}
-
-// 上游以后要是在选号时派生了可取消的 ctx，Done 通道会变，请求 ID 不会：照样认成重试
-func TestRetryWithANewCancelableContextIsRecognisedByRequestKey(t *testing.T) {
-	e := New()
-	e.SetEnabled(true)
-	e.Replace([]Rule{{GroupID: 1, AccountID: 10, Share: 0.6}})
-	base, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	cs := cands(10, 11)
-	e.SetRandom(func() float64 { return 0.1 })
-	req := Request{GroupID: 1, Model: "m", Key: "req-4"}
-	e.Filter(base, req, cs)
-	inner, cancelInner := context.WithTimeout(base, time.Minute)
-	defer cancelInner()
-	if got := kept(e.Filter(inner, req, cs), cs); !eq(got, []int64{10, 11}) {
-		t.Fatalf("retry on a new Done channel: %v", got)
-	}
-}
-
-// 请求 ID 客户端可以自己带（X-Request-ID）。另一个请求带了同一个 ID 时宁可多认（这次不抽签），
-// 它先结束也不能把原请求的记录清掉
-func TestSameRequestKeyFromAnotherRequest(t *testing.T) {
-	e := New()
-	e.SetEnabled(true)
-	e.Replace([]Rule{{GroupID: 1, AccountID: 10, Share: 0.6}})
-	cs := cands(10, 11)
-	e.SetRandom(func() float64 { return 0.1 })
-	a, cancelA := context.WithCancel(context.Background())
-	b, cancelB := context.WithCancel(context.Background())
-	req := Request{GroupID: 1, Model: "m", Key: "client-id"}
-	e.Filter(a, req, cs)
-	if got := kept(e.Filter(b, req, cs), cs); !eq(got, []int64{10, 11}) {
-		t.Fatalf("another request reusing the id is treated as a retry: %v", got)
-	}
-	cancelB()
-	waitGone(t, e, b.Done())
-	if got := kept(e.Filter(context.WithoutCancel(a), req, cs), cs); !eq(got, []int64{10, 11}) {
-		t.Fatalf("the first request's record survives the other request ending: %v", got)
-	}
-	cancelA()
-	waitGone(t, e, "client-id")
-}
-
-// 拿不到 Done 的 ctx（WithoutCancel 派生的探测）只按请求 ID 查、不记：没来过就照常抽签，也不会留下清不掉的记录
-func TestContextWithoutCancelOnlyLooksUp(t *testing.T) {
-	e := New()
-	e.SetEnabled(true)
-	e.Replace([]Rule{{GroupID: 1, AccountID: 10, Share: 0.6}})
-	cs := cands(10, 11)
-	e.SetRandom(func() float64 { return 0.1 })
-	probe := context.WithoutCancel(context.Background())
-	req := Request{GroupID: 1, Model: "m", Key: "probe"}
-	for i := 0; i < 2; i++ {
-		if got := kept(e.Filter(probe, req, cs), cs); !eq(got, []int64{10}) {
-			t.Fatalf("probe call %d: %v", i, got)
-		}
-	}
-	if _, ok := e.seen.Load("probe"); ok {
-		t.Fatal("no record without a Done channel")
-	}
-	base, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	req.Key = "req-3"
-	e.Filter(base, req, cs)
-	if got := kept(e.Filter(context.WithoutCancel(base), req, cs), cs); !eq(got, []int64{10, 11}) {
-		t.Fatalf("probe after the request's first call: %v", got)
-	}
-}
-
-// 真实流量测试发现的问题：Claude 的粘性层只在名单里找账号，老会话每次都被重新抽签，在账号之间来回跳（缓存全丢）。
-func TestBoundSessionIsNotRedrawn(t *testing.T) {
-	e := New()
-	e.SetEnabled(true)
-	e.Replace([]Rule{{GroupID: 1, AccountID: 10, Share: 0.5}, {GroupID: 1, AccountID: 12, Share: 0}})
-	cs := cands(10, 11, 12)
-	e.SetRandom(func() float64 { return 0.1 }) // 新会话会抽中 10
-	if got := kept(e.Filter(nil, Request{GroupID: 1, Model: "m", Bound: 11}, cs), cs); !eq(got, []int64{10, 11}) {
-		t.Fatalf("old session on 11 keeps everyone except paused: %v", got)
-	}
-	if got := kept(e.Filter(nil, Request{GroupID: 1, Model: "m", Bound: 12}, cs), cs); !eq(got, []int64{10}) {
-		t.Fatalf("old session on a paused account is drawn like a new one: %v", got)
-	}
-	if got := kept(e.Filter(nil, Request{GroupID: 1, Model: "m", Bound: 99}, cs), cs); !eq(got, []int64{10}) {
-		t.Fatalf("bound account not on this lane: %v", got)
-	}
-	unsupported := []Candidate{{ID: 10, Supports: true}, {ID: 11, Supports: false}, {ID: 13, Supports: true}}
-	if got := kept(e.Filter(nil, Request{GroupID: 1, Model: "m", Bound: 11}, unsupported), unsupported); !eq(got, []int64{10, 11}) {
-		t.Fatalf("bound account that does not support the model is drawn like a new one: %v", got)
-	}
-}
-
-func TestDisabledAndOtherGroups(t *testing.T) {
-	e := New()
-	e.Replace([]Rule{{GroupID: 1, AccountID: 10, Share: 0}})
-	if e.Filter(nil, newReq("m"), cands(10, 11)).Changed || e.Paused(1, "m", 10) {
-		t.Fatal("disabled engine must not filter")
-	}
-	e.SetEnabled(true)
-	if e.Filter(nil, Request{GroupID: 2, Model: "m"}, cands(10, 11)).Changed {
-		t.Fatal("rule must be scoped to its group")
-	}
-}
-
-// 真实流量测试发现的问题：账号只在某个模型上暂停时，拿不到模型的分组校验（OpenAI 每个候选都会调）不能把它当成暂停，
-// 否则另一个模型抽签只留下它时名单被清空，请求全部失败。
 func TestModelPauseDoesNotLeakIntoModellessCheck(t *testing.T) {
-	e := New()
-	e.SetEnabled(true)
-	e.Replace([]Rule{
-		{GroupID: 5, AccountID: 1, Share: 0.2},
-		{GroupID: 5, AccountID: 1, Model: "gpt-6.1-sol", Share: 0.8},
-		{GroupID: 5, AccountID: 1, Model: "gpt-6-sol", Share: 0},
-	})
-	if e.Paused(5, "", 1) {
-		t.Fatal("只在 gpt-6-sol 上暂停，不知道模型时不能算暂停")
+	e := on(alloc.BaseRule{GroupID: 1, AccountID: 1, Model: "a", Weight: 0})
+	if e.Paused(1, "", 1) {
+		t.Fatal("a model pause must not count as a group pause when the model is unknown")
 	}
-	if !e.Paused(5, "gpt-6-sol", 1) || e.Paused(5, "gpt-6.1-sol", 1) {
-		t.Fatal("知道模型时按模型判断")
+	if !e.Paused(1, "a", 1) || e.Paused(1, "b", 1) {
+		t.Fatal("model pause applies to that model only")
 	}
-	e.Replace([]Rule{{GroupID: 5, AccountID: 1, Share: 0}})
-	if !e.Paused(5, "", 1) {
-		t.Fatal("整个分组暂停时，不知道模型也算暂停")
-	}
-}
-
-// waitGone 等请求结束后的清理回调跑完（context.AfterFunc 在另一个 goroutine 里执行）
-func waitGone(t *testing.T, e *Engine, key any) {
-	t.Helper()
-	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-		if _, ok := e.seen.Load(key); !ok {
-			return
-		}
-	}
-	t.Fatalf("record %v not cleared", key)
 }

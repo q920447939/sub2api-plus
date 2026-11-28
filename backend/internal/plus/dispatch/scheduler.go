@@ -91,6 +91,9 @@ type Scheduler struct {
 	Audit   interface {
 		PruneAudit(ctx context.Context, before time.Time) error
 	}
+	Timeline interface {
+		PruneTimeline(ctx context.Context, before time.Time) error
+	}
 	wake     chan struct{}
 	inflight sync.WaitGroup
 }
@@ -138,6 +141,11 @@ func (s *Scheduler) prune(ctx context.Context) {
 	if s.Audit != nil {
 		if err := s.Audit.PruneAudit(ctx, time.Now().AddDate(0, 0, -cfg.AuditDays)); err != nil {
 			log.Printf("[plus.dispatch] prune audit: %v", err)
+		}
+	}
+	if s.Timeline != nil {
+		if err := s.Timeline.PruneTimeline(ctx, time.Now().AddDate(0, 0, -cfg.TimelineDays)); err != nil {
+			log.Printf("[plus.dispatch] prune timeline: %v", err)
 		}
 	}
 }
@@ -196,21 +204,13 @@ func (s *Scheduler) Tick(ctx context.Context) {
 	}
 }
 
-// EnqueuePlans 把计划展开成排队记录，返回新排队的条数。manual = 立即执行（不受启用开关和备用号间隔限制）
+// EnqueuePlans 把计划展开成排队记录，返回新排队的条数。manual = 立即执行（不受启用开关限制）
 func (s *Scheduler) EnqueuePlans(ctx context.Context, plans []Plan, trigger string, by *int64) (int, error) {
 	items, err := s.Setup.ListItems(ctx)
 	if err != nil {
 		return 0, err
 	}
-	cfg, _, err := s.Config.LoadConfig(ctx)
-	if err != nil {
-		return 0, err
-	}
 	snap, err := s.Snap.Get(ctx, false)
-	if err != nil {
-		return 0, err
-	}
-	last, err := s.Runs.LastRunAt(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -226,7 +226,7 @@ func (s *Scheduler) EnqueuePlans(ctx context.Context, plans []Plan, trigger stri
 		if item == nil || (!item.Enabled && !manual) {
 			continue
 		}
-		for _, t := range s.Planner.Due(ctx, p, *item, snap.Catalog, snap.Traffic, last, time.Duration(cfg.IdleMinutes)*time.Minute, time.Now(), manual) {
+		for _, t := range s.Planner.Due(ctx, p, *item, snap.Catalog) {
 			pid := p.ID
 			_, ok, err := s.Runs.Enqueue(ctx, Run{PlanID: &pid, ItemID: item.ID, AccountID: t.AccountID, CredKey: t.credKey,
 				Platform: p.Platform, Model: t.Model, Trigger: trigger, TriggeredBy: by})

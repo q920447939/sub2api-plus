@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 )
 
 // ---------- 调整权重弹层：账号（或它的某个模型）在每个所在分组承接多少 ----------
@@ -49,6 +50,7 @@ type Sheet struct {
 	Changed   bool         `json:"changed"`
 	Danger    bool         `json:"danger"` // 保存后有请求会失败（一起停掉了只有它能跑的部分）
 	Names     NameMap      `json:"names"`
+	LockUntil *time.Time   `json:"lock_until,omitempty"` // 人工锁定：到这个时间之前系统不自动调整它（账号级）
 	next      []Rule
 }
 
@@ -56,7 +58,7 @@ func stateOf(r *Rule) *RuleState {
 	if r == nil {
 		return nil
 	}
-	return &RuleState{Share: r.Share, Hard: r.Hard, Pct: r.Pct}
+	return &RuleState{Weight: r.Weight, Hard: r.Hard, Pct: r.Pct}
 }
 
 func exactRule(rules []Rule, accountID, groupID int64, model string) *Rule {
@@ -73,14 +75,14 @@ func ruleText(s *RuleState) string {
 	switch {
 	case s == nil:
 		return "正常"
-	case s.Share <= 0 && s.Hard:
+	case s.Weight <= 0 && s.Hard:
 		return "暂停（全停）"
-	case s.Share <= 0:
+	case s.Weight <= 0:
 		return "暂停"
 	case s.Pct != nil:
 		return fmt.Sprintf("权重 %.0f%%", *s.Pct)
 	}
-	return fmt.Sprintf("权重 %.0f%%", s.Share*100)
+	return "权重 " + fmtWeight(s.Weight)
 }
 
 func sameState(a, b *RuleState) bool { return ruleText(a) == ruleText(b) }
@@ -108,15 +110,10 @@ func (s *Service) SheetOpen(ctx context.Context, accountID int64, model string) 
 		case r == nil && gv.Total == 0:
 			continue // 这个分组里它没有流量：没得调
 		case r == nil:
-		case r.Share <= 0:
+		case r.Weight <= 0:
 			row.Mode, row.Pct, row.Hard = "pause", 0, r.Hard
 		default:
-			row.Mode = "share"
-			if r.Pct != nil {
-				row.Pct = *r.Pct
-			} else {
-				row.Pct = gv.Locked + (gv.Reach-gv.Locked)*r.Share
-			}
+			row.Mode = "share" // 弹层里显示的是它现在实际分到的份额（同线路别的账号变了，它也会变）
 		}
 		req.Rows = append(req.Rows, row)
 	}
@@ -148,11 +145,11 @@ func (s *Service) sheetCompute(st *state, req SheetReq) (*Sheet, error) {
 				rules = setRules(rules, []RuleChange{{AccountID: a.ID, GroupID: row.GroupID, Model: m}})
 			case "pause":
 				zero := 0.0
-				rules = setRules(rules, []RuleChange{{AccountID: a.ID, GroupID: row.GroupID, Model: m, Share: &zero, Hard: row.Hard}})
+				rules = setRules(rules, []RuleChange{{AccountID: a.ID, GroupID: row.GroupID, Model: m, Weight: &zero, Hard: row.Hard}})
 			case "share":
-				if base.Reach-base.Locked > 0.5 {
-					x := clampF((row.Pct-base.Locked)/(base.Reach-base.Locked), 0.01, 1)
-					rules = l.setShare(rules, a.ID, m, row.GroupID, x)
+				// 比例没动（打开弹层时的现值）就不改规则，避免无意中把迁移来的权重换成手设的
+				if base.Reach-base.Locked > 0.5 && math.Abs(row.Pct-base.Pct) >= 0.5 {
+					rules = l.solveWeight(rules, a.ID, m, row.GroupID, clampF(row.Pct, base.Locked, base.Reach))
 				}
 			default:
 				return nil, fmt.Errorf("%w：mode 只能是 normal / share / pause", ErrInvalid)
@@ -166,11 +163,11 @@ func (s *Service) sheetCompute(st *state, req SheetReq) (*Sheet, error) {
 	}
 	for i := range rules {
 		r := &rules[i]
-		if o, ok := old[r.key()]; ok && math.Abs(o.Share-r.Share) < 1e-9 && o.Hard == r.Hard {
+		if o, ok := old[r.key()]; ok && math.Abs(o.Weight-r.Weight) < 1e-9 && o.Hard == r.Hard {
 			r.Pct = o.Pct
 			continue
 		}
-		if r.Share > 0 {
+		if r.Weight > 0 {
 			p := math.Round(l.GroupView(r.AccountID, r.Model, r.GroupID, rules).Pct)
 			r.Pct = &p
 		} else {
@@ -178,6 +175,9 @@ func (s *Service) sheetCompute(st *state, req SheetReq) (*Sheet, error) {
 		}
 	}
 	sh := &Sheet{AccountID: a.ID, Name: a.Name, Model: req.Model, Also: req.Also, Groups: []SheetGroup{}, Names: st.names(), next: rules}
+	if u, locked := st.locks[a.ID]; locked {
+		sh.LockUntil = &u
+	}
 	if sh.Also == nil {
 		sh.Also = []string{}
 	}
@@ -352,6 +352,9 @@ func (s *Service) Undo(ctx context.Context, id int64, actor Actor) error {
 	if rec.UndoneAt != nil || rec.Kind == "undo" {
 		return fmt.Errorf("%w：这条调整已经恢复过了", ErrConflict)
 	}
+	if rec.Legacy() {
+		return fmt.Errorf("%w：这是切换到分配表之前的调整，比例的算法不一样，不能恢复原样；请重新设置权重", ErrConflict)
+	}
 	st, err := s.load(ctx)
 	if err != nil {
 		return err
@@ -359,8 +362,8 @@ func (s *Service) Undo(ctx context.Context, id int64, actor Actor) error {
 	set := func(rules []Rule, acc, g int64, m string, to *RuleState) []Rule {
 		c := RuleChange{AccountID: acc, GroupID: g, Model: m}
 		if to != nil {
-			v := to.Share
-			c.Share, c.Hard = &v, to.Hard
+			v := to.Weight
+			c.Weight, c.Hard = &v, to.Hard
 		}
 		out := setRules(rules, []RuleChange{c})
 		if to != nil && to.Pct != nil {
@@ -505,7 +508,10 @@ func (s *Service) Badges(ctx context.Context) (map[int64]string, error) {
 	}
 	pause, share := map[int64]int{}, map[int64]int{}
 	for _, r := range rules {
-		if r.Share <= 0 {
+		if r.Source == SourceMigrate {
+			continue // 切换时写的初始值和原来的分配一样，不算「调过」
+		}
+		if r.Weight <= 0 {
 			pause[r.AccountID]++
 		} else {
 			share[r.AccountID]++

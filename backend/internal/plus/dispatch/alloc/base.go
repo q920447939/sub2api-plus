@@ -1,0 +1,154 @@
+package alloc
+
+import (
+	"fmt"
+	"time"
+)
+
+// BaseRule 人设的基准：账号在某个分组（某个模型）上的权重
+type BaseRule struct {
+	GroupID     int64
+	AccountID   int64
+	Model       string    // 空 = 这个分组里它的全部模型；同一个分组里模型上的设置优先
+	Weight      float64   // 0 = 暂停（保留兜底）
+	Hard        bool      // 暂停时连兜底也停（只剩它时请求会失败）
+	LockedUntil time.Time // 锁定到什么时候：期间系统层不起作用；零值 = 没锁
+}
+
+// Paused 是否暂停
+func (r BaseRule) Paused() bool { return r.Weight <= 0 }
+
+type laneRules map[int64]BaseRule    // account → rule
+type groupRules map[string]laneRules // model（"" = 全部模型）→ …
+
+// BaseTable 基准层：不可变，整张换
+type BaseTable struct {
+	groups map[int64]groupRules
+	locks  map[int64]time.Time // 账号级人工锁定：账号 → 锁到什么时候（对它所有线路都生效）
+	now    func() time.Time
+}
+
+// NewBaseTable 建表。now 为 nil 时用 time.Now（判断锁定是否到期）。
+func NewBaseTable(rules []BaseRule, now func() time.Time) *BaseTable {
+	if now == nil {
+		now = time.Now
+	}
+	t := &BaseTable{groups: map[int64]groupRules{}, now: now}
+	for _, r := range rules {
+		if r.GroupID <= 0 || r.AccountID <= 0 || r.Weight < 0 {
+			continue
+		}
+		g := t.groups[r.GroupID]
+		if g == nil {
+			g = groupRules{}
+			t.groups[r.GroupID] = g
+		}
+		l := g[r.Model]
+		if l == nil {
+			l = laneRules{}
+			g[r.Model] = l
+		}
+		l[r.AccountID] = r
+	}
+	return t
+}
+
+// Name 层名
+func (t *BaseTable) Name() string { return "人工基准" }
+
+// Rule 账号在这条线路上生效的设置：模型上的优先于「全部模型」。model 为空时只看「全部模型」。
+func (t *BaseTable) Rule(l Lane, accountID int64) (BaseRule, bool) {
+	if t == nil {
+		return BaseRule{}, false
+	}
+	g := t.groups[l.GroupID]
+	if g == nil {
+		return BaseRule{}, false
+	}
+	if l.Model != "" {
+		if r, ok := g[l.Model][accountID]; ok {
+			return r, true
+		}
+	}
+	r, ok := g[""][accountID]
+	return r, ok
+}
+
+// HasGroup 这个分组有没有任何设置
+func (t *BaseTable) HasGroup(groupID int64) bool { return t != nil && len(t.groups[groupID]) > 0 }
+
+// WithLocks 带上账号级人工锁定（账号 → 锁到什么时候）的新表，原表不变。锁定期间系统层对这个账号的所有线路都不起作用。
+func (t *BaseTable) WithLocks(locks map[int64]time.Time) *BaseTable {
+	if t == nil {
+		return nil
+	}
+	c := *t
+	c.locks = locks
+	return &c
+}
+
+// AccountLocked 账号现在是不是被人工锁定
+func (t *BaseTable) AccountLocked(accountID int64) bool {
+	if t == nil {
+		return false
+	}
+	u, has := t.locks[accountID]
+	return has && t.now().Before(u)
+}
+
+// Apply 设 Weight / Gate / Locked。
+//
+// 权重以 1 为「一份普通的份额」：没设的账号就是 1，人设 2 就是普通账号的两倍。默认值是常数而不是同线路的平均值——
+// 取平均值时，线路上只有一个账号设了权重，没设的账号就跟着它变，怎么设都是均分；常数让一个账号的权重不牵动别人。
+// 新加进分组的账号拿到一份普通的份额（切换时写的初始权重按「实际占比 × 分组账号数」换算，平均正好是 1）。
+func (t *BaseTable) Apply(l Lane, es []Entry, n *Notes) {
+	now := t.now()
+	for i := range es {
+		e := &es[i]
+		r, ok := t.Rule(l, e.AccountID)
+		if !ok {
+			e.Weight = DefaultWeight
+			n.Add(i, "没设，按普通份额（权重 1）")
+			if u, has := t.locks[e.AccountID]; has && now.Before(u) {
+				e.Locked = true
+				n.Add(i, "已锁定到 "+u.Local().Format("01-02 15:04")+"，系统不调整")
+			}
+			continue
+		}
+		e.Weight = r.Weight
+		lockedTo := r.LockedUntil
+		if u, has := t.locks[e.AccountID]; has && u.After(lockedTo) {
+			lockedTo = u
+		}
+		e.Locked = !lockedTo.IsZero() && now.Before(lockedTo)
+		switch {
+		case r.Paused() && r.Hard:
+			e.Gate = Block
+			n.Add(i, "暂停（一起停掉）")
+		case r.Paused():
+			e.Gate = Fallback
+			n.Add(i, "暂停（保留兜底）")
+		default:
+			n.Add(i, fmt.Sprintf("权重 %s", trimFloat(r.Weight)))
+		}
+		if e.Locked {
+			n.Add(i, "已锁定到 "+lockedTo.Local().Format("01-02 15:04")+"，系统不调整")
+		}
+	}
+}
+
+// DefaultWeight 没设权重的账号：一份普通的份额
+const DefaultWeight = 1.0
+
+func trimFloat(v float64) string {
+	s := fmt.Sprintf("%.2f", v)
+	for len(s) > 1 && s[len(s)-1] == '0' {
+		s = s[:len(s)-1]
+	}
+	if s[len(s)-1] == '.' {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
+var _ Layer = (*BaseTable)(nil)

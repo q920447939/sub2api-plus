@@ -1,6 +1,8 @@
 package dispatch
 
 import (
+	"github.com/Wei-Shaw/sub2api/internal/plus/dispatch/runtime"
+
 	"context"
 	"log"
 	"sort"
@@ -31,7 +33,11 @@ type Service struct {
 	Sched    *Scheduler
 	Library  *FingerprintLibrary
 	Preview  *Previewer
-	OnRules  func() // 权重设置变了：立即刷新钩子
+	Guard    *runtime.Guard // 故障保护（只读，页面用）
+	Timeline TimelineStore
+	Locks    AccountLockStore // 人工锁定：账号级，到期前系统不调整
+	Snoozes  SnoozeStore      // 「已知，暂时不提醒」
+	OnRules  func()           // 权重设置变了：立即刷新钩子
 	LastSeen func(ctx context.Context) map[int64]time.Time
 	lastMu   sync.Mutex
 	lastAt   time.Time
@@ -47,6 +53,9 @@ type state struct {
 	tr     *TrafficSet
 	det    *Detection
 	rules  []Rule
+	locks  map[int64]time.Time  // 账号级人工锁定（账号 → 锁到什么时候）
+	guard  map[int64][]GuardTag // 故障保护现在的状态（按账号）
+	snooze map[int64]time.Time  // 还没到期的「已知」（账号 → 到什么时候）
 }
 
 func (s *Service) load(ctx context.Context) (*state, error) {
@@ -67,7 +76,8 @@ func (s *Service) load(ctx context.Context) (*state, error) {
 		return nil, err
 	}
 	return &state{now: snap.Traffic.NowAt, cfg: cfg, health: Health{Rules: s.healthRules(ctx, cfg)}, cat: snap.Catalog, tr: snap.Traffic,
-		det: det, rules: rules}, nil
+		det: det, rules: rules,
+		guard: s.guardTags(), snooze: s.snoozedUntil(ctx), locks: s.lockedUntil(ctx)}, nil
 }
 
 // healthRules 健康分规则：默认和渠道状态同一套
@@ -92,7 +102,7 @@ func (st *state) serving(platform string) []*CatAccount {
 	return out
 }
 
-func (st *state) lanes() *Lanes { return NewLanes(st.cat, st.tr, st.rules) }
+func (st *state) lanes() *Lanes { return NewLanes(st.cat, st.tr, st.rules).WithLocks(st.locks) }
 
 func (st *state) accountName(id int64) string {
 	if a := st.cat.Accounts[id]; a != nil {

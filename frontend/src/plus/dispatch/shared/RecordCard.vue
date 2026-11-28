@@ -95,6 +95,7 @@
         <span class="flex-1" />
         <span v-if="rec.undone_at">已恢复原样</span>
         <span v-else-if="rec.kind === 'undo'">这是一次恢复</span>
+        <span v-else-if="legacy" title="切换到分配表之前，比例的算法不一样，不能直接还原；需要的话重新设置权重">切换前的调整，不能恢复原样</span>
         <button v-else type="button" class="btn btn-secondary btn-sm" @click="emit('undo', rec.id)">恢复原样</button>
       </div>
     </div>
@@ -123,6 +124,8 @@ const open = ref(!!props.startOpen)
 const flat = ref(false)
 const byModel = ref(false)
 const e = computed(() => props.rec.effect)
+// 切换到分配表之前的记录存的是线路比例，语义不同，不能恢复原样（后端也会拒绝）
+const legacy = computed(() => props.rec.side.length > 0 || props.rec.groups.some((g) => g.from?.legacy || g.to?.legacy))
 const name = (id: number) => props.names.accounts[String(id)] ?? `#${id}`
 const gname = (id: number) => props.names.groups[String(id)] ?? `#${id}`
 const color = (id: number) => PALETTE[Math.max(0, e.value.shares.findIndex((s) => s.account_id === id)) % PALETTE.length]

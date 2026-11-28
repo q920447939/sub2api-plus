@@ -3,7 +3,6 @@ package dispatch
 import (
 	"context"
 	"sort"
-	"time"
 )
 
 // CoverRow 计划落到的一个 账号 × 模型（或者测不了的原因）
@@ -13,7 +12,6 @@ type CoverRow struct {
 	OK        bool   `json:"ok"`
 	Why       string `json:"why,omitempty"`
 	SameAs    int64  `json:"same_as,omitempty"` // 和哪个账号凭证相同（只测那一个，结果共用）
-	Idle      bool   `json:"idle,omitempty"`    // 近 24 小时没有这个模型的流量（备用号，按「备用号间隔」测）
 	credKey   string
 }
 
@@ -22,12 +20,14 @@ type CoverRow struct {
 //   - 只测账号自己提供的模型
 //   - 计划指定了账号就只测这些账号
 //   - 同一个凭证（地址 + Key）挂在多个账号上只测一次，结果共用
+//
+// 所有账号按计划频率一视同仁地测，不区分有没有流量。
 type Planner struct {
 	Registry *Registry
 }
 
 // Cover 计划覆盖哪些 账号 × 模型
-func (p Planner) Cover(ctx context.Context, plan Plan, item Item, cat *Catalog, tr *TrafficSet) []CoverRow {
+func (p Planner) Cover(ctx context.Context, plan Plan, item Item, cat *Catalog) []CoverRow {
 	det, _ := p.Registry.Get(item.Type)
 	only := map[int64]bool{}
 	for _, id := range plan.AccountIDs {
@@ -40,7 +40,6 @@ func (p Planner) Cover(ctx context.Context, plan Plan, item Item, cat *Catalog, 
 		}
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	busy := busyPairs(tr)
 	tested := map[string]int64{}
 	var out []CoverRow
 	for _, id := range ids {
@@ -68,7 +67,6 @@ func (p Planner) Cover(ctx context.Context, plan Plan, item Item, cat *Catalog, 
 					break
 				}
 				row.OK = true
-				row.Idle = !busy[pairKey{id, m}]
 				if rep, dup := tested[a.CredKey+"|"+m]; dup {
 					row.SameAs = rep
 				} else {
@@ -86,38 +84,13 @@ type pairKey struct {
 	Model   string
 }
 
-// busyPairs 近 24 小时有流量的 账号 × 模型
-func busyPairs(tr *TrafficSet) map[pairKey]bool {
-	out := map[pairKey]bool{}
-	if tr == nil {
-		return out
-	}
-	tr.Each(TFilter{From: tr.NowBucket() - 23*3600}, func(r *TRow) {
-		if r.Total() > 0 {
-			out[pairKey{r.Account, r.Model}] = true
-		}
-	})
-	return out
-}
-
-// Due 这一轮实际要发请求的：每个凭证只测一次；没有流量的备用号按 idle 间隔（不低于计划频率）测
-func (p Planner) Due(ctx context.Context, plan Plan, item Item, cat *Catalog, tr *TrafficSet, last map[string]time.Time,
-	idle time.Duration, now time.Time, manual bool) []CoverRow {
+// Due 这一轮实际要发请求的：每个凭证只测一次
+func (p Planner) Due(ctx context.Context, plan Plan, item Item, cat *Catalog) []CoverRow {
 	var out []CoverRow
-	for _, r := range p.Cover(ctx, plan, item, cat, tr) {
-		if !r.OK || r.SameAs != 0 {
-			continue
+	for _, r := range p.Cover(ctx, plan, item, cat) {
+		if r.OK && r.SameAs == 0 {
+			out = append(out, r)
 		}
-		if r.Idle && !manual {
-			gap := idle
-			if every := time.Duration(plan.IntervalMinutes) * time.Minute; every > gap {
-				gap = every
-			}
-			if at, ok := last[runKeyOf(item.ID, r.credKey, r.Model)]; ok && now.Sub(at) < gap-time.Minute {
-				continue
-			}
-		}
-		out = append(out, r)
 	}
 	return out
 }

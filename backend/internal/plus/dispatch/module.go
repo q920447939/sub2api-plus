@@ -8,6 +8,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/plus/channelstatus"
 	"github.com/Wei-Shaw/sub2api/internal/plus/dispatch/hook"
+	"github.com/Wei-Shaw/sub2api/internal/plus/dispatch/runtime"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
@@ -31,21 +32,33 @@ func Register(db *sql.DB, v1, admin *gin.RouterGroup) {
 	snap := &Snapshotter{Catalog: catalog, Traffic: traffic, TTL: time.Minute}
 	planner := Planner{Registry: registry}
 
-	// 执行层：钩子引擎 + 规则刷新
-	engine := hook.New()
-	runner := &hook.Runner{Engine: engine, Loader: repo}
+	// 切换到分配表时的初始权重（只做一次），必须在执行层第一次加载规则之前
+	migrateAlloc(ctx, repo, catalog, repo)
+
+	// 故障保护：抢槽位 / 上游失败的结果在内存里统计，作为分配表的系统层；避开事件异步写进账号履历
+	timeline := newTimelineWriter(repo)
+	timeline.start(ctx)
+	guard := runtime.New()
+	guard.OnEvent = timeline.OnEvent
+	guard.Start(ctx)
+
+	// 执行层：分配引擎（人工基准 + 系统层）+ 规则刷新（顺带刷新故障保护的配置）
+	engine := hook.New(guard)
+	timeline.locked = engine.AccountLocked                 // 账号被人工锁定时，履历写「没有调整」
+	service.SetPlusAttemptObserver(attemptObserver{guard}) // 放在引擎之后：事件回调要用上面的 locked
+	runner := &hook.Runner{Engine: engine, Loader: rulesLoader{repo: repo, guard: guard}}
 	runner.Start(ctx)
 	service.SetPlusDispatchFilter(dispatchFilter{engine})
 
 	detect := &DetectionLoader{Config: repo, Setup: repo, Runs: repo, Ignores: repo, Reg: registry}
 	exec := &Executor{Runs: repo, Setup: repo, Registry: registry, Channel: DirectChannel{Catalog: catalog},
 		OnFinish: detect.Invalidate}
-	sched := &Scheduler{Config: repo, Setup: repo, Runs: repo, Planner: planner, Snap: snap, Exec: exec, Audit: repo}
+	sched := &Scheduler{Config: repo, Setup: repo, Runs: repo, Planner: planner, Snap: snap, Exec: exec, Audit: repo, Timeline: repo}
 
 	preview := &Previewer{Store: repo}
 	svc := &Service{Config: repo, Setup: repo, Runs: repo, Ignores: repo, Rules: repo, AuditDB: repo,
 		Channel: channelstatus.NewRepository(db), Registry: registry, Planner: planner, Snap: snap, Detect: detect, Sched: sched,
-		Library: library, Preview: preview, OnRules: runner.Wake, LastSeen: lastSeenQuery(db)}
+		Library: library, Preview: preview, Guard: guard, Timeline: repo, Snoozes: repo, Locks: repo, OnRules: runner.Wake, LastSeen: lastSeenQuery(db)}
 	(&Handler{S: svc}).Register(admin)
 	preview.Register(v1)
 
@@ -66,8 +79,8 @@ func Register(db *sql.DB, v1, admin *gin.RouterGroup) {
 // dispatchFilter 把钩子引擎接到上游选号（service 和 hook 互不依赖，在这里转一下请求结构）
 type dispatchFilter struct{ *hook.Engine }
 
-func (f dispatchFilter) FilterAccounts(ctx context.Context, q service.PlusDispatchQuery, ids []int64, supports []bool) ([]bool, bool) {
-	return f.Engine.FilterAccounts(ctx, hook.Request{GroupID: q.GroupID, Model: q.Model, Key: q.Key, Bound: q.Bound}, ids, supports)
+func (f dispatchFilter) FilterAccounts(ctx context.Context, q service.PlusDispatchQuery, ids []int64, supports []bool) ([]bool, []int, bool) {
+	return f.Engine.FilterAccounts(ctx, hook.Request{GroupID: q.GroupID, Model: q.Model}, ids, supports)
 }
 
 var _ service.PlusDispatchFilter = dispatchFilter{}

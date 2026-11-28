@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/plus/dispatch/hook"
@@ -83,17 +84,25 @@ type IgnoreStore interface {
 	DeleteIgnore(ctx context.Context, credKey, model string, itemID int64) error
 }
 
-// Rule 权重设置（account × group × model）
+// Rule 人工基准（account × group × model），执行层和预计都按它算份额（见 lanes.go、alloc 包）
 type Rule struct {
-	AccountID int64     `json:"account_id"`
-	GroupID   int64     `json:"group_id"`
-	Model     string    `json:"model"`         // 空 = 这个分组里它的全部模型
-	Share     float64   `json:"share"`         // 0 = 暂停
-	Hard      bool      `json:"hard"`          // 暂停时连只有它能跑的部分也停
-	Pct       *float64  `json:"pct,omitempty"` // 保存时它在这个分组预计承接的百分比
-	RecordID  *int64    `json:"record_id,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	AccountID   int64      `json:"account_id"`
+	GroupID     int64      `json:"group_id"`
+	Model       string     `json:"model"`  // 空 = 这个分组里它的全部模型
+	Weight      float64    `json:"weight"` // 基准权重；0 = 暂停（只剩它时保留兜底）
+	Hard        bool       `json:"hard"`   // 暂停时连兜底也停
+	LockedUntil *time.Time `json:"locked_until,omitempty"`
+	Pct         *float64   `json:"pct,omitempty"` // 保存时它在这个分组预计承接的百分比（展示用）
+	Source      string     `json:"source"`        // manual | migrate
+	RecordID    *int64     `json:"record_id,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
 }
+
+// 规则的来源
+const (
+	SourceManual  = "manual"  // 人在调权弹层里设的
+	SourceMigrate = "migrate" // 切换到分配表时按近 7 天实际占比写的初始值
+)
 
 func (r Rule) key() ruleKey { return ruleKey{r.AccountID, r.GroupID, r.Model} }
 
@@ -104,10 +113,36 @@ type ruleKey struct {
 }
 
 // RuleState 记录里某个分组「改之前 / 改之后」的设置；nil = 正常
+//
+// 切换到分配表之前的记录存的是 share（线路上的比例），语义不同：读出来时 share 映射到 weight 只为了展示
+// （暂停 = ≤0、比例看 pct），并标 Legacy，这样的记录不能恢复原样。
 type RuleState struct {
-	Share float64  `json:"share"`
-	Hard  bool     `json:"hard"`
-	Pct   *float64 `json:"pct,omitempty"`
+	Weight float64  `json:"weight"`
+	Hard   bool     `json:"hard"`
+	Pct    *float64 `json:"pct,omitempty"`
+	Legacy bool     `json:"legacy,omitempty"`
+}
+
+// UnmarshalJSON 兼容切换前的记录（只有 share）
+func (s *RuleState) UnmarshalJSON(b []byte) error {
+	var raw struct {
+		Weight *float64 `json:"weight"`
+		Share  *float64 `json:"share"`
+		Hard   bool     `json:"hard"`
+		Pct    *float64 `json:"pct"`
+		Legacy bool     `json:"legacy"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	*s = RuleState{Hard: raw.Hard, Pct: raw.Pct, Legacy: raw.Legacy}
+	switch {
+	case raw.Weight != nil:
+		s.Weight = *raw.Weight
+	case raw.Share != nil:
+		s.Weight, s.Legacy = *raw.Share, true
+	}
+	return nil
 }
 
 // RecordGroup 一次调整在一个分组上的变化
@@ -117,7 +152,17 @@ type RecordGroup struct {
 	To      *RuleState `json:"to"`
 }
 
-// RecordSide 同组里被连带改动的其他账号
+// Legacy 切换到分配表之前的记录
+func (r Record) Legacy() bool {
+	for _, g := range r.Groups {
+		if (g.From != nil && g.From.Legacy) || (g.To != nil && g.To.Legacy) {
+			return true
+		}
+	}
+	return len(r.Side) > 0
+}
+
+// RecordSide 同组里被连带改动的其他账号（只有切换到分配表之前的记录有：现在调一个账号只改它自己的权重）
 type RecordSide struct {
 	AccountID int64      `json:"account_id"`
 	GroupID   int64      `json:"group_id"`

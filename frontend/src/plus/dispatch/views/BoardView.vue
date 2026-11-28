@@ -73,7 +73,10 @@
                 <StatusBar :bars="a.bars" :gran="gran" :marks="a.marks" fixed />
               </td>
               <td @click.stop>
-                <Tags :rules="a.rules" :probes="a.probes" :groups="a.group_ids.length" :group-name="groupName" :is-new="a.is_new" :created-at="a.created_at" :fail-models="a.fail_models" @probe="probe = { accountId: a.id, itemId: $event }" />
+                <Tags :rules="a.rules" :probes="a.probes" :groups="a.group_ids.length" :group-name="groupName" :is-new="a.is_new" :created-at="a.created_at" :fail-models="a.fail_models" :guard="a.guard" @probe="probe = { accountId: a.id, itemId: $event }" />
+                <div v-if="a.lock_until" class="mt-1.5 text-xs text-gray-500">已锁定 · {{ snoozeText(a.lock_until) }} 前系统不自动调整</div>
+                <div v-if="a.snooze_until" class="mt-1.5 text-xs text-gray-500">已知 · {{ snoozeText(a.snooze_until) }} 前不提醒 <button type="button" class="text-primary-600 hover:underline" @click="snooze(a.id, false)">取消</button></div>
+                <button v-else-if="a.needs" type="button" class="mt-1.5 text-xs text-primary-600 hover:underline" @click="snooze(a.id, true)">已知，24 小时内不提醒</button>
               </td>
               <ColCells :c="a.cols" />
               <td class="whitespace-nowrap">
@@ -101,6 +104,7 @@ import { useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
+import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { dispatchApi, type AccountRow, type Board, type Gran } from '../api'
 import { DISPATCH_BASE } from '../routes'
@@ -135,6 +139,19 @@ const order = ref<Record<string, number[]>>(JSON.parse(localStorage.getItem(ORDE
 const weight = ref<WeightTarget | null>(null)
 const probe = ref<{ accountId: number; itemId: number } | null>(null)
 const runId = ref<number | null>(null)
+const appStore = useAppStore()
+
+// 「已知，24 小时内不提醒」：看过了（额度用完、等充值之类），到期前这个账号不再亮「需要处理」，到期后问题还在会再亮
+async function snooze(id: number, on: boolean) {
+  try {
+    await dispatchApi.snooze(id, on)
+    appStore.showSuccess(on ? '已记下，24 小时内不再提醒' : '已取消，重新提醒')
+    await load()
+  } catch (e) {
+    appStore.showError(extractApiErrorMessage(e))
+  }
+}
+const snoozeText = (iso: string) => new Date(iso).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
 
 async function load() {
   loading.value = true

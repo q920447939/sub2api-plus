@@ -481,7 +481,7 @@ const (
 	opsProxyNameUnnamed = "proxy"
 )
 
-func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
+func appendOpsUpstreamErrorUpstream(c *gin.Context, ev OpsUpstreamErrorEvent) { // [plus] 原名在 plus_runtime_hook.go
 	if c == nil {
 		return
 	}

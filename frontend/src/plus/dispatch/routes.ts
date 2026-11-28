@@ -14,8 +14,12 @@ export const plusDispatchRoutes: RouteRecordRaw[] = [
   { path: DISPATCH_BASE, redirect: `${DISPATCH_BASE}/board` },
   admin('board', 'PlusDispatchBoard', '上游账号', () => import('./views/BoardView.vue')),
   admin('account/:id', 'PlusDispatchAccount', '账号详情', () => import('./views/AccountView.vue')),
-  admin('changes', 'PlusDispatchChanges', '调整记录', () => import('./views/ChangesView.vue')),
+  admin('allocation', 'PlusDispatchAllocation', '流量分配', () => import('./views/AllocationView.vue')),
+  admin('actions', 'PlusDispatchActions', '自动处置', () => import('./views/ActionsView.vue')),
+  // 旧地址（书签、站内链接）
+  { path: `${DISPATCH_BASE}/changes`, redirect: `${DISPATCH_BASE}/allocation` },
+  { path: `${DISPATCH_BASE}/runtime`, redirect: `${DISPATCH_BASE}/actions` },
   admin('runs', 'PlusDispatchRuns', '检测记录', () => import('./views/RunsView.vue')),
-  admin('config', 'PlusDispatchConfig', '检测配置', () => import('./views/ConfigView.vue')),
+  admin('config', 'PlusDispatchConfig', '调度配置', () => import('./views/ConfigView.vue')),
   admin('audit', 'PlusDispatchAudit', '操作日志', () => import('./views/AuditView.vue'))
 ]

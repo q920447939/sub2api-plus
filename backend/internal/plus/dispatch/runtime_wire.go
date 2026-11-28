@@ -1,0 +1,142 @@
+package dispatch
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/plus/dispatch/alloc"
+	"github.com/Wei-Shaw/sub2api/internal/plus/dispatch/runtime"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+)
+
+// ---------- 采集：service 的观察者接口 → runtime.Guard ----------
+
+// attemptObserver 把 service 抢槽位 / 记录上游失败接到故障保护（两边互不依赖，在这里转一下）
+type attemptObserver struct{ g *runtime.Guard }
+
+var _ service.PlusAttemptObserver = attemptObserver{}
+
+func (o attemptObserver) BeginAttempt(requestID string, accountID int64, model string) func(canceled bool) {
+	a := o.g.Begin(requestID, accountID, model)
+	if a == nil {
+		return nil
+	}
+	return a.End
+}
+
+func (o attemptObserver) AttemptFailed(requestID string, accountID int64, status int, kind, scope string) {
+	o.g.Fail(requestID, accountID, runtime.Upstream{Status: status, Kind: kind, Scope: scope})
+}
+
+// ---------- 配置：随规则一起每 10 秒刷新（保存配置时立即刷新） ----------
+
+// rulesLoader 执行层的规则来源：顺带把故障保护的配置推给 Guard
+type rulesLoader struct {
+	repo  *Repository
+	guard *runtime.Guard
+}
+
+func (l rulesLoader) LoadRules(ctx context.Context) (bool, []alloc.BaseRule, error) {
+	cfg, _, err := l.repo.LoadConfig(ctx)
+	if err != nil {
+		return false, nil, err
+	}
+	l.guard.SetConfig(cfg.Runtime)
+	return l.repo.LoadRules(ctx)
+}
+
+// LoadLocks 账号级人工锁定（只含还没到期的），和规则一起刷新
+func (l rulesLoader) LoadLocks(ctx context.Context) (map[int64]time.Time, error) {
+	list, err := l.repo.ListLocks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return lockMap(list), nil
+}
+
+// ---------- 事件：异步写进账号履历 ----------
+
+// timelineWriter 在请求路径上收事件，后台写库；队列满了丢弃并记日志（不能拖慢请求）
+type timelineWriter struct {
+	store  TimelineStore
+	ch     chan TimelineEntry
+	locked func(accountID int64) bool // 账号是否被人工锁定；装配时设置，早于第一个事件
+}
+
+func newTimelineWriter(store TimelineStore) *timelineWriter {
+	return &timelineWriter{store: store, ch: make(chan TimelineEntry, 256)}
+}
+
+func (w *timelineWriter) start(ctx context.Context) {
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case e := <-w.ch:
+				wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				if err := w.store.AddTimeline(wctx, e); err != nil {
+					log.Printf("[plus.dispatch] timeline: %v", err)
+				}
+				cancel()
+			}
+		}
+	}()
+}
+
+// OnEvent 给 runtime.Guard 用
+func (w *timelineWriter) OnEvent(e runtime.Event) {
+	entry := buildTimeline(e, w.locked != nil && w.locked(e.AccountID))
+	select {
+	case w.ch <- entry:
+	default:
+		log.Printf("[plus.dispatch] timeline queue full, dropped: %s", entry.Summary)
+	}
+}
+
+// buildTimeline locked 为 true 时写明账号已人工锁定、系统没有调整（否则履历写「暂停分配」，页面上看是误导）
+func buildTimeline(e runtime.Event, locked bool) TimelineEntry {
+	d := time.Duration(0)
+	if !e.Until.IsZero() {
+		d = e.Until.Sub(e.At).Round(time.Second)
+	}
+	detail, _ := json.Marshal(map[string]any{"until": e.Until, "seconds": int(d.Seconds()), "attempts": e.Attempts,
+		"failures": e.Failures, "cause": e.Cause, "count": e.Count, "locked": locked})
+	summary := fmt.Sprintf("最近 %d 次请求中失败 %d 次（%s），暂停分配 %s；%d 分钟内第 %d 次", e.Attempts, e.Failures, e.Cause, fmtDuration(d), e.WindowMinutes, e.Count)
+	if e.Kind == runtime.EventReduce {
+		summary = fmt.Sprintf("最近 %d 次请求中失败 %d 次（%s），分配上限降至最低，进入恢复期", e.Attempts, e.Failures, e.Cause)
+	}
+	if e.Kind == runtime.EventEscalate {
+		summary = fmt.Sprintf("%d 分钟内第 %d 次暂停分配，建议转入受限", e.WindowMinutes, e.Count)
+	}
+	if locked {
+		summary = lockedSummary(e, d)
+	}
+	return TimelineEntry{AccountID: e.AccountID, Model: e.Model, Kind: string(e.Kind), Summary: summary, Detail: detail, At: e.At}
+}
+
+// lockedSummary 账号被人工锁定时的履历文案：写清楚本来会怎么处理、实际没有动
+func lockedSummary(e runtime.Event, d time.Duration) string {
+	switch e.Kind {
+	case runtime.EventReduce:
+		return fmt.Sprintf("最近 %d 次请求中失败 %d 次（%s），本该把分配上限降到最低；账号已人工锁定，系统没有调整", e.Attempts, e.Failures, e.Cause)
+	case runtime.EventEscalate:
+		return fmt.Sprintf("%d 分钟内第 %d 次到达暂停线，建议转入受限；账号已人工锁定，系统没有暂停", e.WindowMinutes, e.Count)
+	}
+	return fmt.Sprintf("最近 %d 次请求中失败 %d 次（%s），本该暂停分配 %s；账号已人工锁定，系统没有暂停", e.Attempts, e.Failures, e.Cause, fmtDuration(d))
+}
+
+// fmtDuration 时长的中文写法：30 秒、1 分钟、1 分 30 秒
+func fmtDuration(d time.Duration) string {
+	s := int(d.Seconds())
+	switch {
+	case s < 60:
+		return fmt.Sprintf("%d 秒", s)
+	case s%60 == 0:
+		return fmt.Sprintf("%d 分钟", s/60)
+	}
+	return fmt.Sprintf("%d 分 %d 秒", s/60, s%60)
+}

@@ -1,4 +1,4 @@
-<!-- [plus] 上游调度台 · 调整记录：生效中的设置（一行一条，可恢复正常）+ 历史（每次调整一条，展开看前后对比） -->
+<!-- [plus] 上游调度台 · 流量分配：每条线路上每个账号为什么是这个比例（人工基准 → 系统调整 → 最终）；人工设置（一行一条，可恢复正常）+ 历史（每次调整一条，展开看前后对比）；总开关「权重设置生效」在这里 -->
 <template>
   <AppLayout>
     <div class="space-y-4" data-testid="dispatch-changes">
@@ -15,7 +15,8 @@
       <ApplyOff v-if="data && !data.apply" :rules="data.active.length" @changed="load" />
       <div v-if="!data" class="py-16 text-center text-sm text-gray-400">{{ error || '加载中…' }}</div>
       <template v-else>
-        <div class="px-1 text-sm text-gray-500">{{ data.apply ? '生效中' : '已设置，没有生效' }} {{ data.active.length }}</div>
+        <AllocLanes v-if="alloc" :view="alloc" @adjust="weight = $event" />
+        <div class="px-1 pt-2 text-sm text-gray-500">{{ data.apply ? '生效中' : '已设置，没有生效' }} {{ data.active.length }}<span v-if="data.apply" class="ml-3 text-xs text-gray-400">每条线路按权重分流量（没设的账号按一份普通份额）；「账号」菜单里的优先级此时不决定流量</span></div>
         <div class="card overflow-x-auto p-0">
           <table v-if="data.active.length" class="table">
             <thead><tr><th>账号</th><th>分组</th><th>模型</th><th>设置</th><th>谁 · 什么时候 · 为什么</th><th></th></tr></thead>
@@ -25,7 +26,7 @@
                 <td class="whitespace-nowrap">{{ gname(r.group_id) }}</td>
                 <td :class="r.model ? 'font-mono text-sm' : 'text-gray-500'">{{ r.model || '全部模型' }}</td>
                 <td><FlowButton :rules="[r]" :groups="1" :model="r.model" @click="weight = { accountId: r.account_id, model: r.model }" /></td>
-                <td class="max-w-[360px] truncate text-xs text-gray-500">{{ [r.operator?.split('@')[0], dt(r.created_at), r.note].filter(Boolean).join(' · ') }}</td>
+                <td class="max-w-[360px] truncate text-xs text-gray-500">{{ r.source === 'migrate' ? `切换到分配表时按近 7 天实际占比写的初始值 · ${dt(r.created_at)}` : [r.operator?.split('@')[0], dt(r.created_at), r.note].filter(Boolean).join(' · ') }}</td>
                 <td class="text-right"><button type="button" class="btn btn-secondary btn-sm" @click="restore(r)">恢复正常</button></td>
               </tr>
             </tbody>
@@ -50,9 +51,10 @@ import Toggle from '@/components/common/Toggle.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
-import { dispatchApi, type Changes, type Rule } from '../api'
+import { dispatchApi, type AllocationView, type Changes, type Rule } from '../api'
 import { DISPATCH_BASE } from '../routes'
 import ApplyOff from '../shared/ApplyOff.vue'
+import AllocLanes from '../shared/AllocLanes.vue'
 import FlowButton from '../shared/FlowButton.vue'
 import RecordCard from '../shared/RecordCard.vue'
 import WeightDialog, { type WeightTarget } from '../shared/WeightDialog.vue'
@@ -61,6 +63,7 @@ import { dt } from '../shared/format'
 const WINDOWS = [{ k: 'auto', n: '调整后至今' }, { k: '1', n: '1 小时' }, { k: '6', n: '6 小时' }, { k: '24', n: '24 小时' }]
 const appStore = useAppStore()
 const data = ref<Changes | null>(null)
+const alloc = ref<AllocationView | null>(null)
 const error = ref('')
 const loading = ref(false)
 const win = ref('auto')
@@ -72,7 +75,10 @@ const gname = (id: number) => data.value?.names.groups[String(id)] ?? `#${id}`
 async function load() {
   loading.value = true
   try {
-    data.value = await dispatchApi.changes(win.value)
+    // 分配表取不到时不拖垮下面的人工设置和历史
+    const [c, a] = await Promise.all([dispatchApi.changes(win.value), dispatchApi.allocation().catch(() => null)])
+    data.value = c
+    alloc.value = a
     error.value = ''
   } catch (e) {
     error.value = extractApiErrorMessage(e)

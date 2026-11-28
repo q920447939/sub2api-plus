@@ -95,6 +95,8 @@ git push origin --delete plus/v0.2.15-plus.1      # 删远端（不会触发 CI�
 | `internal/service/gemini_messages_compat_service.go` | 同上：`listSchedulableAccountsOnce`、`tryStickySessionHit` 改名为 `xxxUpstream` |
 | `internal/service/openai_sticky_compat.go` | 同上：`getStickySessionAccountID` 改名为 `xxxUpstream`（OpenAI 所有粘性路径读绑定的地方，按模型认暂停） |
 | `internal/service/openai_ws_forwarder_support.go` | 同上：`resolveAccountByPreviousResponseIDForCapability` 改名为 `xxxUpstream`（previous_response 续链按模型认暂停） |
+| `internal/service/concurrency_service.go` | 故障保护采集（原名「秒级避让」）：`ConcurrencyService.AcquireAccountSlot` 改名为 `acquireAccountSlotUpstream`（原名在 `plus_runtime_hook.go` 里包一层：抢到槽位登记一次尝试，释放时结算）。冲突时取上游版本，再把这一行声明改回 |
+| `internal/service/ops_upstream_context.go` | 同上：`appendOpsUpstreamError` 改名为 `appendOpsUpstreamErrorUpstream`（原名包一层：把「这个请求在这个账号上失败了」告诉故障保护） |
 | `go.mod` / `go.sum` | 新增依赖 `github.com/Ikaleio/lm-detector/sdk/go`（数字指纹，MIT），连带 `klauspost/compress` 1.18.2 → 1.18.4 |
 
 **前端**
@@ -120,6 +122,9 @@ backend/internal/plus/iq/        智商检测（鹈鹕画图）全部后端代�
 backend/migrations/258_plus_iq.sql
 backend/internal/plus/dispatch/     上游调度台全部后端代码（hook/ 是选号钩子引擎）
 backend/internal/service/plus_dispatch_hook.go   选号钩子（6 个改名函数的原名实现）
+backend/internal/service/plus_runtime_hook.go    故障保护采集（2 个改名函数的原名实现）
+backend/migrations/267_plus_dispatch_base.sql    分配表：人工基准
+backend/migrations/268_plus_dispatch_timeline.sql   账号履历
 backend/migrations/259_plus_dispatch.sql
 backend/migrations/260_plus_dispatch_reference_defaults.sql   流量类参照默认值（至少 1 家可比；报错率 / 限流率按绝对值兜底）
 backend/migrations/261_plus_dispatch_v2.sql   上游调度台 v2（体检按账号 × 模型、权重按分组 × 模型）

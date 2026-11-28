@@ -52,6 +52,10 @@
           </div>
         </div>
       </template>
+      <div class="mt-4 flex items-center gap-3 rounded-lg bg-gray-50 px-3 py-2 text-sm dark:bg-dark-800" data-testid="dispatch-lock">
+        <span class="flex-1 text-gray-600 dark:text-dark-300">{{ lockedUntil ? `已锁定，${lockText(lockedUntil)} 前系统不再自动调整这个账号（所有分组和模型）` : '锁定后 24 小时内，系统不再自动压它的份额、也不暂停它；你设的权重和暂停照常生效' }}</span>
+        <button type="button" class="btn btn-secondary btn-sm" :disabled="locking" @click="toggleLock">{{ lockedUntil ? '解除锁定' : '锁定 24 小时' }}</button>
+      </div>
       <input v-model="note" class="input mt-4" placeholder="备注（可不填）" />
     </div>
     <template #footer>
@@ -98,6 +102,8 @@ const note = ref('')
 const error = ref('')
 const saving = ref(false)
 const confirming = ref(false)
+const lockedUntil = ref<string | undefined>()
+const locking = ref(false)
 let seq = 0
 
 watch(
@@ -109,6 +115,7 @@ watch(
     note.value = t.note ?? ''
     try {
       const s = await dispatchApi.sheet(t.accountId, t.model ?? '')
+      lockedUntil.value = s.lock_until
       rows.value = s.groups.map((g) => ({ ...g.row }))
       if (t.pauseAll || t.also?.length) {
         if (t.pauseAll) rows.value.forEach((r) => Object.assign(r, { mode: 'pause', hard: false }))
@@ -198,6 +205,26 @@ function setAll(k: 'pause' | 'half' | 'normal') {
     d.hard = false
   }
   void preview()
+}
+
+const lockText = (iso: string) => new Date(iso).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
+
+// 人工锁定是账号级的，点了立即生效，不跟「保存」绑在一起
+async function toggleLock() {
+  const t = props.target
+  if (!t || locking.value) return
+  const on = !lockedUntil.value
+  locking.value = true
+  try {
+    await dispatchApi.lock(t.accountId, on)
+    lockedUntil.value = on ? new Date(Date.now() + 24 * 3600 * 1000).toISOString() : undefined
+    appStore.showSuccess(on ? '已锁定 24 小时，系统不再自动调整' : '已解除锁定')
+    emit('saved')
+  } catch (e) {
+    appStore.showError(extractApiErrorMessage(e))
+  } finally {
+    locking.value = false
+  }
 }
 
 function trySave() {

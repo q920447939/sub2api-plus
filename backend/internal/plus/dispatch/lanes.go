@@ -3,26 +3,32 @@ package dispatch
 import (
 	"math"
 	"sort"
+	"strconv"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/plus/dispatch/alloc"
 )
 
 // 权重的业务模型：
 //   流量在「分组里的一个模型」（一条线路）上分，候选 = 这个分组里调度开着、支持这个模型的账号。
-//   规则 = { 账号, 分组, 模型（空 = 这个分组里它的全部模型）, share, hard }，同一个分组里模型上的规则优先。
-//   没有规则 = 正常：按原来的规则分；share = 0 暂停；hard = 连只有它能跑的线路也停。
+//   人设的是基准权重：规则 = { 账号, 分组, 模型（空 = 这个分组里它的全部模型）, weight, hard }，同一个分组里模型上的规则优先。
+//   没有规则 = 取同线路已设账号的平均权重（谁都没设就均分）；weight = 0 暂停（只剩它时保留兜底）；hard = 连兜底也停。
 //
-// 预计占比（Lanes）从「现在线上的规则」(base) 和近 24 小时实际占比推：
-//   规则没变 → 就是实际占比；
-//   变了 → 设了比例的拿走各自的比例，没调过的按原来的比例分剩下的；只剩设了比例的就按比例分全部；
-//         只剩被暂停的：没勾「一起停掉」的保留，否则这条线路没有账号可用。
+// 线路上每个账号的份额由 alloc.Policy 算（人工基准 + 系统层），和执行层是同一个函数，所以「预计」就是线上会发生的分配，
+// 不再从近 24 小时的实际占比去推。粘性会话不受新比例影响，所以实际占比会慢于预计。
+//
+// 分组视图：账号在一个分组里承接多少 = 各条线路上的份额按线路近 24 小时的请求数加权。
 
 // Lanes 预计用的只读数据（一次请求内复用）
 type Lanes struct {
-	cat  *Catalog
-	tr   *TrafficSet
-	base []Rule
+	cat    *Catalog
+	tr     *TrafficSet
+	base   []Rule              // 现在线上的规则
+	system []alloc.Layer       // 人工基准以外的各层（生命周期、故障保护……）
+	locks  map[int64]time.Time // 账号级人工锁定（账号 → 锁到什么时候）
 
 	models map[int64][]laneModel
-	shares map[laneKey]laneShare
+	splits map[laneKey]laneSplit // 只缓存线上规则下的结果
 }
 
 type laneModel struct {
@@ -35,14 +41,15 @@ type laneKey struct {
 	Model string
 }
 
-type laneShare struct {
-	pct   map[int64]float64
-	total int64
+// NewLanes base = 现在线上生效的规则；system = 叠在人工基准之上的系统层（和执行层一致）
+func NewLanes(cat *Catalog, tr *TrafficSet, base []Rule, system ...alloc.Layer) *Lanes {
+	return &Lanes{cat: cat, tr: tr, base: base, system: system, models: map[int64][]laneModel{}, splits: map[laneKey]laneSplit{}}
 }
 
-// NewLanes base = 现在线上生效的规则
-func NewLanes(cat *Catalog, tr *TrafficSet, base []Rule) *Lanes {
-	return &Lanes{cat: cat, tr: tr, base: base, models: map[int64][]laneModel{}, shares: map[laneKey]laneShare{}}
+// WithLocks 带上账号级人工锁定（账号 → 锁到什么时候），和执行层一致：锁定的账号系统层不起作用
+func (l *Lanes) WithLocks(locks map[int64]time.Time) *Lanes {
+	l.locks = locks
+	return l
 }
 
 // Serving 分组里调度开着的账号（按 id）
@@ -92,54 +99,12 @@ func (l *Lanes) GroupModels(groupID int64) []laneModel {
 	return ms
 }
 
-// observed 线路上各账号近 24 小时的实际占比
-func (l *Lanes) observed(groupID int64, model string) laneShare {
-	k := laneKey{groupID, model}
-	if s, ok := l.shares[k]; ok {
-		return s
-	}
-	per := map[int64]int64{}
-	var sum int64
-	l.tr.Each(TFilter{Group: groupID, Model: model, From: l.tr.NowBucket() - 23*3600}, func(r *TRow) {
-		if a := l.cat.Accounts[r.Account]; a != nil && a.Serving() {
-			per[r.Account] += r.Total()
-			sum += r.Total()
-		}
-	})
-	s := laneShare{pct: map[int64]float64{}, total: sum}
-	for id, n := range per {
-		if sum > 0 {
-			s.pct[id] = float64(n) * 100 / float64(sum)
-		}
-	}
-	l.shares[k] = s
-	return s
-}
-
-// ruleOf 同一个分组里模型上的规则优先于「全部模型」
-func ruleOf(rules []Rule, groupID, accountID int64, model string) *Rule {
-	var all *Rule
-	for i := range rules {
-		r := &rules[i]
-		if r.AccountID != accountID || r.GroupID != groupID {
-			continue
-		}
-		if r.Model == model && model != "" {
-			return r
-		}
-		if r.Model == "" {
-			all = r
-		}
-	}
-	return all
-}
-
-// RuleChange 改一条规则；Share = nil 表示去掉（恢复正常）
+// RuleChange 改一条规则；Weight = nil 表示去掉（恢复正常）
 type RuleChange struct {
 	AccountID int64
 	GroupID   int64
 	Model     string
-	Share     *float64
+	Weight    *float64
 	Hard      bool
 }
 
@@ -159,52 +124,24 @@ func setRules(rules []Rule, set []RuleChange) []Rule {
 		}
 	}
 	for _, c := range set {
-		if c.Share != nil {
-			out = append(out, Rule{AccountID: c.AccountID, GroupID: c.GroupID, Model: c.Model, Share: *c.Share, Hard: c.Hard})
+		if c.Weight != nil {
+			out = append(out, Rule{AccountID: c.AccountID, GroupID: c.GroupID, Model: c.Model, Weight: *c.Weight, Hard: c.Hard, Source: SourceManual})
 		}
 	}
 	return out
 }
 
-// setShare 在一个分组里把某个账号设成 x：同组里别的设过比例的账号按比例让出（或补上）空间，没调过的账号接走剩下的
-func (l *Lanes) setShare(rules []Rule, accountID int64, model string, groupID int64, x float64) []Rule {
-	out := setRules(rules, []RuleChange{{AccountID: accountID, GroupID: groupID, Model: model, Share: &x}})
-	if x <= 0 {
-		return out
-	}
-	mine := func(r Rule) bool { return r.GroupID == groupID && r.Model == model }
-	var others []Rule
-	sum := 0.0
-	set := map[int64]bool{}
-	for _, r := range out {
-		if mine(r) {
-			set[r.AccountID] = true
-			if r.AccountID != accountID && r.Share > 0 {
-				others = append(others, r)
-				sum += r.Share
-			}
+// baseRules 规则 → 分配策略的人工基准
+func baseRules(rules []Rule) []alloc.BaseRule {
+	out := make([]alloc.BaseRule, 0, len(rules))
+	for _, r := range rules {
+		b := alloc.BaseRule{GroupID: r.GroupID, AccountID: r.AccountID, Model: r.Model, Weight: r.Weight, Hard: r.Hard}
+		if r.LockedUntil != nil {
+			b.LockedUntil = *r.LockedUntil
 		}
+		out = append(out, b)
 	}
-	free := 0
-	for _, a := range l.Serving(groupID) {
-		if a.ID != accountID && !set[a.ID] {
-			free++
-		}
-	}
-	room := 1 - x
-	if len(others) == 0 || (sum <= room && free > 0) {
-		return out
-	}
-	var ch []RuleChange
-	for _, r := range others {
-		c := RuleChange{AccountID: r.AccountID, GroupID: groupID, Model: model}
-		if room > 0.005 {
-			v := room * r.Share / sum
-			c.Share = &v
-		}
-		ch = append(ch, c)
-	}
-	return setRules(out, ch)
+	return out
 }
 
 // LaneRow 一个账号在线路上的预计占比
@@ -214,114 +151,37 @@ type LaneRow struct {
 }
 
 type laneSplit struct {
-	rows  []LaneRow
-	total int64
-	only  bool // 没有别的账号：设了比例的分全部
-	kept  bool // 只剩被暂停的，没勾一起停掉的保留
-	dead  bool // 这条线路没有账号可用
+	rows []LaneRow
+	kept bool // 只剩被暂停的，没勾一起停掉的保留
+	dead bool // 这条线路没有账号可用
 }
 
-func sameRule(x, y *Rule) bool {
-	return (x == nil && y == nil) || (x != nil && y != nil && math.Abs(x.Share-y.Share) < 1e-9 && x.Hard == y.Hard)
+func (l *Lanes) isBase(rules []Rule) bool {
+	return len(rules) == len(l.base) && (len(rules) == 0 || &rules[0] == &l.base[0])
 }
 
 // split 一条线路在给定规则下各账号预计占多少
 func (l *Lanes) split(groupID int64, model string, rules []Rule) laneSplit {
+	k := laneKey{groupID, model}
+	cacheable := l.isBase(rules)
+	if cacheable {
+		if s, ok := l.splits[k]; ok {
+			return s
+		}
+	}
 	cand := l.candidates(groupID, model)
-	cur := l.observed(groupID, model)
-	unchanged := true
-	for _, a := range cand {
-		if !sameRule(ruleOf(rules, groupID, a.ID, model), ruleOf(l.base, groupID, a.ID, model)) {
-			unchanged = false
-			break
-		}
+	cs := make([]alloc.Candidate, len(cand))
+	for i, a := range cand {
+		cs[i] = alloc.Candidate{AccountID: a.ID, Supports: true}
 	}
-	if unchanged {
-		rows := make([]LaneRow, 0, len(cand))
-		for _, a := range cand {
-			rows = append(rows, LaneRow{a.ID, cur.pct[a.ID]})
-		}
-		return laneSplit{rows: rows, total: cur.total}
+	policy := &alloc.Policy{Base: alloc.NewBaseTable(baseRules(rules), nil).WithLocks(l.locks), System: l.system}
+	plan := policy.Plan(alloc.Lane{GroupID: groupID, Model: model}, cs, false)
+	out := laneSplit{rows: make([]LaneRow, 0, len(plan.Entries)), kept: plan.Mode == alloc.FallbackOnly, dead: plan.Mode == alloc.Dead}
+	for _, e := range plan.Entries {
+		out.rows = append(out.rows, LaneRow{e.AccountID, e.Share * 100})
 	}
-	type rr struct {
-		id   int64
-		nat  float64 // 还原到没有规则时的占比
-		rule *Rule
-		pct  float64
-	}
-	rs := make([]*rr, 0, len(cand))
-	natSum := 0.0
-	for _, a := range cand {
-		s := cur.pct[a.ID]
-		if b := ruleOf(l.base, groupID, a.ID, model); b != nil && b.Share > 0 {
-			s /= b.Share
-		}
-		rs = append(rs, &rr{id: a.ID, nat: s, rule: ruleOf(rules, groupID, a.ID, model)})
-		natSum += s
-	}
-	for _, r := range rs {
-		if natSum > 0 {
-			r.nat = r.nat * 100 / natSum
-		} else {
-			r.nat = 100 / float64(len(rs))
-		}
-	}
-	var T, P, U []*rr
-	want := 0.0
-	for _, r := range rs {
-		switch {
-		case r.rule == nil:
-			U = append(U, r)
-		case r.rule.Share > 0:
-			T = append(T, r)
-			want += r.rule.Share
-		default:
-			P = append(P, r)
-		}
-	}
-	got := 0.0
-	for _, r := range T {
-		r.pct = r.rule.Share / math.Max(want, 1) * 100
-		got += r.pct
-	}
-	out := laneSplit{total: cur.total}
-	spread := func(list []*rr, total float64) {
-		base := 0.0
-		for _, r := range list {
-			base += r.nat
-		}
-		for _, r := range list {
-			if base > 0 {
-				r.pct = total * r.nat / base
-			} else {
-				r.pct = total / float64(len(list))
-			}
-		}
-	}
-	switch {
-	case len(U) > 0:
-		spread(U, 100-got)
-	case len(T) > 0:
-		for _, r := range T {
-			r.pct = r.pct * 100 / got
-		}
-		out.only = true
-	default:
-		var soft []*rr
-		for _, r := range P {
-			if !r.rule.Hard {
-				soft = append(soft, r)
-			}
-		}
-		if len(soft) > 0 {
-			spread(soft, 100)
-			out.kept = true
-		} else {
-			out.dead = true
-		}
-	}
-	for _, r := range rs {
-		out.rows = append(out.rows, LaneRow{r.id, r.pct})
+	if cacheable {
+		l.splits[k] = out
 	}
 	return out
 }
@@ -388,4 +248,55 @@ func (l *Lanes) GroupView(accountID int64, model string, groupID int64, rules []
 		v.Rows = append(v.Rows, LaneRow{id, p(per[id])})
 	}
 	return v
+}
+
+// solveWeight 在一个分组里把账号（的某个模型）设成承接 target%：只改它自己的权重，同组别的账号的设置不动。
+// 它的份额随权重单调增加（没设的账号取平均权重，也只会让增长变慢、不会反向），所以二分就能解。
+// target 会被夹在 [只有它能接的部分, 它最多能接的部分] 之间。
+func (l *Lanes) solveWeight(rules []Rule, accountID int64, model string, groupID int64, target float64) []Rule {
+	hard := false
+	if r := exactRule(rules, accountID, groupID, model); r != nil {
+		hard = r.Hard
+	}
+	at := func(w float64) ([]Rule, float64) {
+		next := setRules(rules, []RuleChange{{AccountID: accountID, GroupID: groupID, Model: model, Weight: &w, Hard: hard}})
+		return next, l.GroupView(accountID, model, groupID, next).Pct
+	}
+	hi := 1.0
+	for _, r := range rules {
+		if r.GroupID == groupID && r.Weight > hi {
+			hi = r.Weight
+		}
+	}
+	for i := 0; i < 40; i++ {
+		if _, p := at(hi); p >= target-0.05 {
+			break
+		}
+		hi *= 2
+	}
+	lo := hi * 1e-6
+	for i := 0; i < 50 && hi-lo > hi*1e-6; i++ {
+		mid := math.Sqrt(lo * hi) // 权重跨几个数量级，按对数二分
+		if _, p := at(mid); p < target {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	next, _ := at(roundSig(hi, 4))
+	return next
+}
+
+// roundSig 保留 n 位有效数字（存库的权重好看一点，不影响结果）
+func roundSig(v float64, n int) float64 {
+	if v <= 0 {
+		return 0
+	}
+	p := math.Pow(10, float64(n)-math.Ceil(math.Log10(v)))
+	return math.Round(v*p) / p
+}
+
+// fmtWeight 权重的展示：最多两位小数，去掉末尾的 0
+func fmtWeight(w float64) string {
+	return strconv.FormatFloat(math.Round(w*100)/100, 'f', -1, 64)
 }

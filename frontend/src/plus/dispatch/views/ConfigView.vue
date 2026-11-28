@@ -54,16 +54,8 @@
           <Row label="检测哪些账号"><span class="text-gray-900 dark:text-white">调度开着的 {{ cfg.serving }} 个</span><span class="ml-3">调度已关闭的 {{ cfg.closed }} 个不测</span></Row>
           <Row label="检测哪些模型"><span class="text-gray-900 dark:text-white">计划里选的、账号自己提供的模型</span></Row>
           <Row label="暂停或调低权重的账号"><span class="text-gray-900 dark:text-white">照常检测</span></Row>
-          <Row label="没有流量的备用号">每 <NumInput :value="cfg.config.idle_minutes" @change="saveCfg({ idle_minutes: $event })" /> 分钟测一次（不低于计划频率）</Row>
           <Row label="同时检测"><NumInput :value="cfg.config.concurrency" @change="saveCfg({ concurrency: $event })" /> 个</Row>
           <Row label="连续出错">检测请求连着 <NumInput :value="cfg.config.fault_runs" @change="saveCfg({ fault_runs: $event })" /> 次出错算「测不了」</Row>
-        </div>
-
-        <div class="px-1 pt-2 text-sm text-gray-500">保留多久</div>
-        <div class="card divide-y divide-gray-100 dark:divide-dark-700">
-          <Row label="作品（存档题）">每个账号 × 模型留最近 <NumInput :value="cfg.config.works_keep" @change="saveCfg({ works_keep: $event })" /> 份，更早的删掉（不按天数；生成失败的记录跟其他检测记录一样留 30 天）</Row>
-          <Row label="其他检测记录"><span class="text-gray-900 dark:text-white">30 天</span></Row>
-          <Row label="操作日志">留 <NumInput :value="cfg.config.audit_days" @change="saveCfg({ audit_days: $event })" /> 天</Row>
         </div>
 
         <div class="flex flex-wrap items-center gap-3 px-1 pt-2 text-sm text-gray-500">
@@ -80,6 +72,54 @@
           <Row label="首字耗时"><NumInput :value="R.target_ttft_ms / 1000" :disabled="same" @change="setRule('target_ttft_ms', $event * 1000)" /> 秒以内满分，<NumInput :value="R.critical_ttft_ms / 1000" :disabled="same" @change="setRule('critical_ttft_ms', $event * 1000)" /> 秒以上记 0 分</Row>
           <Row label="比重">失败率 <NumInput :value="Math.round(R.error_weight * 100)" :disabled="same" @change="setWeight('error_weight', $event)" />，首字耗时 <NumInput :value="Math.round(R.ttft_weight * 100)" :disabled="same" @change="setWeight('ttft_weight', $event)" />（两项合计 100，改一项另一项自动补齐；缓存命中率不计入健康分）</Row>
           <Row label="最少请求数">状态条每一格 <NumInput :value="R.history_min_sample" :disabled="same" @change="setRule('history_min_sample', $event)" /> 次，当前状态 <NumInput :value="R.min_sample" :disabled="same" @change="setRule('min_sample', $event)" /> 次</Row>
+        </div>
+
+        <div class="px-1 pt-2 text-sm text-gray-500">故障保护</div>
+        <div class="card divide-y divide-gray-100 dark:divide-dark-700">
+          <Row label="启用"><Toggle :model-value="rt.enabled" @update:model-value="setRt({ enabled: $event })" /></Row>
+          <div class="px-5 py-2.5 text-xs text-gray-400">按真实请求的结果，自动降低账号的分配比例或暂停向账号分配请求；仅在「权重设置生效」开启时起作用，已锁定的账号不受影响。</div>
+        </div>
+
+        <div class="px-1 pt-2 text-sm text-gray-500">故障保护 · 降低分配比例</div>
+        <div class="card divide-y divide-gray-100 dark:divide-dark-700">
+          <Row label="统计窗口">最近 <NumInput :value="rt.window_seconds" @change="setRt({ window_seconds: $event })" /> 秒内的请求</Row>
+          <Row label="最少请求数">攒到的请求不足 <NumInput :value="rt.min_samples" @change="setRt({ min_samples: $event })" /> 次时，不调整分配比例</Row>
+          <Row label="证据条数">窗口里请求不够 <NumInput :value="rt.evidence_samples" @change="setRt({ evidence_samples: $event })" /> 次时，往前多看一会儿凑够，最长看 <NumInput :value="rt.evidence_max_seconds" @change="setRt({ evidence_max_seconds: $event })" /> 秒</Row>
+          <Row label="最低分配比例">压低时最低保留原分配比例与 <NumInput :value="pctOf(rt.min_share)" @change="setRt({ min_share: $event / 100 })" /> % 中较小的一个</Row>
+          <Row label="对比死区">失败率比同线路其他账号高出不到 <NumInput :value="pctOf(rt.dead_zone)" @change="setRt({ dead_zone: $event / 100 })" /> 个百分点时，不调整</Row>
+        </div>
+
+        <div class="px-1 pt-2 text-sm text-gray-500">故障保护 · 暂停分配与恢复</div>
+        <div class="card divide-y divide-gray-100 dark:divide-dark-700">
+          <Row label="触发条件">窗口内失败达到 <NumInput :value="rt.avoid_failures" @change="setRt({ avoid_failures: $event })" /> 次，且失败率达到 <NumInput :value="pctOf(rt.avoid_rate)" @change="setRt({ avoid_rate: $event / 100 })" /> %</Row>
+          <Row label="暂停时长">首次 <NumInput :value="rt.avoid_base_seconds" @change="setRt({ avoid_base_seconds: $event })" /> 秒，再次触发时翻倍，最长 <NumInput :value="rt.avoid_max_seconds" @change="setRt({ avoid_max_seconds: $event })" /> 秒</Row>
+          <Row label="恢复档位">暂停结束后，分配上限按 <PctListInput :value="rt.ramp_steps" @change="setRt({ ramp_steps: $event })" /> % 逐档放开，走完回到原分配比例</Row>
+          <Row label="升档条件">每档累计成功 <NumInput :value="rt.ramp_successes" @change="setRt({ ramp_successes: $event })" /> 次，且至少停留 <NumInput :value="rt.ramp_stay_seconds" @change="setRt({ ramp_stay_seconds: $event })" /> 秒</Row>
+          <Row label="久未升档提示">在同一档停满 <NumInput :value="rt.ramp_stall_minutes" @change="setRt({ ramp_stall_minutes: $event })" /> 分钟仍没有攒够成功次数，页面提示人来处理（没有成功的请求不会自动升档）</Row>
+          <Row label="退档">一档里失败率达到 <NumInput :value="pctOf(rt.ramp_fail_rate)" @change="setRt({ ramp_fail_rate: $event / 100 })" /> %（至少失败 2 次）退回上一档，之后每档停留时间翻倍</Row>
+          <div class="px-5 py-2.5 text-xs text-gray-400">首字超时由网关判定，依赖配置项 gateway.openai_first_output_timeout_seconds（仅 OpenAI；0 表示关闭，关闭时系统看不到卡住的请求）。</div>
+        </div>
+
+        <div class="px-1 pt-2 text-sm text-gray-500">故障保护 · 保护与升级</div>
+        <div class="card divide-y divide-gray-100 dark:divide-dark-700">
+          <Row label="最少保留账号数">每条线路至少保留 <NumInput :value="rt.keep_healthy" @change="setRt({ keep_healthy: $event })" /> 个账号不暂停分配；全部账号都在报错时不暂停分配</Row>
+          <Row label="反复暂停提示"><NumInput :value="rt.escalate_minutes" @change="setRt({ escalate_minutes: $event })" /> 分钟内第 <NumInput :value="rt.escalate_count" @change="setRt({ escalate_count: $event })" /> 次暂停分配时，提示「建议转入受限」</Row>
+        </div>
+
+        <div class="px-1 pt-2 text-sm text-gray-500">故障保护 · 失败归因</div>
+        <div class="card divide-y divide-gray-100 dark:divide-dark-700">
+          <Row label="默认计入">连接失败、408 / 504、429、529、5xx、401、402、403；首字超时、流中断始终计入</Row>
+          <Row label="额外计入的状态码"><CodesInput :value="attr.count_statuses" @change="setAttribution('count_statuses', $event)" /></Row>
+          <Row label="不计入的状态码"><CodesInput :value="attr.ignore_statuses" @change="setAttribution('ignore_statuses', $event)" /></Row>
+          <div class="px-5 py-2.5 text-xs text-gray-400">例如某个上游站点用 403 拦截请求、账号本身没有问题时，可将 403 加入「不计入的状态码」；两边都填写时以「不计入」为准。上游标明「与账号无关」的失败，以及内容超长、签名类错误，始终不计入。</div>
+        </div>
+
+        <div class="px-1 pt-2 text-sm text-gray-500">数据保留</div>
+        <div class="card divide-y divide-gray-100 dark:divide-dark-700">
+          <Row label="作品（存档题）">每个账号 × 模型留最近 <NumInput :value="cfg.config.works_keep" @change="saveCfg({ works_keep: $event })" /> 份，更早的删掉（不按天数；生成失败的记录跟其他检测记录一样留 30 天）</Row>
+          <Row label="其他检测记录"><span class="text-gray-900 dark:text-white">30 天</span></Row>
+          <Row label="操作日志">留 <NumInput :value="cfg.config.audit_days" @change="saveCfg({ audit_days: $event })" /> 天</Row>
+          <Row label="账号履历">留 <NumInput :value="cfg.config.timeline_days" @change="saveCfg({ timeline_days: $event })" /> 天（系统自动处置的记录）</Row>
         </div>
       </template>
     </div>
@@ -100,7 +140,7 @@ import Toggle from '@/components/common/Toggle.vue'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { STATUS_ORDER } from '@/plus/channelstatus/status'
-import { dispatchApi, type Config, type ConfigView, type HealthRules, type ItemView, type Meta, type Plan } from '../api'
+import { dispatchApi, type Attribution, type Config, type ConfigView, type HealthRules, type ItemView, type Meta, type Plan, type RuntimeConfig } from '../api'
 import ItemDialog from '../shared/ItemDialog.vue'
 import { STATUS_META, everyText, num, platformName, someNames, tok } from '../shared/format'
 
@@ -123,6 +163,32 @@ const NumInput = defineComponent({
       type: 'number', value: p.value, disabled: p.disabled,
       class: 'input inline-block w-20 px-2 py-1 text-center font-semibold disabled:bg-transparent disabled:shadow-none',
       onChange: (e: Event) => emit('change', Number((e.target as HTMLInputElement).value))
+    })
+})
+
+// 状态码名单框：用逗号或空格隔开，失焦或回车时提交
+const CodesInput = defineComponent({
+  props: { value: { type: Array as () => number[], required: true } },
+  emits: ['change'],
+  setup: (p, { emit }) => () =>
+    h('input', {
+      type: 'text', value: p.value.join(', '), placeholder: '没有',
+      class: 'input inline-block w-48 px-2 py-1 text-center font-semibold',
+      onChange: (e: Event) =>
+        emit('change', (e.target as HTMLInputElement).value.split(/[\s,，、]+/).map(Number).filter((n) => Number.isInteger(n) && n > 0))
+    })
+})
+
+// 档位框：百分比，用逗号或空格隔开（如 1, 5, 20, 50），失焦或回车时提交
+const PctListInput = defineComponent({
+  props: { value: { type: Array as () => number[], required: true } },
+  emits: ['change'],
+  setup: (p, { emit }) => () =>
+    h('input', {
+      type: 'text', value: p.value.map((x) => Math.round(x * 1000) / 10).join(', '), placeholder: '1, 5, 20, 50',
+      class: 'input inline-block w-48 px-2 py-1 text-center font-semibold',
+      onChange: (e: Event) =>
+        emit('change', (e.target as HTMLInputElement).value.split(/[\s,，、]+/).map(Number).filter((n) => n > 0 && n < 100).map((n) => n / 100))
     })
 })
 
@@ -171,6 +237,16 @@ function saveCfg(patch: Partial<Config>) {
   return act(async () => {
     cfg.value = await dispatchApi.saveConfig({ ...c.config, ...patch }, c.version)
   }, '已保存')
+}
+const attr = computed(() => cfg.value?.config.runtime.attribution ?? { ignore_statuses: [], count_statuses: [] })
+const rt = computed(() => cfg.value!.config.runtime)
+const pctOf = (x: number) => Math.round(x * 100)
+function setRt(patch: Partial<RuntimeConfig>) {
+  void saveCfg({ runtime: { ...cfg.value!.config.runtime, ...patch } })
+}
+function setAttribution(k: keyof Attribution, v: number[]) {
+  const rt = cfg.value!.config.runtime
+  void saveCfg({ runtime: { ...rt, attribution: { ...attr.value, [k]: v } } })
 }
 function setRule(k: keyof HealthRules, v: number) {
   void saveCfg({ rules: { ...cfg.value!.config.rules, [k]: v } })

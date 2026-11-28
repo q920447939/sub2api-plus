@@ -166,23 +166,26 @@ func (st *state) accountProbes(a *CatAccount, models []laneModel) []ProbeTag {
 
 // AccountRow 账号列表的一行（一份运营摘要）
 type AccountRow struct {
-	ID         int64       `json:"id"`
-	Name       string      `json:"name"`
-	Platform   string      `json:"platform"`
-	Groups     []int64     `json:"group_ids"`
-	CreatedAt  time.Time   `json:"created_at"`
-	IsNew      bool        `json:"is_new"`
-	LastAt     *time.Time  `json:"last_at"`   // 最近一次请求（近 2 小时内才有精确时间）
-	LastHour   *int64      `json:"last_hour"` // 否则给最近有请求的小时
-	Cols       Cols        `json:"cols"`
-	Bars       []Slot      `json:"bars"`
-	WeekOK     int64       `json:"week_ok"`
-	WeekFail   int64       `json:"week_fail"`
-	FailModels []FailModel `json:"fail_models"` // 调用失败多（真实流量）；「模型异常」只来自身份类检测（见 Probes）
-	Probes     []ProbeTag  `json:"probes"`
-	Rules      []Rule      `json:"rules"`
-	Marks      []time.Time `json:"marks"` // 调整发生的时间（状态条上标出来）
-	Needs      bool        `json:"needs"` // 需要处理：健康分降级 / 异常、有模型异常、有检测没通过
+	ID          int64       `json:"id"`
+	Name        string      `json:"name"`
+	Platform    string      `json:"platform"`
+	Groups      []int64     `json:"group_ids"`
+	CreatedAt   time.Time   `json:"created_at"`
+	IsNew       bool        `json:"is_new"`
+	LastAt      *time.Time  `json:"last_at"`   // 最近一次请求（近 2 小时内才有精确时间）
+	LastHour    *int64      `json:"last_hour"` // 否则给最近有请求的小时
+	Cols        Cols        `json:"cols"`
+	Bars        []Slot      `json:"bars"`
+	WeekOK      int64       `json:"week_ok"`
+	WeekFail    int64       `json:"week_fail"`
+	FailModels  []FailModel `json:"fail_models"` // 调用失败多（真实流量）；「模型异常」只来自身份类检测（见 Probes）
+	Probes      []ProbeTag  `json:"probes"`
+	Rules       []Rule      `json:"rules"`
+	Marks       []time.Time `json:"marks"`                  // 调整发生的时间（状态条上标出来）
+	Needs       bool        `json:"needs"`                  // 需要处理：健康分降级 / 异常、有模型异常、有检测没通过
+	LockUntil   *time.Time  `json:"lock_until,omitempty"`   // 人工锁定：到这个时间之前系统不自动调整
+	Guard       []GuardTag  `json:"guard"`                  // 故障保护现在的状态（暂停分配中、恢复期久未升档、建议转入受限）
+	SnoozeUntil *time.Time  `json:"snooze_until,omitempty"` // 「已知」：到这个时间之前不提醒
 }
 
 const newAccountDays = 3
@@ -222,7 +225,7 @@ func (s *Service) accountRow(ctx context.Context, st *state, a *CatAccount, g Gr
 		}
 	}
 	for _, x := range st.rules {
-		if x.AccountID == a.ID {
+		if x.AccountID == a.ID && x.Source != SourceMigrate { // 标签和按钮只看人工设置：迁移写的初始值和切换前一样
 			r.Rules = append(r.Rules, x)
 		}
 	}
@@ -231,6 +234,10 @@ func (s *Service) accountRow(ctx context.Context, st *state, a *CatAccount, g Gr
 		if p.State == "fail" {
 			r.Needs = true
 		}
+	}
+	attend(&r, st.guardOf(a.ID), st.snooze[a.ID])
+	if u, locked := st.locks[a.ID]; locked {
+		r.LockUntil = &u
 	}
 	return r
 }
@@ -405,7 +412,7 @@ func (s *Service) Account(ctx context.Context, id int64, g Gran) (*AccountDetail
 			}
 		}
 		for _, x := range st.rules {
-			if x.AccountID == id && x.Model == m.Model {
+			if x.AccountID == id && x.Model == m.Model && x.Source != SourceMigrate {
 				row.Rules = append(row.Rules, x)
 			}
 		}

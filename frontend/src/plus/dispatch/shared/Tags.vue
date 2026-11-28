@@ -9,13 +9,14 @@
       <Tag v-for="m in modelRules" :key="m.label" :text="m.label" tone="amber" :sub="someNames(m.models)" :tip="m.tip" />
     </template>
     <Tag v-if="fails.length" text="调用失败多" tone="amber" :sub="failSub" :tip="failTip" />
+    <Tag v-for="g in guards" :key="g.model + '-' + g.kind" v-bind="guardTag(g)" />
     <Tag v-for="p in probes" :key="p.item_id" v-bind="probeTag(p)" clickable @click="emit('probe', p.item_id)" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { FailModel, ProbeTag, Rule } from '../api'
+import type { FailModel, GuardTag, ProbeTag, Rule } from '../api'
 import { ruleText, someNames } from './format'
 import Tag from './Tag.vue'
 
@@ -28,12 +29,13 @@ const props = defineProps<{
   isNew?: boolean
   createdAt?: string
   failModels?: FailModel[]
+  guard?: GuardTag[] // 故障保护的状态（只在账号行和对应模型行显示）
 }>()
 const emit = defineEmits<{ probe: [itemId: number] }>()
 
 const own = computed(() => props.rules.filter((r) => (r.model || '') === (props.model || '')))
-const paused = computed(() => own.value.filter((r) => r.share <= 0))
-const tuned = computed(() => own.value.filter((r) => r.share > 0))
+const paused = computed(() => own.value.filter((r) => r.weight <= 0))
+const tuned = computed(() => own.value.filter((r) => r.weight > 0))
 const tipOf = (rs: Rule[]) => rs.map((r) => `${props.groupName(r.group_id)}  ${ruleText(r)}`).join('\n')
 const subOf = (rs: Rule[], all: boolean) => (props.groups > 1 && !all ? someNames(rs.map((r) => props.groupName(r.group_id))) : '')
 const pausedSub = computed(() => subOf(paused.value, paused.value.length >= props.groups))
@@ -44,11 +46,31 @@ const failText = (f: FailModel) => `近 ${f.hours} 小时失败 ${f.failed} / ${
 const failSub = computed(() => (fails.value.length === 1 ? (props.model ? failText(fails.value[0]) : fails.value[0].model) : `${fails.value.length} 个模型`))
 const failTip = computed(() => fails.value.map((f) => `${props.model ? '' : f.model + '  '}${failText(f)}（已排除渠道状态里不算失败的错误）`).join('\n'))
 
+// 故障保护：账号行写出是哪个模型，模型行只看这个模型
+const guards = computed(() => (props.guard ?? []).filter((g) => !props.model || !g.model || g.model === props.model))
+const clock = (iso?: string) => (iso ? new Date(iso).toLocaleTimeString('zh-CN', { hour12: false }) : '')
+function guardTag(g: GuardTag): { text: string; sub?: string; tone: 'amber' | 'red'; tip: string } {
+  const sub = props.model ? undefined : g.model
+  switch (g.kind) {
+    case 'escalate':
+      return { text: '反复暂停', sub, tone: 'red', tip: '短时间内多次暂停分配，建议转入受限；目前只记录，由人决定怎么处理' }
+    case 'stalled':
+      return {
+        text: '恢复期久未升档',
+        sub: props.model ? `第 ${g.tier}/${g.tiers} 档` : `${g.model} · 第 ${g.tier}/${g.tiers} 档`,
+        tone: 'red',
+        tip: `分配上限卡在 ${Math.round((g.tier_cap ?? 0) * 100)}%，一直没攒够成功的请求；不会自动放开，请人决定放回、继续压着还是暂停`
+      }
+    default:
+      return { text: '暂停分配中', sub, tone: 'amber', tip: `故障保护暂停了分配，${clock(g.until)} 前不会再给它分请求；之后自动进入恢复期` }
+  }
+}
+
 // 账号行：单独调过的模型直接写出模型名
 const modelRules = computed(() => {
   const mr = props.rules.filter((r) => r.model)
   const out: { label: string; models: string[]; tip: string }[] = []
-  for (const [label, pick] of [['模型暂停', (r: Rule) => r.share <= 0], ['模型权重', (r: Rule) => r.share > 0]] as const) {
+  for (const [label, pick] of [['模型暂停', (r: Rule) => r.weight <= 0], ['模型权重', (r: Rule) => r.weight > 0]] as const) {
     const rs = mr.filter(pick)
     if (rs.length) out.push({ label, models: [...new Set(rs.map((r) => r.model))], tip: rs.map((r) => `${r.model}  ${props.groupName(r.group_id)}  ${ruleText(r)}`).join('\n') })
   }

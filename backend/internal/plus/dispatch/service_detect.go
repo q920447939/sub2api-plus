@@ -70,6 +70,13 @@ func (s *Service) SaveConfig(ctx context.Context, cfg Config, ver int64, actor A
 	if old.Apply != cfg.Apply {
 		lines = append(lines, "权重设置生效："+onoff(cfg.Apply))
 	}
+	oldRuntime := old.Runtime
+	oldRuntime.Normalize() // 旧配置里没有的新参数按默认值算，不然升级后第一次保存会多出一条「参数变了」
+	if oldRuntime.Enabled != cfg.Runtime.Enabled {
+		lines = append(lines, "故障保护："+onoff(cfg.Runtime.Enabled))
+	} else if !oldRuntime.Equal(cfg.Runtime) {
+		lines = append(lines, "故障保护参数")
+	}
 	if old.SameAsChannel != cfg.SameAsChannel {
 		lines = append(lines, "健康分和渠道状态用同一套规则："+onoff(cfg.SameAsChannel))
 	}
@@ -79,7 +86,6 @@ func (s *Service) SaveConfig(ctx context.Context, cfg Config, ver int64, actor A
 		}
 	}
 	num("同时检测", old.Concurrency, cfg.Concurrency)
-	num("备用号检测间隔（分钟）", old.IdleMinutes, cfg.IdleMinutes)
 	num("连续出错几次算测不了", old.FaultRuns, cfg.FaultRuns)
 	num("作品保留份数", old.WorksKeep, cfg.WorksKeep)
 	num("操作日志保留天数", old.AuditDays, cfg.AuditDays)
@@ -287,7 +293,7 @@ func (s *Service) Items(ctx context.Context) ([]ItemView, error) {
 				continue
 			}
 			pv := PlanView{Plan: p}
-			for _, r := range s.Planner.Cover(ctx, p, it, st.cat, st.tr) {
+			for _, r := range s.Planner.Cover(ctx, p, it, st.cat) {
 				if r.OK {
 					pv.Targets++
 					if p.Enabled {
@@ -588,7 +594,7 @@ func (s *Service) PreviewPlan(ctx context.Context, itemType string, p Plan) ([]C
 		return nil, err
 	}
 	p.Enabled = true
-	return s.Planner.Cover(ctx, p, Item{Type: itemType}, st.cat, st.tr), nil
+	return s.Planner.Cover(ctx, p, Item{Type: itemType}, st.cat), nil
 }
 
 // RunPlan 立即执行一个计划
@@ -900,7 +906,7 @@ func (s *Service) RunsBoard(ctx context.Context, q RunsQuery) (*RunsBoard, error
 				continue
 			}
 			hasPlan = true
-			for _, r := range s.Planner.Cover(ctx, p, it, st.cat, st.tr) {
+			for _, r := range s.Planner.Cover(ctx, p, it, st.cat) {
 				if a := st.cat.Accounts[r.AccountID]; r.OK && match(a) {
 					out.KPI.Targets++
 					add(it, a, r.Model)

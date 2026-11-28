@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Wei-Shaw/sub2api/internal/plus/dispatch/hook"
+	"github.com/Wei-Shaw/sub2api/internal/plus/dispatch/alloc"
 )
 
 // ---------- 误报标记 ----------
@@ -49,11 +49,11 @@ func (r *Repository) DeleteIgnore(ctx context.Context, credKey, model string, it
 	return err
 }
 
-// ---------- 权重设置 ----------
+// ---------- 人工基准（plus_dispatch_base） ----------
 
 func (r *Repository) ListRules(ctx context.Context) ([]Rule, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT account_id, group_id, model, share, hard, pct, record_id, created_at FROM plus_dispatch_rule
-		ORDER BY created_at DESC, account_id, group_id, model`)
+	rows, err := r.db.QueryContext(ctx, `SELECT account_id, group_id, model, weight, hard, locked_until, pct, source, record_id, created_at
+		FROM plus_dispatch_base ORDER BY created_at DESC, account_id, group_id, model`)
 	if err != nil {
 		return nil, err
 	}
@@ -61,12 +61,16 @@ func (r *Repository) ListRules(ctx context.Context) ([]Rule, error) {
 	var out []Rule
 	for rows.Next() {
 		var (
-			x   Rule
-			pct sql.NullFloat64
-			rec sql.NullInt64
+			x      Rule
+			locked sql.NullTime
+			pct    sql.NullFloat64
+			rec    sql.NullInt64
 		)
-		if err := rows.Scan(&x.AccountID, &x.GroupID, &x.Model, &x.Share, &x.Hard, &pct, &rec, &x.CreatedAt); err != nil {
+		if err := rows.Scan(&x.AccountID, &x.GroupID, &x.Model, &x.Weight, &x.Hard, &locked, &pct, &x.Source, &rec, &x.CreatedAt); err != nil {
 			return nil, err
+		}
+		if locked.Valid {
+			x.LockedUntil = &locked.Time
 		}
 		if pct.Valid {
 			x.Pct = &pct.Float64
@@ -79,8 +83,8 @@ func (r *Repository) ListRules(ctx context.Context) ([]Rule, error) {
 	return out, rows.Err()
 }
 
-// LoadRules 给钩子用：总开关 + 规则
-func (r *Repository) LoadRules(ctx context.Context) (bool, []hook.Rule, error) {
+// LoadRules 给执行层用：总开关 + 人工基准
+func (r *Repository) LoadRules(ctx context.Context) (bool, []alloc.BaseRule, error) {
 	cfg, _, err := r.LoadConfig(ctx)
 	if err != nil {
 		return false, nil, err
@@ -89,11 +93,7 @@ func (r *Repository) LoadRules(ctx context.Context) (bool, []hook.Rule, error) {
 	if err != nil {
 		return false, nil, err
 	}
-	out := make([]hook.Rule, 0, len(rs))
-	for _, x := range rs {
-		out = append(out, hook.Rule{GroupID: x.GroupID, AccountID: x.AccountID, Model: x.Model, Share: x.Share, Hard: x.Hard})
-	}
-	return cfg.Apply, out, nil
+	return cfg.Apply, baseRules(rs), nil
 }
 
 func (r *Repository) ApplyRecord(ctx context.Context, rec Record, touched []ruleKey, next []Rule, undoID int64) (int64, error) {
@@ -124,16 +124,20 @@ func (r *Repository) ApplyRecord(ctx context.Context, rec Record, touched []rule
 	for _, k := range touched {
 		x, ok := want[k]
 		if !ok {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM plus_dispatch_rule WHERE account_id = $1 AND group_id = $2 AND model = $3`,
+			if _, err := tx.ExecContext(ctx, `DELETE FROM plus_dispatch_base WHERE account_id = $1 AND group_id = $2 AND model = $3`,
 				k.Account, k.Group, k.Model); err != nil {
 				return 0, err
 			}
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO plus_dispatch_rule (account_id, group_id, model, share, hard, pct, record_id)
-			VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (account_id, group_id, model) DO UPDATE SET share = EXCLUDED.share,
-			hard = EXCLUDED.hard, pct = EXCLUDED.pct, record_id = EXCLUDED.record_id, created_at = NOW()`,
-			x.AccountID, x.GroupID, x.Model, x.Share, x.Hard, x.Pct, id); err != nil {
+		if x.Source == "" {
+			x.Source = SourceManual
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO plus_dispatch_base (account_id, group_id, model, weight, hard, locked_until, pct, source, record_id)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (account_id, group_id, model) DO UPDATE SET weight = EXCLUDED.weight,
+			hard = EXCLUDED.hard, locked_until = EXCLUDED.locked_until, pct = EXCLUDED.pct, source = EXCLUDED.source,
+			record_id = EXCLUDED.record_id, created_at = NOW()`,
+			x.AccountID, x.GroupID, x.Model, x.Weight, x.Hard, x.LockedUntil, x.Pct, x.Source, id); err != nil {
 			return 0, err
 		}
 	}

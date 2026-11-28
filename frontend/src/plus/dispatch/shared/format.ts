@@ -92,8 +92,8 @@ export const COLS = [
 // ---------- 权重 ----------
 export function ruleText(r?: RuleState | Rule | null): string {
   if (!r) return '正常'
-  if (r.share <= 0) return r.hard ? '暂停（全停）' : '暂停'
-  return `${Math.round(r.pct ?? r.share * 100)}%`
+  if (r.weight <= 0) return r.hard ? '暂停（全停）' : '暂停'
+  return r.pct != null ? `${Math.round(r.pct)}%` : `权重 ${Math.round(r.weight * 100) / 100}`
 }
 
 /** 账号（或它的某个模型）在各分组的设置汇总成按钮上的字 */
@@ -109,9 +109,9 @@ export function flowText(rules: Rule[], groups: number, model: string | null): {
     const texts = [...new Set(mr.map((r) => ruleText(r)))]
     return { text: `${models[0]} ${texts.length === 1 ? texts[0] : '已调'}`, tone: 'part' }
   }
-  if (rs.length >= groups && rs.every((r) => r.share <= 0)) return { text: '暂停', tone: 'off' }
-  if (groups === 1) return { text: ruleText(rs[0]), tone: rs[0].share <= 0 ? 'off' : 'part' }
-  return { text: `已调 ${rs.length} 个分组`, tone: rs.every((r) => r.share <= 0) ? 'off' : 'part' }
+  if (rs.length >= groups && rs.every((r) => r.weight <= 0)) return { text: '暂停', tone: 'off' }
+  if (groups === 1) return { text: ruleText(rs[0]), tone: rs[0].weight <= 0 ? 'off' : 'part' }
+  return { text: `已调 ${rs.length} 个分组`, tone: rs.every((r) => r.weight <= 0) ? 'off' : 'part' }
 }
 
 export const someNames = (list: string[]) => (list.length <= 2 ? list.join('、') : `${list[0]} 等 ${list.length} 个`)

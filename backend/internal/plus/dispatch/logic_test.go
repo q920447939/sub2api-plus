@@ -47,12 +47,13 @@ func row(acc int64, model string, n int64) TRow {
 
 func near(a, b float64) bool { return math.Abs(a-b) < 0.6 }
 
-func TestGroupViewObservedAndLocked(t *testing.T) {
+func TestGroupViewFromAllocation(t *testing.T) {
 	now := time.Now()
-	// 线路 a：10 跑 60、11 跑 40；线路 b：只有 10 能跑，100
+	// 线路 a（100 次）：10、11 都没设 → 均分；线路 b（100 次）：只有 10 能跑
+	// 预计来自分配表本身，不再沿用近 24 小时 60:40 的实际占比
 	l := NewLanes(testCatalog(), testTraffic(now, row(10, "a", 60), row(11, "a", 40), row(10, "b", 100)), nil)
 	v := l.GroupView(10, "", 1, nil)
-	if !near(v.Pct, 80) || !near(v.Locked, 50) || !near(v.Reach, 100) || len(v.Alone) != 1 || v.Alone[0] != "b" {
+	if !near(v.Pct, 75) || !near(v.Locked, 50) || !near(v.Reach, 100) || len(v.Alone) != 1 || v.Alone[0] != "b" {
 		t.Fatalf("%+v", v)
 	}
 	sum := 0.0
@@ -68,22 +69,22 @@ func TestPauseKeepsOnlyLaneUnlessHard(t *testing.T) {
 	now := time.Now()
 	l := NewLanes(testCatalog(), testTraffic(now, row(10, "a", 60), row(11, "a", 40), row(10, "b", 100)), nil)
 	zero := 0.0
-	soft := setRules(nil, []RuleChange{{AccountID: 10, GroupID: 1, Share: &zero}})
+	soft := setRules(nil, []RuleChange{{AccountID: 10, GroupID: 1, Weight: &zero}})
 	v := l.GroupView(10, "", 1, soft)
 	if !near(v.Pct, 50) || len(v.Kept) != 1 || len(v.Dead) != 0 {
 		t.Fatalf("soft pause keeps lane b: %+v", v)
 	}
-	hard := setRules(nil, []RuleChange{{AccountID: 10, GroupID: 1, Share: &zero, Hard: true}})
+	hard := setRules(nil, []RuleChange{{AccountID: 10, GroupID: 1, Weight: &zero, Hard: true}})
 	v = l.GroupView(10, "", 1, hard)
 	if !near(v.Pct, 0) || len(v.Dead) != 1 || v.Dead[0] != "b" {
 		t.Fatalf("hard pause kills lane b: %+v", v)
 	}
 }
 
-func TestShareMovesTrafficToOthers(t *testing.T) {
+func TestSolveWeightHitsTargetShare(t *testing.T) {
 	now := time.Now()
 	l := NewLanes(testCatalog(), testTraffic(now, row(10, "a", 60), row(11, "a", 40)), nil)
-	rules := l.setShare(nil, 10, "", 1, 0.2)
+	rules := l.solveWeight(nil, 10, "", 1, 20)
 	v := l.GroupView(10, "", 1, rules)
 	if !near(v.Pct, 20) {
 		t.Fatalf("got %+v", v)
@@ -95,25 +96,37 @@ func TestShareMovesTrafficToOthers(t *testing.T) {
 	}
 }
 
-func TestSetShareRescalesOtherTargets(t *testing.T) {
+func TestSolveWeightLeavesOtherAccountsAlone(t *testing.T) {
+	// 调一个账号只改它自己的权重，同组别的账号的设置不动（切换前要按比例让出空间、连带改别人的规则）
 	now := time.Now()
 	l := NewLanes(testCatalog(), testTraffic(now, row(10, "a", 60), row(11, "a", 40)), nil)
-	rules := l.setShare(nil, 11, "", 1, 0.5)
-	rules = l.setShare(rules, 10, "", 1, 0.8) // 只剩 0.2 的空间：11 让出来
-	r := exactRule(rules, 11, 1, "")
-	if r == nil || !near(r.Share*100, 20) {
-		t.Fatalf("other target must shrink to fit: %+v", rules)
+	rules := l.solveWeight(nil, 11, "", 1, 50)
+	before := exactRule(rules, 11, 1, "").Weight
+	rules = l.solveWeight(rules, 10, "", 1, 80)
+	if exactRule(rules, 11, 1, "").Weight != before {
+		t.Fatalf("other account's weight must not change: %+v", rules)
+	}
+	if v := l.GroupView(10, "", 1, rules); !near(v.Pct, 80) {
+		t.Fatalf("got %+v", v)
 	}
 }
 
-func TestModelRuleBeatsAllModels(t *testing.T) {
-	zero, one := 0.0, 1.0
-	rules := setRules(nil, []RuleChange{{AccountID: 10, GroupID: 1, Share: &zero}, {AccountID: 10, GroupID: 1, Model: "a", Share: &one}})
-	if r := ruleOf(rules, 1, 10, "a"); r == nil || r.Share != 1 {
-		t.Fatal("model rule must win")
+func TestLegacyRecordsReadButCannotBeUndone(t *testing.T) {
+	var rec Record
+	raw := `{"groups":[{"group_id":1,"from":null,"to":{"share":0.4,"hard":false,"pct":40}}],"side":[]}`
+	if err := json.Unmarshal([]byte(raw), &rec); err != nil {
+		t.Fatal(err)
 	}
-	if r := ruleOf(rules, 1, 10, "b"); r == nil || r.Share != 0 {
-		t.Fatal("all-models rule applies to others")
+	to := rec.Groups[0].To
+	if to == nil || !to.Legacy || to.Weight != 0.4 || ruleText(to) != "权重 40%" {
+		t.Fatalf("legacy state must still render: %+v", to)
+	}
+	if !rec.Legacy() {
+		t.Fatal("legacy record must be recognised")
+	}
+	var fresh RuleState
+	if err := json.Unmarshal([]byte(`{"weight":0,"hard":true}`), &fresh); err != nil || fresh.Legacy || ruleText(&fresh) != "暂停（全停）" {
+		t.Fatalf("new state: %+v %v", fresh, err)
 	}
 }
 
@@ -236,5 +249,56 @@ func TestFailModelOnlyRecentAndNotRecovered(t *testing.T) {
 	}
 	if f := st(row(10, 5, 60), row(1, 45, 5)).failModel(acc, "a"); f != nil { // 算上 10 小时前那波就是异常，只看 6 小时只是降级
 		t.Fatalf("failures older than 6 hours do not count: %+v", f)
+	}
+}
+
+// ---------- 切换到分配表的初始权重 ----------
+
+func TestInitialRulesKeepEachLaneAsItWas(t *testing.T) {
+	cat := testCatalog()
+	// 12 支持 a、b；平时在线路 a 上排在后面接不到流量，但线路 b 只有它支持，它是主力
+	cat.Accounts[12] = &CatAccount{ID: 12, Name: "acc12", Platform: "anthropic", Type: "apikey", Status: "active", Schedulable: true,
+		Groups: []int64{1}, creds: map[string]any{"model_mapping": map[string]any{"a": "a", "c": "c"}}, memo: &sync.Map{}, Models: []string{"a", "c"}}
+	cat.Groups[1].Accounts = []int64{10, 11, 12}
+	traffic := laneTraffic{
+		{1, "a"}: {10: 70, 11: 30},
+		{1, "c"}: {12: 40},
+	}
+	rules := initialRules(cat, traffic, nil)
+
+	now := time.Now()
+	l := NewLanes(cat, testTraffic(now, row(10, "a", 70), row(11, "a", 30), row(12, "c", 40)), nil)
+	want := map[laneKey]map[int64]float64{{1, "a"}: {10: 70, 11: 30, 12: 0}, {1, "c"}: {12: 100}}
+	for k, accs := range want {
+		sp := l.split(k.Group, k.Model, rules)
+		for _, r := range sp.rows {
+			if !near(r.Pct, accs[r.ID]) {
+				t.Fatalf("lane %v: account %d got %.1f%% want %.1f%% (rules %+v)", k, r.ID, r.Pct, accs[r.ID], rules)
+			}
+		}
+	}
+	// 12 在两条线路上差别大：按模型分开写；10、11 只在一条线路上：合成一条「全部模型」
+	for _, r := range rules {
+		if r.Source != SourceMigrate || r.Pct == nil {
+			t.Fatalf("migrated rules carry source and pct: %+v", r)
+		}
+		if (r.AccountID == 10 || r.AccountID == 11) && r.Model != "" {
+			t.Fatalf("single-lane accounts collapse to an all-models rule: %+v", r)
+		}
+	}
+	if r := exactRule(rules, 12, 1, "a"); r == nil || r.Weight != 0 {
+		t.Fatalf("12 never served lane a: paused there (kept as fallback): %+v", rules)
+	}
+	if exactRule(rules, 12, 1, "c") != nil {
+		t.Fatalf("weight 1 is the default and is not written: %+v", rules)
+	}
+}
+
+func TestInitialRulesRespectManualSettings(t *testing.T) {
+	cat := testCatalog()
+	existing := []Rule{{AccountID: 10, GroupID: 1, Weight: 0, Source: SourceManual}}
+	rules := initialRules(cat, laneTraffic{{1, "a"}: {10: 90, 11: 10}}, existing)
+	if exactRule(rules, 10, 1, "") != nil {
+		t.Fatalf("a manual setting must not be overwritten: %+v", rules)
 	}
 }

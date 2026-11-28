@@ -57,9 +57,13 @@ export interface Rule {
   account_id: number
   group_id: number
   model: string
-  share: number
+  /** 基准权重：1 = 一份普通的份额；0 = 暂停 */
+  weight: number
   hard: boolean
+  locked_until?: string
   pct?: number
+  /** manual = 人设的；migrate = 切换到分配表时按近 7 天实际占比写的初始值 */
+  source: 'manual' | 'migrate'
   record_id?: number
   created_at: string
 }
@@ -82,6 +86,22 @@ export interface AccountRow {
   rules: Rule[]
   marks: string[]
   needs: boolean
+  /** 故障保护现在的状态（暂停分配中、恢复期久未升档、建议转入受限） */
+  guard: GuardTag[]
+  /** 「已知」：到这个时间之前不提醒 */
+  snooze_until?: string
+  /** 人工锁定：到这个时间之前系统不自动调整 */
+  lock_until?: string
+}
+
+export interface GuardTag {
+  model: string
+  /** avoid 暂停分配中 | stalled 恢复期久未升档 | escalate 反复暂停，建议转入受限 */
+  kind: 'avoid' | 'stalled' | 'escalate'
+  until?: string
+  tier?: number
+  tiers?: number
+  tier_cap?: number
 }
 
 export interface Group {
@@ -137,9 +157,11 @@ export interface GroupRow {
 }
 
 export interface RuleState {
-  share: number
+  weight: number
   hard: boolean
   pct?: number
+  /** 切换到分配表之前的记录：只能看，不能恢复原样 */
+  legacy?: boolean
 }
 
 export interface EffectItem {
@@ -368,12 +390,93 @@ export interface Config {
   detect: boolean
   apply: boolean
   concurrency: number
-  idle_minutes: number
   fault_runs: number
   works_keep: number
   audit_days: number
   same_as_channel: boolean
   rules: HealthRules
+  runtime: RuntimeConfig
+  timeline_days: number
+}
+
+// ---------- 故障保护 ----------
+export interface Attribution {
+  ignore_statuses: number[]
+  count_statuses: number[]
+}
+
+export interface RuntimeConfig {
+  enabled: boolean
+  min_share: number
+  dead_zone: number
+  window_seconds: number
+  min_samples: number
+  evidence_samples: number
+  evidence_max_seconds: number
+  avoid_failures: number
+  avoid_rate: number
+  avoid_base_seconds: number
+  avoid_max_seconds: number
+  escalate_count: number
+  escalate_minutes: number
+  ramp_steps: number[]
+  ramp_successes: number
+  ramp_stay_seconds: number
+  ramp_stall_minutes: number
+  ramp_fail_rate: number
+  keep_healthy: number
+  attribution: Attribution
+}
+
+export interface RuntimeItem {
+  account_id: number
+  model: string
+  attempts: number
+  failures: number
+  span_seconds?: number // 次数和失败数是往前看了多少秒得到的（请求少时比统计窗口长）
+  avoid_until?: string
+  ramping: boolean
+  tier?: number
+  tiers?: number
+  tier_cap?: number
+  stalled?: boolean
+  avoids_hour: number
+  escalated_at?: string
+  last_cause?: string
+  last_seen: string
+}
+
+export interface TimelineEntry {
+  id: number
+  account_id: number
+  model: string
+  kind: 'avoid' | 'escalate' | string
+  summary: string
+  detail: Record<string, unknown>
+  at: string
+}
+
+export interface SqueezedRow {
+  account_id: number
+  group_id: number
+  model: string
+  /** 只看人工基准时的占比（%） */
+  base_pct: number
+  /** 现在的占比（%） */
+  pct: number
+  cap: number
+  why: string
+}
+
+export interface RuntimeView {
+  apply: boolean
+  config: RuntimeConfig
+  items: RuntimeItem[]
+  /** 份额被故障保护压低的账号 × 线路 */
+  squeezed: SqueezedRow[]
+  events: TimelineEntry[]
+  names: NameMap
+  now_unix: number
 }
 
 export interface ConfigView {
@@ -391,7 +494,6 @@ export interface CoverRow {
   ok: boolean
   why?: string
   same_as?: number
-  idle?: boolean
 }
 
 export interface SheetRow {
@@ -431,6 +533,8 @@ export interface Sheet {
   }[]
   changed: boolean
   danger: boolean
+  /** 人工锁定：到这个时间之前系统不自动调整这个账号（账号级） */
+  lock_until?: string
   names: NameMap
 }
 
@@ -440,6 +544,38 @@ export interface SheetReq {
   also: string[]
   rows: SheetRow[]
   note?: string
+}
+
+// ---------- 流量分配：每条线路上每个账号为什么是这个比例 ----------
+export interface AllocStep {
+  layer: string
+  note: string
+}
+
+export interface AllocRow {
+  account_id: number
+  weight: number
+  base_pct: number
+  factor: number
+  cap: number
+  gate: 'open' | 'fallback' | 'block' | string
+  locked: boolean
+  pct: number
+  steps: AllocStep[]
+}
+
+export interface AllocLane {
+  group_id: number
+  model: string
+  requests: number
+  mode: 'serving' | 'fallback' | 'dead' | string
+  rows: AllocRow[]
+}
+
+export interface AllocationView {
+  apply: boolean
+  lanes: AllocLane[]
+  names: NameMap
 }
 
 export interface Changes {
@@ -517,6 +653,8 @@ export const dispatchApi = {
   probe: (id: number, item: number) => get<ProbeSheet>(`/accounts/${id}/probes/${item}`),
   retest: (id: number, item: number, models: string[]) => post<{ queued: number }>(`/accounts/${id}/probes/${item}/retest`, { models }),
   ignore: (id: number, item: number, model: string, on: boolean) => post(`/accounts/${id}/probes/${item}/ignore`, { model, on }),
+  snooze: (id: number, on: boolean) => post(`/accounts/${id}/snooze`, { on }),
+  lock: (id: number, on: boolean) => post(`/accounts/${id}/lock`, { on }),
 
   sheet: (accountId: number, model = '') => get<Sheet>('/weights/sheet', { account_id: accountId, model }),
   sheetPreview: (req: SheetReq) => post<Sheet>('/weights/preview', req),
@@ -525,6 +663,9 @@ export const dispatchApi = {
   restore: (accountId: number, groupId: number, model: string) => post('/rules/restore', { account_id: accountId, group_id: groupId, model }),
   undo: (id: number) => post(`/records/${id}/undo`),
   badges: () => get<Record<string, string>>('/badges'),
+  runtime: () => get<RuntimeView>('/runtime'),
+  timeline: (accountId = 0, days = 30) => get<TimelineEntry[]>('/timeline', { account_id: accountId, days }),
+  allocation: () => get<AllocationView>('/allocation'),
 
   runsBoard: (q: RunsQuery) => get<RunsBoard>('/runs/board', q as Record<string, unknown>),
   runsList: (q: RunsQuery, beforeId?: number) => get<Run[]>('/runs', { ...q, before_id: beforeId }),

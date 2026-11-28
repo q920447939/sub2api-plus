@@ -4,11 +4,18 @@ import (
 	"context"
 	"log"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/plus/dispatch/alloc"
 )
 
 // RulesLoader 规则来源（数据库）
 type RulesLoader interface {
-	LoadRules(ctx context.Context) (enabled bool, rules []Rule, err error)
+	LoadRules(ctx context.Context) (enabled bool, rules []alloc.BaseRule, err error)
+}
+
+// LocksLoader 可选：账号级人工锁定（账号 → 锁到什么时候，只含还没到期的）。RulesLoader 同时实现它时，规则和锁定一起刷新。
+type LocksLoader interface {
+	LoadLocks(ctx context.Context) (map[int64]time.Time, error)
 }
 
 // Runner 后台刷新规则（多实例下各自从库里读）
@@ -60,6 +67,13 @@ func (r *Runner) Reload(ctx context.Context) {
 		log.Printf("[plus.dispatch] load rules: %v（沿用上一份规则）", err)
 		return
 	}
-	r.Engine.Replace(rules)
+	var locks map[int64]time.Time
+	if ll, isLL := r.Loader.(LocksLoader); isLL {
+		if locks, err = ll.LoadLocks(ctx); err != nil {
+			log.Printf("[plus.dispatch] load locks: %v（沿用上一份规则）", err)
+			return
+		}
+	}
+	r.Engine.ReplaceAll(rules, locks)
 	r.Engine.SetEnabled(enabled)
 }

@@ -1,22 +1,25 @@
 // plus_dispatch_hook.go — [plus] 上游调度台的选号钩子。
 //
 // 上游只改了 7 个函数声明（改名为 xxxUpstream，标 [plus]），原名在这里重新实现：
-// 先调用上游原函数，再按 plus 调度台的「权重设置」（分组 × 模型 × 账号）改写结果。没有注册过滤器、
-// 总开关关闭或分组没有调整时，原样返回，行为和上游完全一致。
+// 先调用上游原函数，再按 plus 调度台的分配表改写结果。没有注册过滤器或总开关关闭时，原样返回，行为和上游完全一致。
 //
-//   - 候选名单（暂停 + 按比例抽签）：GatewayService.listSchedulableAccounts、OpenAIGatewayService.listSchedulableAccounts、
+//   - 候选名单（去掉暂停的 + 按份额排序）：GatewayService.listSchedulableAccounts、OpenAIGatewayService.listSchedulableAccounts、
 //     GeminiMessagesCompatService.listSchedulableAccountsOnce
 //   - Claude legacy 粘性（拿不到模型，只认整个分组暂停）：GatewayService.isAccountInGroup
 //   - 粘性会话（按模型认暂停，暂停的让它换号）：GeminiMessagesCompatService.tryStickySessionHit、
 //     OpenAIGatewayService.getStickySessionAccountID（OpenAI 所有粘性路径都从这里读绑定）、
 //     OpenAIGatewayService.resolveAccountByPreviousResponseIDForCapability（previous_response 续链）
 //
-// Claude 的粘性层只在候选名单里找账号，所以暂停由名单层处理；名单层收到 handler 预取的粘性账号（Bound）时不抽签，
-// 老会话不会被比例打散。
+// 名单层怎么排序：分配表给每个候选一个顺序，写进名单副本的 Priority（上游各平台选号都先按 Priority 分层），
+// 上游原有逻辑接着做完剩下的事——粘性层只在名单里找绑定的账号（不看 Priority），重试有排除名单，
+// 满了的账号被跳过、取下一个最小 Priority，兜底排队也按 Priority。所以名单里的账号全部保留，只去掉不该接的。
+// Priority 只改副本：选中后上游会从快照重新取账号（hydrate），拿到的是原始数据。
 //
 // OpenAI 的「账号在不在分组」（openAIAccountMatchesSchedulingGroup）不挂钩子：它不只用在粘性上，选中后查库复核每个候选都会调，
 // 在那里认暂停会把「只剩暂停的、照常保留」的候选全部拒掉（真实流量测出来的：两个账号都暂停时请求全部 503）。
 // 新选号由名单层处理，粘住的会话由上面两个读绑定的钩子处理。
+//
+// 已知限制：OpenAI legacy selectBestAccount（关掉负载批量时才走）对重新取出的账号排序，不认改写的 Priority。
 package service
 
 import (
@@ -30,14 +33,13 @@ import (
 type PlusDispatchQuery struct {
 	GroupID int64
 	Model   string // 客户端请求的模型（流量按「分组 × 模型」分配）
-	Key     string // 请求 ID：同一个请求失败重试时相同（上游每次选号都会派生新的 ctx，不能拿 ctx 本身认）
-	Bound   int64  // 会话已经粘住的账号（handler 预取的粘性账号，Claude / Gemini 入口会写）
 }
 
 // PlusDispatchFilter 由 plus/dispatch 实现
 type PlusDispatchFilter interface {
-	// FilterAccounts 返回每个候选是否保留；changed = false 表示原样放行。supports[i] = 第 i 个候选支不支持这个模型。
-	FilterAccounts(ctx context.Context, q PlusDispatchQuery, ids []int64, supports []bool) (keep []bool, changed bool)
+	// FilterAccounts 返回每个候选是否保留和顺序（rank 从 1 开始，越小越先）；changed = false 表示原样放行。
+	// supports[i] = 第 i 个候选支不支持这个模型。
+	FilterAccounts(ctx context.Context, q PlusDispatchQuery, ids []int64, supports []bool) (keep []bool, rank []int, changed bool)
 	// Paused 这个账号在这个分组的这个模型上是否被暂停（model 为空 = 不知道模型：只认整个分组暂停）
 	Paused(groupID int64, model string, accountID int64) bool
 }
@@ -70,39 +72,32 @@ func plusRequestModel(ctx context.Context) string {
 	return m
 }
 
-func plusDispatchQuery(ctx context.Context, groupID *int64) PlusDispatchQuery {
-	q := PlusDispatchQuery{GroupID: derefGroupID(groupID), Model: plusRequestModel(ctx)}
-	if ctx == nil {
-		return q
-	}
-	q.Key, _ = ctx.Value(ctxkey.RequestID).(string)
-	q.Bound = prefetchedStickyAccountIDFromContext(ctx, groupID)
-	return q
-}
-
-// plusApplyDispatch 改写候选名单。上游的名单可能来自共享快照，这里从不原地修改，只返回新切片。
-// Gemini 显式缓存的请求只能去存缓存的那个账号，不改名单：它会先取一次名单算排除名单，抽签会让排除名单和后面的选号对不上，
+// plusApplyDispatch 改写候选名单：去掉不该接的，按分配表排顺序（写进副本的 Priority）。
+// 上游的名单可能来自共享快照，这里从不原地修改，只返回新切片（Account 按值复制，Priority 是值字段）。
+// Gemini 显式缓存的请求只能去存缓存的那个账号，不改名单：它会先取一次名单算排除名单，改名单会让排除名单和后面的选号对不上，
 // 请求直接失败；暂停时它也是「只有它能跑」的情况（这里拿不到是哪个账号，「一起停掉」对它不生效）。
 func plusApplyDispatch(ctx context.Context, groupID *int64, accounts []Account) []Account {
 	f := plusDispatchFilter()
 	if f == nil || groupID == nil || *groupID <= 0 || len(accounts) == 0 || geminiCachedContentBoundFromContext(ctx) {
 		return accounts
 	}
-	q := plusDispatchQuery(ctx, groupID)
+	q := PlusDispatchQuery{GroupID: *groupID, Model: plusRequestModel(ctx)}
 	ids := make([]int64, len(accounts))
 	supports := make([]bool, len(accounts))
 	for i := range accounts {
 		ids[i] = accounts[i].ID
 		supports[i] = q.Model == "" || accounts[i].IsModelSupported(q.Model)
 	}
-	keep, changed := f.FilterAccounts(ctx, q, ids, supports)
-	if !changed {
+	keep, rank, changed := f.FilterAccounts(ctx, q, ids, supports)
+	if !changed || len(keep) != len(accounts) || len(rank) != len(accounts) {
 		return accounts
 	}
 	out := make([]Account, 0, len(accounts))
 	for i := range accounts {
 		if keep[i] {
-			out = append(out, accounts[i])
+			a := accounts[i]
+			a.Priority = rank[i]
+			out = append(out, a)
 		}
 	}
 	return out
