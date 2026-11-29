@@ -10,8 +10,8 @@ type BaseRule struct {
 	GroupID     int64
 	AccountID   int64
 	Model       string    // 空 = 这个分组里它的全部模型；同一个分组里模型上的设置优先
-	Weight      float64   // 0 = 暂停（保留兜底）
-	Hard        bool      // 暂停时连兜底也停（只剩它时请求会失败）
+	Weight      float64   // 0 = 零权重（不分份额，排在名单最后）
+	Hard        bool      // 权重 0 时全停：连零权重也不接（只剩它时请求会失败）
 	LockedUntil time.Time // 锁定到什么时候：期间系统层不起作用；零值 = 没锁
 }
 
@@ -124,10 +124,10 @@ func (t *BaseTable) Apply(l Lane, es []Entry, n *Notes) {
 		switch {
 		case r.Paused() && r.Hard:
 			e.Gate = Block
-			n.Add(i, "暂停（一起停掉）")
+			n.Add(i, "全停（一起停掉）")
 		case r.Paused():
 			e.Gate = Fallback
-			n.Add(i, "暂停（保留兜底）")
+			n.Add(i, "零权重：不分份额，排在名单最后")
 		default:
 			n.Add(i, fmt.Sprintf("权重 %s", trimFloat(r.Weight)))
 		}

@@ -89,8 +89,8 @@ type Rule struct {
 	AccountID   int64      `json:"account_id"`
 	GroupID     int64      `json:"group_id"`
 	Model       string     `json:"model"`  // 空 = 这个分组里它的全部模型
-	Weight      float64    `json:"weight"` // 基准权重；0 = 暂停（只剩它时保留兜底）
-	Hard        bool       `json:"hard"`   // 暂停时连兜底也停
+	Weight      float64    `json:"weight"` // 基准权重；0 = 零权重（不分份额，排在名单最后）
+	Hard        bool       `json:"hard"`   // 权重 0 时全停：连零权重也不接
 	LockedUntil *time.Time `json:"locked_until,omitempty"`
 	Pct         *float64   `json:"pct,omitempty"` // 保存时它在这个分组预计承接的百分比（展示用）
 	Source      string     `json:"source"`        // manual | migrate

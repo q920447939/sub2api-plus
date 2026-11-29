@@ -112,9 +112,9 @@ func TestExplainPauseModes(t *testing.T) {
 	soft := setRules(nil, []RuleChange{{AccountID: 10, GroupID: 1, Weight: &zero}})
 	l := explainLane(t, soft, "b")
 	if l.Mode != "fallback" || allocRow(t, l, 10).Gate != "fallback" {
-		t.Fatalf("只有 10 能接线路 b，暂停后应该是保留兜底：%+v", l)
+		t.Fatalf("只有 10 能接线路 b，设成零权重后线路上只剩它，仍由它承接：%+v", l)
 	}
-	if !hasStep(allocRow(t, l, 10), "人工基准", "暂停") {
+	if !hasStep(allocRow(t, l, 10), "人工基准", "零权重") {
 		t.Fatalf("应该写明暂停：%+v", allocRow(t, l, 10).Steps)
 	}
 

@@ -186,6 +186,9 @@ type AccountRow struct {
 	LockUntil   *time.Time  `json:"lock_until,omitempty"`   // 人工锁定：到这个时间之前系统不自动调整
 	Guard       []GuardTag  `json:"guard"`                  // 故障保护现在的状态（暂停分配中、恢复期久未升档、建议转入受限）
 	SnoozeUntil *time.Time  `json:"snooze_until,omitempty"` // 「已知」：到这个时间之前不提醒
+	// State 调度状态（和调度总览同一个口径）；FailReason 近 24 小时最多的失败原因（认不出时是「上游报错」）
+	State      string `json:"state"`
+	FailReason string `json:"fail_reason,omitempty"`
 }
 
 const newAccountDays = 3
@@ -314,6 +317,7 @@ func (s *Service) Board(ctx context.Context, g Gran) (*Board, error) {
 			used[gid] = true
 		}
 	}
+	s.attachStates(ctx, st, b.Accounts)
 	for k, p := range plat {
 		p.Cols = st.cols(TFilter{Accounts: platAcc[k]})
 		b.Platforms = append(b.Platforms, *p)
@@ -399,6 +403,9 @@ func (s *Service) Account(ctx context.Context, id int64, g Gran) (*AccountDetail
 	}
 	d := &AccountDetail{Account: s.accountRow(ctx, st, a, g, n, marks), Models: []ModelRow{}, Groups: []GroupRow{}, Records: recs,
 		Names: st.names(), Platform: a.Platform}
+	one := []AccountRow{d.Account}
+	s.attachStates(ctx, st, one)
+	d.Account = one[0]
 	for i, m := range st.accountModels(a) {
 		if i >= 12 || (m.N < 10 && !st.testedAny(a, m.Model)) {
 			d.Quiet++

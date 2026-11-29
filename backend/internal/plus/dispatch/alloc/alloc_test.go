@@ -60,15 +60,23 @@ func TestModelRuleOverridesGroupRule(t *testing.T) {
 	}
 }
 
-func TestPausedKeptOnlyWhenAlone(t *testing.T) {
+func TestZeroWeightKeptAtTailAndHardPauseDropped(t *testing.T) {
 	soft := []BaseRule{{GroupID: 1, AccountID: 1, Weight: 0}}
 	p := plan(t, soft, nil, cands(1, 2))
 	if p.Mode != Serving || p.Share(1) != 0 || !near(p.Share(2), 1) {
 		t.Fatalf("paused account must not receive traffic while others serve: %+v", p.Entries)
 	}
+	// 零权重的账号不分份额，但留在名单最后：前面的账号都失败、被排除时才轮到它
 	a := p.Arrange(func() float64 { return 0.5 })
-	if a.Keep[0] || !a.Keep[1] {
-		t.Fatalf("paused account must be dropped from the list: %+v", a)
+	if !a.Keep[0] || !a.Keep[1] || a.Rank[1] != 1 || a.Rank[0] <= a.Rank[1] {
+		t.Fatalf("zero-weight account must stay in the list, ranked after every serving account: %+v", a)
+	}
+	// 全停的账号仍然整个去掉
+	hardRule := []BaseRule{{GroupID: 1, AccountID: 1, Weight: 0, Hard: true}}
+	hp := plan(t, hardRule, nil, cands(1, 2))
+	h := hp.Arrange(func() float64 { return 0.5 })
+	if h.Keep[0] || !h.Keep[1] {
+		t.Fatalf("hard pause must still be dropped from the list: %+v", h)
 	}
 
 	alone := plan(t, soft, nil, cands(1))

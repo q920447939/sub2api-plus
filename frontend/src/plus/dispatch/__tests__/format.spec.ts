@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Rule } from '../api'
-import { flowText } from '../shared/format'
+import { flowText, ruleText } from '../shared/format'
 
 const rule = (p: Partial<Rule>): Rule => ({ account_id: 1, group_id: 1, model: '', weight: 1, hard: false, source: 'manual', created_at: '', ...p })
 
@@ -20,5 +20,18 @@ describe('flowText', () => {
   it('没有任何设置还是「正常」，全部模型的设置优先显示', () => {
     expect(flowText([], 2, null)).toEqual({ text: '正常', tone: '' })
     expect(flowText([rule({ weight: 1.5, pct: 20 }), rule({ model: 'a', weight: 0 })], 1, null).text).toBe('20%')
+  })
+})
+
+describe('权重 0 的叫法：「暂停分配」只留给故障保护', () => {
+  it('ruleText：不分份额的叫零权重，连零权重也不接的叫全停', () => {
+    expect(ruleText(rule({ weight: 0 }))).toBe('零权重')
+    expect(ruleText(rule({ weight: 0, hard: true }))).toBe('全停')
+    expect(ruleText(null)).toBe('正常')
+  })
+  it('flowText：所有分组都设成权重 0 时按钮上的字', () => {
+    expect(flowText([rule({ weight: 0 })], 1, null)).toEqual({ text: '零权重', tone: 'off' })
+    expect(flowText([rule({ weight: 0, hard: true })], 1, null)).toEqual({ text: '全停', tone: 'off' })
+    expect(flowText([rule({ group_id: 1, weight: 0, hard: true }), rule({ group_id: 2, weight: 0 })], 2, null).text).toBe('零权重')
   })
 })

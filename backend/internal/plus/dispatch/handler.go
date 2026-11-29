@@ -57,6 +57,8 @@ func (h *Handler) Register(admin *gin.RouterGroup) {
 	g.GET("/runtime", h.runtime)
 	g.GET("/timeline", h.timeline)
 	g.GET("/allocation", h.allocation)
+	g.GET("/overview", h.overview)
+	g.GET("/overview/groups/:id", h.overviewGroup)
 }
 
 func actorOf(c *gin.Context) (Actor, bool) {

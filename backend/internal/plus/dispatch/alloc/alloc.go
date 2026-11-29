@@ -23,7 +23,7 @@ type Gate uint8
 const (
 	// Open 正常参与分配
 	Open Gate = iota
-	// Fallback 只在线路上没有 Open 的账号时才用（暂停、保留兜底）
+	// Fallback 零权重：不分份额，留在名单最后；线路上没有 Open 的账号时由它们承接
 	Fallback
 	// Block 不接（一起停掉、避开中）
 	Block
@@ -83,7 +83,7 @@ type Mode uint8
 const (
 	// Serving 有正常参与分配的账号
 	Serving Mode = iota
-	// FallbackOnly 只剩暂停（保留兜底）的账号在接
+	// FallbackOnly 只剩零权重的账号在接
 	FallbackOnly
 	// Dead 没有账号能接（都被一起停掉或避开）
 	Dead

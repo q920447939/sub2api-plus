@@ -9,13 +9,13 @@ import (
 
 // RuntimeView 故障保护页：现在谁在被打折 / 避开，以及最近的履历
 type RuntimeView struct {
-	Squeezed []SqueezedRow    `json:"squeezed"` // 份额被故障保护压低的账号 × 线路（比同线路失败率高、恢复期上限）
-	Apply    bool             `json:"apply"`    // 「权重设置生效」关着时故障保护不起作用
-	Config   runtime.Config   `json:"config"`
-	Items    []runtime.Status `json:"items"`
-	Events   []TimelineEntry  `json:"events"`
-	Names    NameMap          `json:"names"`
-	NowUnix  int64            `json:"now_unix"`
+	Squeezed []SqueezedRow   `json:"squeezed"` // 份额被故障保护压低的账号 × 线路（比同线路失败率高、恢复期上限）
+	Apply    bool            `json:"apply"`    // 「权重设置生效」关着时故障保护不起作用
+	Config   runtime.Config  `json:"config"`
+	Items    []RuntimeRow    `json:"items"`
+	Events   []TimelineEntry `json:"events"`
+	Names    NameMap         `json:"names"`
+	NowUnix  int64           `json:"now_unix"`
 }
 
 // Runtime 现在的情况；events 取最近 24 小时
@@ -27,10 +27,10 @@ func (s *Service) Runtime(ctx context.Context) (*RuntimeView, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := &RuntimeView{Apply: st.cfg.Apply, Config: s.Guard.Config(), Items: s.Guard.Snapshot(), Events: []TimelineEntry{},
+	v := &RuntimeView{Apply: st.cfg.Apply, Config: s.Guard.Config(), Items: s.runtimeRows(st), Events: []TimelineEntry{},
 		Names: st.names(), NowUnix: time.Now().Unix(), Squeezed: s.squeezed(st)}
 	if v.Items == nil {
-		v.Items = []runtime.Status{}
+		v.Items = []RuntimeRow{}
 	}
 	if s.Timeline != nil {
 		ev, err := s.Timeline.ListTimeline(ctx, TimelineFilter{Since: time.Now().Add(-24 * time.Hour), Limit: 200})
@@ -40,6 +40,25 @@ func (s *Service) Runtime(ctx context.Context) (*RuntimeView, error) {
 		v.Events = ev
 	}
 	return v, nil
+}
+
+// RuntimeRow 故障保护里的一个账号 × 模型：内存里的实时状态 + 近 24 小时的真实成败（小时统计，服务重启不会清零）
+type RuntimeRow struct {
+	runtime.Status
+	OK24   int64 `json:"ok24"`
+	Fail24 int64 `json:"fail24"`
+}
+
+// runtimeRows 实时状态补上近 24 小时的成功 / 失败：实时窗口只有几分钟，请求少的账号常常是空的，不代表没被用过
+func (s *Service) runtimeRows(st *state) []RuntimeRow {
+	snap := s.Guard.Snapshot()
+	out := make([]RuntimeRow, 0, len(snap))
+	from := st.tr.NowBucket() - 23*3600
+	for _, x := range snap {
+		d := st.tr.Sum(TFilter{Account: x.AccountID, Model: x.Model, From: from})
+		out = append(out, RuntimeRow{Status: x, OK24: d.Requests, Fail24: d.Failed()})
+	}
+	return out
 }
 
 // Timeline 一个账号的履历（account = 0 表示全部）

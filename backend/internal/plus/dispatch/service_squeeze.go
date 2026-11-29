@@ -18,7 +18,7 @@ type SqueezedRow struct {
 }
 
 // squeezed 从分配表里挑出被故障保护压低的账号 × 线路，压得多的排前面。故障保护没开时没有。
-// 和流量分配页、执行层用的是同一份分配结果，所以这里看到的就是线上正在发生的。
+// 和调度总览、分组页、执行层用的是同一份分配结果，所以这里看到的就是线上正在发生的。
 func (s *Service) squeezed(st *state) []SqueezedRow {
 	out := []SqueezedRow{}
 	if s.Guard == nil || !s.Guard.Config().Enabled {
@@ -27,7 +27,7 @@ func (s *Service) squeezed(st *state) []SqueezedRow {
 	layer := s.Guard.Name()
 	for _, lane := range s.allocationOf(st).Lanes {
 		for _, r := range lane.Rows {
-			if r.Gate != "open" || r.Cap >= 1 || r.Pct >= r.BasePct {
+			if r.Gate != "open" || r.Cap >= 1 || r.Pct >= r.BasePct || isNewcomerRamp(r) { // 新接入放量不是故障，不列在「份额被压低」里
 				continue
 			}
 			var why []string

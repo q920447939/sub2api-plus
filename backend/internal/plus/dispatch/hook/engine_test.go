@@ -23,11 +23,11 @@ func on(rules ...alloc.BaseRule) *Engine {
 	return e
 }
 
-func TestPauseDropsAndSoftPauseKeepsLastOne(t *testing.T) {
+func TestZeroWeightStaysAtTailAndHardPauseDrops(t *testing.T) {
 	e := on(alloc.BaseRule{GroupID: 1, AccountID: 1, Weight: 0})
 	d := e.Filter(Request{GroupID: 1, Model: "m"}, supp(1, 2))
-	if !d.Changed || d.Keep[0] || !d.Keep[1] {
-		t.Fatalf("paused account must leave the list while others serve: %+v", d)
+	if !d.Changed || !d.Keep[0] || !d.Keep[1] || d.Rank[1] != 1 || d.Rank[0] <= d.Rank[1] {
+		t.Fatalf("zero-weight account stays in the list, ranked after the serving account: %+v", d)
 	}
 	d = e.Filter(Request{GroupID: 1, Model: "m"}, supp(1))
 	if !d.Keep[0] {
@@ -36,6 +36,9 @@ func TestPauseDropsAndSoftPauseKeepsLastOne(t *testing.T) {
 	hard := on(alloc.BaseRule{GroupID: 1, AccountID: 1, Weight: 0, Hard: true})
 	if hard.Filter(Request{GroupID: 1, Model: "m"}, supp(1)).Keep[0] {
 		t.Fatal("hard pause removes even the only account")
+	}
+	if hard.Filter(Request{GroupID: 1, Model: "m"}, supp(1, 2)).Keep[0] {
+		t.Fatal("hard pause leaves the list even when other accounts serve")
 	}
 }
 
@@ -73,8 +76,8 @@ func TestModelRuleBeatsAllModels(t *testing.T) {
 	if !e.Filter(Request{GroupID: 1, Model: "a"}, supp(1, 2)).Keep[0] {
 		t.Fatal("model rule must win over the group-wide pause")
 	}
-	if e.Filter(Request{GroupID: 1, Model: "b"}, supp(1, 2)).Keep[0] {
-		t.Fatal("group-wide pause still applies to other models")
+	if d := e.Filter(Request{GroupID: 1, Model: "b"}, supp(1, 2)); !d.Keep[0] || d.Rank[0] <= d.Rank[1] {
+		t.Fatalf("group-wide zero weight still applies to other models: stays in the list but ranks after the serving account: %+v", d)
 	}
 }
 

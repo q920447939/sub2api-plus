@@ -28,6 +28,8 @@ type state struct {
 	tierOK    int           // 这一档里累计的成功
 	tierFail  int           // 这一档里累计的失败
 	tierStay  time.Duration // 每一档至少停留多久（退档后翻倍，恢复期结束后重置）
+	welcomed  bool          // 新接入放量已经开始过：只开始一次，走完或被故障保护接管以后不再重来
+	fresh     bool          // 现在的恢复期是新接入放量（页面上写「新接入放量」，不写「恢复期」）
 
 	lastCause string
 	lastSeen  time.Time
@@ -129,6 +131,7 @@ func (s *state) advance(cfg Config, now time.Time) {
 	s.tierSince, s.tierOK, s.tierFail = now, 0, 0
 	if s.tier >= len(cfg.RampSteps) {
 		s.ramping, s.tier, s.tierStay = false, 0, 0
+		s.fresh = false
 	}
 }
 
@@ -175,6 +178,7 @@ type view struct {
 	tiers    int     // 一共几档
 	tierCap  float64 // 这一档的份额上限
 	stalled  bool    // 恢复期里在这一档停得太久、一直升不上去（只提示，不放开）
+	fresh    bool    // 这个恢复期是新接入放量
 }
 
 func (s *state) view(cfg Config, now time.Time) view {
@@ -189,6 +193,7 @@ func (s *state) view(cfg Config, now time.Time) view {
 	if s.ramping && !v.avoiding && len(cfg.RampSteps) > 0 {
 		i := min(s.tier, len(cfg.RampSteps)-1)
 		v.ramping, v.tier, v.tiers, v.tierCap = true, i+1, len(cfg.RampSteps), cfg.RampSteps[i]
+		v.fresh = s.fresh
 		v.stalled = now.Sub(s.tierSince) >= cfg.rampStall()
 	}
 	return v

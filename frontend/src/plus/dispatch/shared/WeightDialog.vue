@@ -24,7 +24,7 @@
             <div class="text-xs text-gray-500">{{ modeText(draft(g.group_id)) }}</div>
           </div>
           <div class="flex items-center gap-2">
-            <button type="button" class="rounded-md px-2 py-0.5 text-xs" :class="draft(g.group_id).mode === 'pause' ? 'bg-gray-900 font-semibold text-white dark:bg-white dark:text-gray-900' : 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-dark-200'" @click="setMode(g.group_id, 'pause')">暂停</button>
+            <button type="button" class="rounded-md px-2 py-0.5 text-xs" :class="draft(g.group_id).mode === 'pause' ? 'bg-gray-900 font-semibold text-white dark:bg-white dark:text-gray-900' : 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-dark-200'" title="权重设为 0：只在线路上没有别的账号可用时才承接" @click="setMode(g.group_id, 'pause')">零权重</button>
             <span v-if="fixed(g)" class="flex-1 text-center text-xs text-gray-400">{{ g.only ? '只有它一个账号' : '只有它在跑' }}</span>
             <span v-else class="relative flex min-w-0 flex-1 items-center">
               <input
@@ -53,7 +53,7 @@
         </div>
       </template>
       <div class="mt-4 flex items-center gap-3 rounded-lg bg-gray-50 px-3 py-2 text-sm dark:bg-dark-800" data-testid="dispatch-lock">
-        <span class="flex-1 text-gray-600 dark:text-dark-300">{{ lockedUntil ? `已锁定，${lockText(lockedUntil)} 前系统不再自动调整这个账号（所有分组和模型）` : '锁定后 24 小时内，系统不再自动压它的份额、也不暂停它；你设的权重和暂停照常生效' }}</span>
+        <span class="flex-1 text-gray-600 dark:text-dark-300">{{ lockedUntil ? `已锁定，${lockText(lockedUntil)} 前系统不再自动调整这个账号（所有分组和模型）` : '锁定后 24 小时内，系统不再自动压它的份额、也不暂停它；你设的权重（含零权重）照常生效' }}</span>
         <button type="button" class="btn btn-secondary btn-sm" :disabled="locking" @click="toggleLock">{{ lockedUntil ? '解除锁定' : '锁定 24 小时' }}</button>
       </div>
       <input v-model="note" class="input mt-4" placeholder="备注（可不填）" />
@@ -94,7 +94,7 @@ const props = defineProps<{ target: WeightTarget | null }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const appStore = useAppStore()
 
-const ALL = [{ k: 'pause', n: '全部暂停' }, { k: 'half', n: '全部减半' }, { k: 'normal', n: '全部正常' }] as const
+const ALL = [{ k: 'pause', n: '全部零权重' }, { k: 'half', n: '全部减半' }, { k: 'normal', n: '全部正常' }] as const
 const show = computed(() => !!props.target)
 const sheet = ref<Sheet | null>(null)
 const rows = ref<SheetRow[]>([])
@@ -138,7 +138,7 @@ const sliderVal = (g: Sheet['groups'][number]) => {
   const d = draft(g.group_id)
   return d.mode === 'pause' ? minOf(g) : Math.round(d.mode === 'normal' ? g.now.pct : d.pct)
 }
-const modeText = (d: SheetRow) => (d.mode === 'normal' ? '正常' : d.mode === 'pause' ? (d.hard ? '暂停（全停）' : '暂停') : `权重 ${Math.round(d.pct)}%`)
+const modeText = (d: SheetRow) => (d.mode === 'normal' ? '正常' : d.mode === 'pause' ? (d.hard ? '全停' : '零权重') : `权重 ${Math.round(d.pct)}%`)
 
 function others(g: Sheet['groups'][number]) {
   return g.next.rows

@@ -111,7 +111,10 @@ func TestPlusDispatchSkipsGeminiCachedContentRequests(t *testing.T) {
 	usePlusRules(t, alloc.BaseRule{GroupID: g, AccountID: 8, Weight: 0})
 	accounts := []Account{{ID: 7, Platform: PlatformGemini}, {ID: 8, Platform: PlatformGemini}, {ID: 9, Platform: PlatformGemini}}
 	require.Len(t, plusApplyDispatch(WithGeminiCachedContentBound(withModel("gemini-x")), &g, accounts), 3)
-	require.Len(t, plusApplyDispatch(withModel("gemini-x"), &g, accounts), 2, "other requests drop the paused account")
+	out := plusApplyDispatch(withModel("gemini-x"), &g, accounts)
+	require.Len(t, out, 3, "zero-weight account stays in the list")
+	require.Equal(t, int64(8), out[1].ID)
+	require.Equal(t, 3, out[1].Priority, "zero-weight account ranks after every serving account")
 }
 
 func TestPlusDispatchPreviousResponsePausedOnModel(t *testing.T) {

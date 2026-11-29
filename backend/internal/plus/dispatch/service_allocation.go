@@ -7,20 +7,21 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/plus/dispatch/alloc"
 )
 
-// 流量分配页：每条线路（分组 × 模型）上每个账号「为什么是这个比例」。
+// 分配表：每条线路（分组 × 模型）上每个账号「为什么是这个比例」。
 // 和执行层用同一个 alloc.Policy（人工基准 + 系统层），只是打开了解释模式，所以看到的就是线上会发生的分配。
 
 // AllocRow 一个账号在一条线路上的分配结果
 type AllocRow struct {
-	AccountID int64        `json:"account_id"`
-	Weight    float64      `json:"weight"`   // 人工基准权重（没设 = 1）
-	BasePct   float64      `json:"base_pct"` // 只看人工基准时的占比
-	Factor    float64      `json:"factor"`   // 系统折扣，1 = 不打折
-	Cap       float64      `json:"cap"`      // 系统给的份额上限（0–1），1 = 不限
-	Gate      string       `json:"gate"`     // open / fallback / block
-	Locked    bool         `json:"locked"`
-	Pct       float64      `json:"pct"` // 最终占比
-	Steps     []alloc.Step `json:"steps"`
+	AccountID  int64        `json:"account_id"`
+	Weight     float64      `json:"weight"`   // 人工基准权重（没设 = 1）
+	BasePct    float64      `json:"base_pct"` // 只看人工基准时的占比
+	Factor     float64      `json:"factor"`   // 系统折扣，1 = 不打折
+	Cap        float64      `json:"cap"`      // 系统给的份额上限（0–1），1 = 不限
+	Gate       string       `json:"gate"`     // open / fallback / block
+	Locked     bool         `json:"locked"`
+	Pct        float64      `json:"pct"` // 最终占比
+	Steps      []alloc.Step `json:"steps"`
+	BaseSource string       `json:"base_source"` // manual | migrate | 空（没设，按默认权重）
 }
 
 // AllocLane 一条线路（分组 × 模型）
@@ -32,7 +33,7 @@ type AllocLane struct {
 	Rows     []AllocRow `json:"rows"`
 }
 
-// AllocationView 流量分配页
+// AllocationView 分配表
 type AllocationView struct {
 	Apply bool        `json:"apply"` // 「权重设置生效」关着时，线上不按这张表分
 	Lanes []AllocLane `json:"lanes"`
@@ -48,7 +49,7 @@ func (s *Service) Allocation(ctx context.Context) (*AllocationView, error) {
 	return s.allocationOf(st), nil
 }
 
-// allocationOf 用已经加载好的状态算分配表（自动处置页也要用，不用再加载一遍）
+// allocationOf 用已经加载好的状态算分配表（调度总览、分组页也要用，不用再加载一遍）
 func (s *Service) allocationOf(st *state) *AllocationView {
 	var sys []alloc.Layer
 	if s.Guard != nil {
@@ -88,7 +89,7 @@ func (l *Lanes) explain(groupID int64, m laneModel) (lane AllocLane, found bool)
 			steps = []alloc.Step{}
 		}
 		lane.Rows = append(lane.Rows, AllocRow{AccountID: e.AccountID, Weight: e.Weight, BasePct: round1(only.Share(e.AccountID) * 100),
-			Factor: e.Factor, Cap: e.Cap, Gate: e.Gate.String(), Locked: e.Locked, Pct: round1(e.Share * 100), Steps: steps})
+			Factor: e.Factor, Cap: e.Cap, Gate: e.Gate.String(), Locked: e.Locked, Pct: round1(e.Share * 100), Steps: steps, BaseSource: baseSource(l.base, groupID, m.Model, e.AccountID)})
 	}
 	sort.SliceStable(lane.Rows, func(i, j int) bool {
 		if lane.Rows[i].Pct != lane.Rows[j].Pct {
@@ -97,6 +98,17 @@ func (l *Lanes) explain(groupID int64, m laneModel) (lane AllocLane, found bool)
 		return lane.Rows[i].AccountID < lane.Rows[j].AccountID
 	})
 	return lane, true
+}
+
+// baseSource 这个账号在线路上的基准权重来自哪里：manual（人设的）/ migrate（切换时生成的初始基线）/ 空（没设，按默认权重）
+func baseSource(rules []Rule, groupID int64, model string, accountID int64) string {
+	if r := exactRule(rules, accountID, groupID, model); r != nil {
+		return r.Source
+	}
+	if r := exactRule(rules, accountID, groupID, ""); r != nil {
+		return r.Source
+	}
+	return ""
 }
 
 func modeName(m alloc.Mode) string {

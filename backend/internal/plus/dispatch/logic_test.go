@@ -125,7 +125,7 @@ func TestLegacyRecordsReadButCannotBeUndone(t *testing.T) {
 		t.Fatal("legacy record must be recognised")
 	}
 	var fresh RuleState
-	if err := json.Unmarshal([]byte(`{"weight":0,"hard":true}`), &fresh); err != nil || fresh.Legacy || ruleText(&fresh) != "暂停（全停）" {
+	if err := json.Unmarshal([]byte(`{"weight":0,"hard":true}`), &fresh); err != nil || fresh.Legacy || ruleText(&fresh) != "全停" {
 		t.Fatalf("new state: %+v %v", fresh, err)
 	}
 }

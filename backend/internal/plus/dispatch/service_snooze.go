@@ -56,18 +56,7 @@ func (s *Service) guardTags() map[int64][]GuardTag {
 	if s.Guard == nil || !s.Guard.Config().Enabled {
 		return out
 	}
-	for _, x := range s.Guard.Snapshot() {
-		if x.EscalatedAt != nil {
-			out[x.AccountID] = append(out[x.AccountID], GuardTag{Model: x.Model, Kind: "escalate", Until: x.EscalatedAt})
-		}
-		if x.AvoidUntil != nil {
-			out[x.AccountID] = append(out[x.AccountID], GuardTag{Model: x.Model, Kind: "avoid", Until: x.AvoidUntil})
-		}
-		if x.Ramping && x.Stalled {
-			out[x.AccountID] = append(out[x.AccountID], GuardTag{Model: x.Model, Kind: "stalled", Tier: x.Tier, Tiers: x.Tiers, TierCap: x.TierCap})
-		}
-	}
-	return out
+	return guardTagsOf(s.Guard.Snapshot(), out)
 }
 
 // snoozedUntil 还没到期的「已知」：账号 → 到什么时候

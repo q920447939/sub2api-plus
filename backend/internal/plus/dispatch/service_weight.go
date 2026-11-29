@@ -70,15 +70,15 @@ func exactRule(rules []Rule, accountID, groupID int64, model string) *Rule {
 	return nil
 }
 
-// ruleText 正常 / 暂停 / 40%
+// ruleText 正常 / 零权重/ 全停/ 40%。「暂停分配」只指故障保护，这里不用
 func ruleText(s *RuleState) string {
 	switch {
 	case s == nil:
 		return "正常"
 	case s.Weight <= 0 && s.Hard:
-		return "暂停（全停）"
+		return "全停"
 	case s.Weight <= 0:
-		return "暂停"
+		return "零权重"
 	case s.Pct != nil:
 		return fmt.Sprintf("权重 %.0f%%", *s.Pct)
 	}
@@ -326,9 +326,12 @@ func (s *Service) Restore(ctx context.Context, accountID, groupID int64, model s
 	if r == nil {
 		return ErrNotFound
 	}
+	if r.Source == SourceMigrate {
+		return fmt.Errorf("%w：这是切换时按近 7 天占比生成的初始基线，不是人工设定，不能撤销；要改请用「调整权重」", ErrConflict)
+	}
 	next := setRules(st.rules, []RuleChange{{AccountID: accountID, GroupID: groupID, Model: model}})
 	l := st.lanes()
-	rec := Record{AccountID: accountID, Model: model, Kind: "restore", Note: "恢复正常", Operator: s.operator(ctx, actor),
+	rec := Record{AccountID: accountID, Model: model, Kind: "restore", Note: "撤销设定", Operator: s.operator(ctx, actor),
 		Groups:    []RecordGroup{{GroupID: groupID, From: stateOf(r)}},
 		Predicted: []RecordPredict{{GroupID: groupID, Now: round1(l.GroupView(accountID, model, groupID, st.rules).Pct), Next: round1(l.GroupView(accountID, model, groupID, next).Pct)}}}
 	if actor.ID > 0 {
@@ -492,7 +495,7 @@ func (s *Service) Changes(ctx context.Context, window string) (*Changes, error) 
 	return out, nil
 }
 
-// Badges 上游账号列表里的小标签：账号 → 「调度台：暂停 / 已调权重」
+// Badges 上游账号列表里的小标签：账号 → 「调度台：部分线路零权重 / 已调权重」
 func (s *Service) Badges(ctx context.Context) (map[int64]string, error) {
 	rules, err := s.Rules.ListRules(ctx)
 	if err != nil {
@@ -518,7 +521,7 @@ func (s *Service) Badges(ctx context.Context) (map[int64]string, error) {
 		}
 	}
 	for id := range pause {
-		out[id] = "已暂停部分线路"
+		out[id] = "部分线路零权重"
 	}
 	for id := range share {
 		if _, ok := out[id]; !ok {

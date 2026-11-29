@@ -58,7 +58,7 @@ func Register(db *sql.DB, v1, admin *gin.RouterGroup) {
 	preview := &Previewer{Store: repo}
 	svc := &Service{Config: repo, Setup: repo, Runs: repo, Ignores: repo, Rules: repo, AuditDB: repo,
 		Channel: channelstatus.NewRepository(db), Registry: registry, Planner: planner, Snap: snap, Detect: detect, Sched: sched,
-		Library: library, Preview: preview, Guard: guard, Timeline: repo, Snoozes: repo, Locks: repo, OnRules: runner.Wake, LastSeen: lastSeenQuery(db)}
+		Library: library, Preview: preview, Guard: guard, Timeline: repo, Snoozes: repo, Locks: repo, Failures: repo, OnRules: runner.Wake, LastSeen: lastSeenQuery(db)}
 	(&Handler{S: svc}).Register(admin)
 	preview.Register(v1)
 

@@ -24,7 +24,7 @@ type PlusAttemptObserver interface {
 	// BeginAttempt 抢到槽位；返回的函数在释放槽位时调用（canceled = 客户端已经走了）。可以返回 nil。
 	BeginAttempt(requestID string, accountID int64, model string) func(canceled bool)
 	// AttemptFailed 上游记了一条失败（是否归到账号身上由观察者判断）
-	AttemptFailed(requestID string, accountID int64, status int, kind, scope string)
+	AttemptFailed(requestID string, accountID int64, status int, kind, scope, message string)
 }
 
 type plusAttemptHolder struct{ o PlusAttemptObserver }
@@ -80,5 +80,5 @@ func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
 	if o == nil || c == nil || c.Request == nil || ev.AccountID <= 0 {
 		return
 	}
-	o.AttemptFailed(plusRequestID(c.Request.Context()), ev.AccountID, ev.UpstreamStatusCode, ev.Kind, ev.Scope)
+	o.AttemptFailed(plusRequestID(c.Request.Context()), ev.AccountID, ev.UpstreamStatusCode, ev.Kind, ev.Scope, ev.Message)
 }

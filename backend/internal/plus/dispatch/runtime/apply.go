@@ -111,8 +111,16 @@ func (g *Guard) candidates(model string, es []alloc.Entry, cfg Config) []cand {
 			continue
 		}
 		c := cand{i: i, w: e.Weight * e.Factor, locked: e.Locked}
-		if s := g.get(e.AccountID, model, false); s != nil {
+		newcomer := g.isNewcomer(e.AccountID) // 新接入的账号：第一次出现在线路上就建状态，从最低一档开始放量
+		if s := g.get(e.AccountID, model, newcomer); s != nil {
 			s.mu.Lock()
+			switch {
+			case newcomer && !s.welcomed:
+				s.welcomed, s.fresh = true, true
+				s.startRamp(cfg, now)
+			case s.fresh && !newcomer:
+				s.ramping, s.fresh, s.tier = false, false, 0 // 人工设了权重，或者不再算新接入：不再按放量压它
+			}
 			c.v = s.view(cfg, now)
 			s.mu.Unlock()
 		}
@@ -167,7 +175,11 @@ func judge(c cand, cfg Config, rates []float64) (float64, string) {
 	}
 	if c.v.ramping {
 		cp := max(c.v.tierCap, floor)
-		limit(cp, fmt.Sprintf("恢复期第 %d/%d 档，分配上限 %.1f%%", c.v.tier, c.v.tiers, cp*100))
+		if c.v.fresh {
+			limit(cp, fmt.Sprintf(NewcomerNote+"第 %d/%d 档，分配上限 %.1f%%（攒够成功次数自动升档）", c.v.tier, c.v.tiers, cp*100))
+		} else {
+			limit(cp, fmt.Sprintf("恢复期第 %d/%d 档，分配上限 %.1f%%", c.v.tier, c.v.tiers, cp*100))
+		}
 	}
 	if c.v.attempts >= cfg.MinSamples {
 		if ex := c.v.rate - medianWithout(rates, sort.SearchFloat64s(rates, c.v.rate)); ex >= cfg.DeadZone {

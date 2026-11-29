@@ -18,7 +18,7 @@ import (
 // 而且「上一层」是按线路算的——某个模型只有排在后面的账号支持时，这条线路上它们就是主力。所以按线路换算：
 //
 //	权重 = 这个账号在线路上近 7 天的占比 × 线路上的候选数     （平均正好是 1，和没设的账号一致）
-//	线路上一直接不到流量的候选写 0（暂停、保留兜底），对应今天排在后面的账号
+//	线路上一直接不到流量的候选写 0（零权重，排在名单最后），对应今天排在后面的账号
 //
 // 同一个账号在分组里各条线路的权重差不多时，合成一条「全部模型」的规则；正好是 1 的不写（就是默认值）。
 // 已经有人工设置的不覆盖。
@@ -92,6 +92,11 @@ func initialRules(cat *Catalog, traffic laneTraffic, existing []Rule) []Rule {
 	}
 	sort.Slice(pks, func(i, j int) bool { return pks[i][0] < pks[j][0] || (pks[i][0] == pks[j][0] && pks[i][1] < pks[j][1]) })
 	for _, pk := range pks {
+		// 新接入的账号没有历史流量，按近 7 天占比算出来必然是 0，写下去就永远没流量：
+		// 不写初始基线，由故障保护的「新接入放量」从最低一档开始逐级放开
+		if a := cat.Accounts[pk[1]]; a != nil && a.IsNew(newAccountDays, time.Now()) {
+			continue
+		}
 		lanes := perAccount[pk]
 		lo, hi, sum := math.Inf(1), math.Inf(-1), 0.0
 		for _, l := range lanes {

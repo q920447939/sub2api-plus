@@ -27,8 +27,8 @@ func (o attemptObserver) BeginAttempt(requestID string, accountID int64, model s
 	return a.End
 }
 
-func (o attemptObserver) AttemptFailed(requestID string, accountID int64, status int, kind, scope string) {
-	o.g.Fail(requestID, accountID, runtime.Upstream{Status: status, Kind: kind, Scope: scope})
+func (o attemptObserver) AttemptFailed(requestID string, accountID int64, status int, kind, scope, message string) {
+	o.g.Fail(requestID, accountID, runtime.Upstream{Status: status, Kind: kind, Scope: scope, Message: message})
 }
 
 // ---------- 配置：随规则一起每 10 秒刷新（保存配置时立即刷新） ----------
@@ -45,6 +45,11 @@ func (l rulesLoader) LoadRules(ctx context.Context) (bool, []alloc.BaseRule, err
 		return false, nil, err
 	}
 	l.guard.SetConfig(cfg.Runtime)
+	if ids, nerr := l.repo.ListNewcomers(ctx, newAccountDays); nerr != nil {
+		log.Printf("[plus.dispatch] list newcomers: %v（沿用上一份新接入名单）", nerr)
+	} else {
+		l.guard.SetNewcomers(ids)
+	}
 	return l.repo.LoadRules(ctx)
 }
 

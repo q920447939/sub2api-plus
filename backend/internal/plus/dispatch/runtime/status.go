@@ -22,6 +22,7 @@ type Status struct {
 	EscalatedAt *time.Time `json:"escalated_at,omitempty"`
 	LastCause   string     `json:"last_cause,omitempty"`
 	LastSeen    time.Time  `json:"last_seen"`
+	Fresh       bool       `json:"fresh,omitempty"` // 这个恢复期是新接入放量
 }
 
 // Snapshot 有动静的（暂停中、恢复期、时间窗内暂停过）排前面，然后是其余有流量的
@@ -39,7 +40,7 @@ func (g *Guard) Snapshot() []Status {
 		vw := s.view(cfg, now)
 		st := Status{AccountID: kk.account, Model: kk.model, Attempts: vw.attempts, Failures: vw.failures, Ramping: vw.ramping,
 			Tier: vw.tier, Tiers: vw.tiers, TierCap: vw.tierCap, Stalled: vw.stalled, SpanSeconds: vw.span * int(bucketSpan/time.Second), AvoidsHour: s.recentTrips(now, cfg.escalateWindow()),
-			LastCause: s.lastCause, LastSeen: s.lastSeen}
+			LastCause: s.lastCause, LastSeen: s.lastSeen, Fresh: vw.fresh}
 		if vw.avoiding {
 			t := s.avoidUntil
 			st.AvoidUntil = &t

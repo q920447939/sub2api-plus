@@ -88,6 +88,10 @@ export interface AccountRow {
   needs: boolean
   /** 故障保护现在的状态（暂停分配中、恢复期久未升档、建议转入受限） */
   guard: GuardTag[]
+  /** 调度状态（和调度总览同一个口径）：暂停分配、故障降权、零权重等 */
+  state?: DispatchState
+  /** 近 24 小时最多的失败原因，例如「上游余额不足」 */
+  fail_reason?: string
   /** 「已知」：到这个时间之前不提醒 */
   snooze_until?: string
   /** 人工锁定：到这个时间之前系统不自动调整 */
@@ -440,10 +444,15 @@ export interface RuntimeItem {
   tiers?: number
   tier_cap?: number
   stalled?: boolean
+  /** 这个恢复期是新接入放量（不是故障） */
+  fresh?: boolean
   avoids_hour: number
   escalated_at?: string
   last_cause?: string
   last_seen: string
+  /** 近 24 小时的真实成功 / 失败次数（来自小时统计，不受服务重启影响） */
+  ok24: number
+  fail24: number
 }
 
 export interface TimelineEntry {
@@ -546,35 +555,121 @@ export interface SheetReq {
   note?: string
 }
 
-// ---------- 流量分配：每条线路上每个账号为什么是这个比例 ----------
-export interface AllocStep {
-  layer: string
-  note: string
+// ---------- 调度总览：平台 → 分组 → 线路 ----------
+/** 一个账号（或线路上的一个账号）的调度状态，同时满足几个时取最重的 */
+export type DispatchState = 'paused' | 'reduced' | 'failing' | 'zero' | 'fresh' | 'normal'
+
+export interface OverviewPlatform {
+  platform: string
+  accounts: number
+  ok: number
+  fail: number
+  states: Partial<Record<DispatchState, number>>
 }
 
-export interface AllocRow {
+export interface OverviewGroup {
+  id: number
+  name: string
+  platform: string
+  /** 在岗账号数 */
+  serving: number
+  ok: number
+  fail: number
+  /** 在这个分组里多数线路权重为 0 的账号数 */
+  zero_accounts: number
+  /** 在这个分组里被故障保护暂停或压低的账号数 */
+  guarded: number
+}
+
+export interface TodoItem {
+  platform: string
+  level: 'bad' | 'warn'
+  /** 标签：具体失败原因 / 成功率偏低 / 故障降权 / 反复暂停 / 零权重 */
+  kind: string
+  account_id: number
+  name: string
+  groups: string[]
+  ok: number
+  fail: number
+  detail: string
+}
+
+export interface Overview {
+  apply: boolean
+  as_of: string
+  platforms: OverviewPlatform[]
+  groups: OverviewGroup[]
+  todo: TodoItem[]
+  /** 标了「已知」、暂时不列出的账号数 */
+  snoozed: number
+}
+
+export interface GroupLaneRow {
   account_id: number
   weight: number
+  /** manual 人工设定 / migrate 初始基线 / 空 = 没设（默认权重） */
+  base_source: 'manual' | 'migrate' | ''
+  state: DispatchState
+  /** 这条线路上没有自己的证据，状态随账号整体 */
+  inherited?: boolean
+  locked?: boolean
+  /** 权重 0 且勾了「一起停掉」：不接任何请求 */
+  hard?: boolean
+  /** 这条线路上有人工设定刚调整过（不足 24 小时），实际份额还含调整前的流量，偏差先不判断 */
+  recent?: boolean
+  /** 只看基准权重时的份额（%） */
   base_pct: number
-  factor: number
-  cap: number
-  gate: 'open' | 'fallback' | 'block' | string
-  locked: boolean
-  pct: number
-  steps: AllocStep[]
+  /** 目标份额（%） */
+  target: number
+  /** 实际份额（%） */
+  actual: number
+  /** 实际 − 目标（百分点） */
+  dev: number
+  ok: number
+  fail: number
 }
 
-export interface AllocLane {
-  group_id: number
+export interface GroupLane {
   model: string
-  requests: number
-  mode: 'serving' | 'fallback' | 'dead' | string
-  rows: AllocRow[]
+  ok: number
+  fail: number
+  rows: GroupLaneRow[]
+  /** 零权重又没有流量的账号，不占一行 */
+  idle: number[]
+  /** 这些账号的明细（权重来源、状态），页面用来写「为什么没流量」 */
+  idle_rows: GroupLaneRow[]
+  only_zero: boolean
+  /** 整条线路没有成功请求 */
+  dead: boolean
+  failing: number
+  guarded: number
+  max_dev: number
+  bad: boolean
 }
 
-export interface AllocationView {
+export interface GroupAccount {
+  account_id: number
+  states: DispatchState[]
+  target: number
+  actual: number
+  dev: number
+  ok: number
+  fail: number
+  lanes: number
+  /** 其中份额偏差大的线路数 */
+  off_lanes: number
+  /** 有线路的权重刚调整过，偏差先不判断 */
+  recent?: boolean
+}
+
+export interface GroupDetail {
   apply: boolean
-  lanes: AllocLane[]
+  as_of: string
+  group: OverviewGroup
+  accounts: GroupAccount[]
+  lanes: GroupLane[]
+  /** 这个分组里的人工设定（不含初始基线） */
+  manual: (Rule & { operator: string; note: string })[]
   names: NameMap
 }
 
@@ -665,7 +760,8 @@ export const dispatchApi = {
   badges: () => get<Record<string, string>>('/badges'),
   runtime: () => get<RuntimeView>('/runtime'),
   timeline: (accountId = 0, days = 30) => get<TimelineEntry[]>('/timeline', { account_id: accountId, days }),
-  allocation: () => get<AllocationView>('/allocation'),
+  overview: () => get<Overview>('/overview'),
+  overviewGroup: (id: number) => get<GroupDetail>(`/overview/groups/${id}`),
 
   runsBoard: (q: RunsQuery) => get<RunsBoard>('/runs/board', q as Record<string, unknown>),
   runsList: (q: RunsQuery, beforeId?: number) => get<Run[]>('/runs', { ...q, before_id: beforeId }),

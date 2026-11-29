@@ -8,9 +8,10 @@ import (
 
 // Upstream 上游一次失败的原始信息（service 记录上游失败时的字段，原样传进来）
 type Upstream struct {
-	Status int    // 上游状态码；0 = 没拿到响应（连不上、读失败）
-	Kind   string // http_error / request_error / failover / first_output_timeout / stream_error …
-	Scope  string // account / provider / request；provider、request 表示和这个账号无关
+	Status  int    // 上游状态码；0 = 没拿到响应（连不上、读失败）
+	Kind    string // http_error / request_error / failover / first_output_timeout / stream_error …
+	Scope   string // account / provider / request；provider、request 表示和这个账号无关
+	Message string // 上游原话（只在内存里用来认原因，不保存、不展示）；用来把同一个状态码下不同的原因分开（例如 403 余额不足 / 被站点拦截）。可以为空
 }
 
 // CauseStuck 「卡住」：上游没有在时限内出字（首字超时）。和其他失败一样计入失败率，不单独触发暂停。
@@ -66,18 +67,21 @@ func (a Attribution) Classify(u Upstream) (reason string, counts bool) {
 		return "", false
 	}
 	s := u.Status
+	if c := messageCause(u.Message); c != "" && (s == 402 || s == 403 || s >= 500) && !slices.Contains(a.IgnoreStatuses, s) {
+		return c, true
+	}
 	if s > 0 && slices.Contains(a.IgnoreStatuses, s) {
 		return "", false
 	}
 	switch {
 	case s == 0:
 		return "连不上", true
-	case s == 408 || s == 504:
-		return "超时", true
+	case s == 408 || s == 504 || s == 524:
+		return CauseTimeout, true
 	case s == 429:
 		return "限流", true
 	case s == 529:
-		return "过载", true
+		return CauseOverload, true
 	case s == 401:
 		return "鉴权失败", true
 	case s == 403:

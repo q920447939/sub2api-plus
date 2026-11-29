@@ -13,9 +13,10 @@ import (
 )
 
 type fakeAttemptObserver struct {
-	begun  []string // requestID|model
-	ended  []bool
-	failed []int
+	begun    []string // requestID|model
+	ended    []bool
+	failed   []int
+	messages []string // 上游原话
 }
 
 func (f *fakeAttemptObserver) BeginAttempt(requestID string, _ int64, model string) func(bool) {
@@ -23,8 +24,9 @@ func (f *fakeAttemptObserver) BeginAttempt(requestID string, _ int64, model stri
 	return func(canceled bool) { f.ended = append(f.ended, canceled) }
 }
 
-func (f *fakeAttemptObserver) AttemptFailed(_ string, _ int64, status int, _, _ string) {
+func (f *fakeAttemptObserver) AttemptFailed(_ string, _ int64, status int, _, _, message string) {
 	f.failed = append(f.failed, status)
+	f.messages = append(f.messages, message)
 }
 
 func usePlusAttemptObserver(t *testing.T, o PlusAttemptObserver) {
@@ -62,9 +64,10 @@ func TestPlusRuntimeUpstreamErrorReported(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest("POST", "/v1/messages", nil).WithContext(context.WithValue(context.Background(), ctxkey.RequestID, "rid-2"))
 
-	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{AccountID: 7, UpstreamStatusCode: 503})
+	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{AccountID: 7, UpstreamStatusCode: 503, Message: "No available channel for model m"})
 	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{UpstreamStatusCode: 502}) // 不知道账号：不报
 	require.Equal(t, []int{503}, f.failed)
+	require.Equal(t, []string{"No available channel for model m"}, f.messages, "upstream message reaches the observer")
 	v, _ := c.Get(OpsUpstreamErrorsKey)
 	require.Len(t, v.([]*OpsUpstreamErrorEvent), 2, "upstream bookkeeping unchanged")
 }

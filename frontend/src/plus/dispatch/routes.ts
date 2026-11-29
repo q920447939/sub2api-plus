@@ -11,14 +11,17 @@ const admin = (path: string, name: string, title: string, component: () => Promi
 } as RouteRecordRaw)
 
 export const plusDispatchRoutes: RouteRecordRaw[] = [
-  { path: DISPATCH_BASE, redirect: `${DISPATCH_BASE}/board` },
+  { path: DISPATCH_BASE, redirect: `${DISPATCH_BASE}/overview` },
+  admin('overview', 'PlusDispatchOverview', '调度总览', () => import('./views/OverviewView.vue')),
+  admin('group/:id', 'PlusDispatchGroup', '分组详情', () => import('./views/GroupView.vue')),
   admin('board', 'PlusDispatchBoard', '上游账号', () => import('./views/BoardView.vue')),
   admin('account/:id', 'PlusDispatchAccount', '账号详情', () => import('./views/AccountView.vue')),
-  admin('allocation', 'PlusDispatchAllocation', '流量分配', () => import('./views/AllocationView.vue')),
-  admin('actions', 'PlusDispatchActions', '自动处置', () => import('./views/ActionsView.vue')),
-  // 旧地址（书签、站内链接）
-  { path: `${DISPATCH_BASE}/changes`, redirect: `${DISPATCH_BASE}/allocation` },
-  { path: `${DISPATCH_BASE}/runtime`, redirect: `${DISPATCH_BASE}/actions` },
+  admin('records', 'PlusDispatchRecords', '调度记录', () => import('./views/RecordsView.vue')),
+  // 旧地址（书签、站内链接）：流量分配、自动处置已并入调度总览、分组页和调度记录
+  { path: `${DISPATCH_BASE}/allocation`, redirect: `${DISPATCH_BASE}/overview` },
+  { path: `${DISPATCH_BASE}/changes`, redirect: `${DISPATCH_BASE}/records` },
+  { path: `${DISPATCH_BASE}/actions`, redirect: { path: `${DISPATCH_BASE}/records`, query: { tab: 'runtime' } } },
+  { path: `${DISPATCH_BASE}/runtime`, redirect: { path: `${DISPATCH_BASE}/records`, query: { tab: 'runtime' } } },
   admin('runs', 'PlusDispatchRuns', '检测记录', () => import('./views/RunsView.vue')),
   admin('config', 'PlusDispatchConfig', '调度配置', () => import('./views/ConfigView.vue')),
   admin('audit', 'PlusDispatchAudit', '操作日志', () => import('./views/AuditView.vue'))

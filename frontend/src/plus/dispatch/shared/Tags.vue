@@ -3,12 +3,14 @@
 <template>
   <div class="flex min-w-[220px] max-w-[440px] flex-wrap items-start gap-x-2.5 gap-y-2">
     <Tag v-if="isNew" text="新接入" tone="violet" :tip="`${createdAt?.slice(0, 10)} 接入`" />
-    <Tag v-if="paused.length" text="暂停" tone="dark" :sub="pausedSub" :tip="tipOf(paused)" />
+    <Tag v-if="paused.length" :text="pausedText" :tone="pausedHard ? 'dark' : 'gray'" :sub="pausedSub" :tip="tipOf(paused)" />
+    <Tag v-if="showReduced" :text="STATE_META.reduced.label" :tone="STATE_META.reduced.tone" :tip="STATE_META.reduced.tip" />
+    <Tag v-if="showZero" :text="STATE_META.zero.label" :tone="STATE_META.zero.tone" :tip="STATE_META.zero.tip" />
     <Tag v-if="tuned.length" :text="tuned.length === 1 ? `权重 ${ruleText(tuned[0])}` : '权重已调'" tone="tint" :sub="tunedSub" :tip="tipOf(tuned)" />
     <template v-if="!model">
       <Tag v-for="m in modelRules" :key="m.label" :text="m.label" tone="amber" :sub="someNames(m.models)" :tip="m.tip" />
     </template>
-    <Tag v-if="fails.length" text="调用失败多" tone="amber" :sub="failSub" :tip="failTip" />
+    <Tag v-if="fails.length" :text="STATE_META.failing.label" :tone="STATE_META.failing.tone" :sub="failSub" :tip="failTip" />
     <Tag v-for="g in guards" :key="g.model + '-' + g.kind" v-bind="guardTag(g)" />
     <Tag v-for="p in probes" :key="p.item_id" v-bind="probeTag(p)" clickable @click="emit('probe', p.item_id)" />
   </div>
@@ -16,9 +18,10 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { FailModel, GuardTag, ProbeTag, Rule } from '../api'
+import type { DispatchState, FailModel, GuardTag, ProbeTag, Rule } from '../api'
 import { ruleText, someNames } from './format'
 import Tag from './Tag.vue'
+import { STATE_META } from './stateMeta'
 
 const props = defineProps<{
   rules: Rule[]
@@ -30,6 +33,8 @@ const props = defineProps<{
   createdAt?: string
   failModels?: FailModel[]
   guard?: GuardTag[] // 故障保护的状态（只在账号行和对应模型行显示）
+  state?: DispatchState // 调度状态（只在账号行用）：故障降权、零权重
+  failReason?: string // 近 24 小时最多的失败原因（只在账号行用），例如「上游余额不足」
 }>()
 const emit = defineEmits<{ probe: [itemId: number] }>()
 
@@ -39,11 +44,21 @@ const tuned = computed(() => own.value.filter((r) => r.weight > 0))
 const tipOf = (rs: Rule[]) => rs.map((r) => `${props.groupName(r.group_id)}  ${ruleText(r)}`).join('\n')
 const subOf = (rs: Rule[], all: boolean) => (props.groups > 1 && !all ? someNames(rs.map((r) => props.groupName(r.group_id))) : '')
 const pausedSub = computed(() => subOf(paused.value, paused.value.length >= props.groups))
+// 人工设成权重 0：不分份额的叫「零权重」，连零权重也不接的叫「全停」，不再叫「暂停」，免得和故障保护的「暂停分配」混在一起
+const pausedHard = computed(() => paused.value.some((r) => r.hard))
+const pausedText = computed(() => (pausedHard.value ? '全停' : STATE_META.zero.label))
+// 账号行才看调度状态；人工设成零权重的已经有上面的标签，不重复写
+const showReduced = computed(() => !props.model && props.state === 'reduced')
+const showZero = computed(() => !props.model && props.state === 'zero' && !paused.value.length)
 const tunedSub = computed(() => subOf(tuned.value, false))
 
 const fails = computed(() => props.failModels ?? [])
 const failText = (f: FailModel) => `近 ${f.hours} 小时失败 ${f.failed} / ${f.total} 次`
-const failSub = computed(() => (fails.value.length === 1 ? (props.model ? failText(fails.value[0]) : fails.value[0].model) : `${fails.value.length} 个模型`))
+const failSub = computed(() => {
+  if (!props.model && props.failReason) return props.failReason
+  if (fails.value.length === 1) return props.model ? failText(fails.value[0]) : fails.value[0].model
+  return `${fails.value.length} 个模型`
+})
 const failTip = computed(() => fails.value.map((f) => `${props.model ? '' : f.model + '  '}${failText(f)}（已排除渠道状态里不算失败的错误）`).join('\n'))
 
 // 故障保护：账号行写出是哪个模型，模型行只看这个模型
