@@ -9,16 +9,17 @@
           <b class="text-gray-900 dark:text-white">{{ sheet.name }}</b>
           <span v-if="sheet.model" class="ml-1 font-mono">· {{ [sheet.model, ...sheet.also].join('、') }}</span>
         </div>
-        <div v-if="rows.length > 1" class="ml-auto inline-flex rounded-lg bg-gray-100 p-0.5 dark:bg-dark-700">
+        <div v-if="rows.length > 1 && !target?.groupId" class="ml-auto inline-flex rounded-lg bg-gray-100 p-0.5 dark:bg-dark-700">
           <button v-for="a in ALL" :key="a.k" type="button" class="rounded-md px-3 py-1 text-xs text-gray-600 hover:bg-white dark:text-dark-200 dark:hover:bg-dark-900" @click="setAll(a.k)">{{ a.n }}</button>
         </div>
+        <span v-else-if="target?.groupId" class="ml-auto text-xs text-gray-500">只调这个分组；它在其他分组的设置不变</span>
       </div>
-      <div v-if="!rows.length" class="py-10 text-center text-sm text-gray-400">它在所在分组里近 24 小时没有流量，没有可调的</div>
+      <div v-if="!shown.length" class="py-10 text-center text-sm text-gray-400">{{ target?.groupId ? '它在这个分组近 24 小时没有流量，也没有设置，没有可调的' : '它在所在分组里近 24 小时没有流量，没有可调的' }}</div>
       <template v-else>
         <div class="mt-4 grid grid-cols-[minmax(0,1.1fr)_minmax(0,1.5fr)_minmax(0,1.6fr)] gap-x-5 px-0.5 text-xs text-gray-400">
           <span>分组</span><span>承接多少</span><span>现在 → 预计</span>
         </div>
-        <div v-for="g in sheet.groups" :key="g.group_id" class="grid grid-cols-[minmax(0,1.1fr)_minmax(0,1.5fr)_minmax(0,1.6fr)] items-center gap-x-5 gap-y-2 border-t border-gray-100 px-0.5 py-3 dark:border-dark-700">
+        <div v-for="g in shown" :key="g.group_id" class="grid grid-cols-[minmax(0,1.1fr)_minmax(0,1.5fr)_minmax(0,1.6fr)] items-center gap-x-5 gap-y-2 border-t border-gray-100 px-0.5 py-3 dark:border-dark-700" data-testid="dispatch-weight-row">
           <div>
             <div class="text-sm font-semibold leading-tight">{{ g.name }}</div>
             <div class="text-xs text-gray-500">{{ modeText(draft(g.group_id)) }}</div>
@@ -43,6 +44,7 @@
             <div v-if="g.next.dead.length" class="mt-1 text-xs font-semibold text-red-600">{{ g.only ? '这个分组只有它一个账号，停掉后请求会全部失败' : `${someNames(g.next.dead)} 在这个分组将没有账号可用` }}</div>
             <div v-else-if="draft(g.group_id).mode === 'pause' && g.next.kept.length" class="mt-1 text-xs text-gray-500">{{ g.only ? '这个分组只有它一个账号' : `${someNames(g.next.kept)} 只有它在跑` }}，这部分照常给它</div>
             <div v-else-if="draft(g.group_id).mode === 'share' && hint(g)" class="mt-1 text-xs text-gray-500">{{ hint(g) }}</div>
+            <div v-else-if="noEffect(g)" class="mt-1 text-xs text-amber-600" data-testid="dispatch-weight-noeffect">按这个设置，它在这个分组的份额不会变（可能被别的设置盖住，比如「全部模型」上的设定）</div>
           </div>
           <div v-if="draft(g.group_id).mode === 'pause' && g.now.locked > 0.5" class="col-span-3 flex items-center justify-end gap-2">
             <span class="text-xs text-gray-500">只有它能跑的部分</span>
@@ -88,6 +90,7 @@ export interface WeightTarget {
   also?: string[]
   note?: string
   pauseAll?: boolean // 打开时就把所有分组设成暂停（「把这些模型从它身上挪走」）
+  groupId?: number // 只调这一个分组（从分组页打开）：只显示这个分组，其他分组的设置原样不动
 }
 
 const props = defineProps<{ target: WeightTarget | null }>()
@@ -98,6 +101,7 @@ const ALL = [{ k: 'pause', n: '全部零权重' }, { k: 'half', n: '全部减半
 const show = computed(() => !!props.target)
 const sheet = ref<Sheet | null>(null)
 const rows = ref<SheetRow[]>([])
+const origin = ref<SheetRow[]>([]) // 打开弹层时每个分组的设置：用来判断哪个分组动过
 const note = ref('')
 const error = ref('')
 const saving = ref(false)
@@ -105,6 +109,8 @@ const confirming = ref(false)
 const lockedUntil = ref<string | undefined>()
 const locking = ref(false)
 let seq = 0
+
+const shown = computed(() => (sheet.value?.groups ?? []).filter((g) => !props.target?.groupId || g.group_id === props.target.groupId))
 
 watch(
   () => props.target,
@@ -117,6 +123,7 @@ watch(
       const s = await dispatchApi.sheet(t.accountId, t.model ?? '')
       lockedUntil.value = s.lock_until
       rows.value = s.groups.map((g) => ({ ...g.row }))
+      origin.value = s.groups.map((g) => ({ ...g.row }))
       if (t.pauseAll || t.also?.length) {
         if (t.pauseAll) rows.value.forEach((r) => Object.assign(r, { mode: 'pause', hard: false }))
         sheet.value = s
@@ -153,6 +160,14 @@ function hint(g: Sheet['groups'][number]): string {
   if (g.now.locked > 0.5) bits.push(`${someNames(g.now.alone)} 只有它在跑，最低 ${pct(Math.ceil(g.now.locked))}`)
   if (g.now.reach < 99.5) bits.push(`有的模型它不提供，最多 ${pct(Math.floor(g.now.reach))}`)
   return bits.join('；')
+}
+
+// 动过这个分组的设置，预计份额却和现在一样：提醒这项设置不起作用
+function noEffect(g: Sheet['groups'][number]): boolean {
+  const o = origin.value.find((r) => r.group_id === g.group_id)
+  const d = draft(g.group_id)
+  const touched = !o || o.mode !== d.mode || o.hard !== d.hard || (d.mode === 'share' && Math.abs(o.pct - d.pct) >= 0.5)
+  return touched && !g.only && Math.abs(g.next.pct - g.now.pct) < 0.5
 }
 
 const dangerText = computed(() => {

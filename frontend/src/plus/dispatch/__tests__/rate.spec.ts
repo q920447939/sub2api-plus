@@ -33,9 +33,9 @@ describe('份额和偏差', () => {
     expect(devText(0.4)).toBe('—')
     expect(devText(-0.3)).toBe('—')
   })
-  it('偏差带正负号', () => {
-    expect(devText(5)).toBe('+5%')
-    expect(devText(-6.2)).toBe(`${MINUS}6%`)
+  it('偏差带正负号，单位是百分点、不带 %', () => {
+    expect(devText(5)).toBe('+5')
+    expect(devText(-6.2)).toBe(`${MINUS}6`)
   })
   it('偏差 10 个点以上红、3 个点以上黄，其余灰', () => {
     expect(devTone(-10)).toContain('red')

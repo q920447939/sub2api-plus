@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"time"
 )
@@ -46,8 +47,18 @@ type groupAcc struct{ group, account int64 }
 
 func ruleCounts(rules []Rule) (map[int64]ruleCount, map[groupAcc]ruleCount) {
 	byAcc, byGroup := map[int64]ruleCount{}, map[groupAcc]ruleCount{}
+	// 人在分组上设了「全部模型」：同一分组里它的初始基线都被盖住（见 effectiveRule），不再算数
+	wholeManual := map[groupAcc]bool{}
+	for _, r := range rules {
+		if r.Model == "" && r.Source != SourceMigrate {
+			wholeManual[groupAcc{r.GroupID, r.AccountID}] = true
+		}
+	}
 	for _, r := range rules {
 		k := groupAcc{r.GroupID, r.AccountID}
+		if r.Source == SourceMigrate && wholeManual[k] {
+			continue
+		}
 		a, g := byAcc[r.AccountID], byGroup[k]
 		a.total++
 		g.total++
@@ -103,20 +114,65 @@ func accountStates(st *state, al *AllocationView, rc map[int64]ruleCount) map[in
 	return out
 }
 
-// guardedByGroup 每个分组里被故障保护暂停或压低的账号
-func guardedByGroup(al *AllocationView) map[int64]map[int64]bool {
-	out := map[int64]map[int64]bool{}
+// GuardedAcc 一个被故障保护暂停或压低的账号，以及是哪些模型。故障保护按「账号 × 模型」记，不分分组：
+// 同一个账号会出现在它所在、又有这个模型的每个分组里，总览另外按账号去重列一份
+type GuardedAcc struct {
+	AccountID int64    `json:"account_id"`
+	Platform  string   `json:"platform,omitempty"`
+	Models    []string `json:"models"`
+	Paused    bool     `json:"paused,omitempty"` // 有模型在暂停分配（否则是份额被压低）
+	Groups    int      `json:"groups,omitempty"` // 去重列表里：涉及几个分组
+}
+
+// guardedByGroup 每个分组里被故障保护暂停或压低的账号，带上是哪些模型
+func guardedByGroup(al *AllocationView) map[int64]map[int64]*GuardedAcc {
+	out := map[int64]map[int64]*GuardedAcc{}
 	for _, lane := range al.Lanes {
 		for _, r := range lane.Rows {
-			if guardState(r) == "" {
+			g := guardState(r)
+			if g == "" {
 				continue
 			}
-			if out[lane.GroupID] == nil {
-				out[lane.GroupID] = map[int64]bool{}
+			m := out[lane.GroupID]
+			if m == nil {
+				m = map[int64]*GuardedAcc{}
+				out[lane.GroupID] = m
 			}
-			out[lane.GroupID][r.AccountID] = true
+			x := m[r.AccountID]
+			if x == nil {
+				x = &GuardedAcc{AccountID: r.AccountID, Models: []string{}}
+				m[r.AccountID] = x
+			}
+			if !slices.Contains(x.Models, lane.Model) {
+				x.Models = append(x.Models, lane.Model)
+			}
+			x.Paused = x.Paused || g == StatePaused
 		}
 	}
+	return out
+}
+
+// guardedList 按账号排好（暂停分配的在前，其次模型多的）
+func guardedList(m map[int64]*GuardedAcc) []GuardedAcc {
+	out := make([]GuardedAcc, 0, len(m))
+	for _, x := range m {
+		y := *x
+		y.Models = slices.Clone(x.Models)
+		slices.Sort(y.Models)
+		out = append(out, y)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Paused != out[j].Paused {
+			return out[i].Paused
+		}
+		if out[i].Groups != out[j].Groups {
+			return out[i].Groups > out[j].Groups
+		}
+		if len(out[i].Models) != len(out[j].Models) {
+			return len(out[i].Models) > len(out[j].Models)
+		}
+		return out[i].AccountID < out[j].AccountID
+	})
 	return out
 }
 
@@ -139,6 +195,8 @@ type OverviewGroup struct {
 	Fail         int64  `json:"fail"`
 	ZeroAccounts int    `json:"zero_accounts"` // 在这个分组里多数线路权重为 0 的账号数
 	Guarded      int    `json:"guarded"`       // 在这个分组里被故障保护暂停或压低的账号数
+	// GuardedAccounts 就是这几个账号和各自的模型（页面写名字，不只写个数）
+	GuardedAccounts []GuardedAcc `json:"guarded_accounts"`
 }
 
 // Overview 调度总览：平台 → 分组，加上待处理事项
@@ -147,8 +205,11 @@ type Overview struct {
 	AsOf      time.Time          `json:"as_of"`
 	Platforms []OverviewPlatform `json:"platforms"`
 	Groups    []OverviewGroup    `json:"groups"`
-	Todo      []TodoItem         `json:"todo"`
-	Snoozed   int                `json:"snoozed"` // 标了「已知」、暂时不列出的账号数
+	// Guarded 故障保护中的账号，按账号去重（各分组里的「故障保护中」是同一批账号重复出现）
+	Guarded []GuardedAcc `json:"guarded"`
+	Todo    []TodoItem   `json:"todo"`
+	Snoozed int          `json:"snoozed"` // 标了「已知」、暂时不列出的账号数
+	Names   NameMap      `json:"names"`
 }
 
 // Overview 近 24 小时的总览
@@ -161,7 +222,7 @@ func (s *Service) Overview(ctx context.Context) (*Overview, error) {
 	byAcc, byGroup := ruleCounts(st.rules)
 	states := accountStates(st, al, byAcc)
 	from := st.tr.NowBucket() - 23*3600
-	out := &Overview{Apply: st.cfg.Apply, AsOf: st.now, Platforms: []OverviewPlatform{}, Groups: []OverviewGroup{}}
+	out := &Overview{Apply: st.cfg.Apply, AsOf: st.now, Platforms: []OverviewPlatform{}, Groups: []OverviewGroup{}, Guarded: []GuardedAcc{}, Names: st.names()}
 	out.Todo, out.Snoozed = s.todo(ctx, st, byAcc, states)
 
 	plats := map[string]*OverviewPlatform{}
@@ -187,6 +248,7 @@ func (s *Service) Overview(ctx context.Context) (*Overview, error) {
 	})
 
 	guarded := guardedByGroup(al)
+	all := map[int64]*GuardedAcc{}
 	for _, gid := range st.cat.GroupIDs {
 		g := st.cat.Groups[gid]
 		var good, bad int64
@@ -199,7 +261,24 @@ func (s *Service) Overview(ctx context.Context) (*Overview, error) {
 		if good+bad == 0 {
 			continue
 		}
-		row := OverviewGroup{ID: gid, Name: g.Name, Platform: g.Platform, OK: good, Fail: bad, Guarded: len(guarded[gid])}
+		row := OverviewGroup{ID: gid, Name: g.Name, Platform: g.Platform, OK: good, Fail: bad, Guarded: len(guarded[gid]), GuardedAccounts: guardedList(guarded[gid])}
+		for id, x := range guarded[gid] {
+			y := all[id]
+			if y == nil {
+				y = &GuardedAcc{AccountID: id, Models: []string{}}
+				if a := st.cat.Accounts[id]; a != nil {
+					y.Platform = a.Platform
+				}
+				all[id] = y
+			}
+			y.Groups++
+			y.Paused = y.Paused || x.Paused
+			for _, m := range x.Models {
+				if !slices.Contains(y.Models, m) {
+					y.Models = append(y.Models, m)
+				}
+			}
+		}
 		for _, id := range g.Accounts {
 			if a := st.cat.Accounts[id]; a != nil && a.Serving() {
 				row.Serving++
@@ -217,5 +296,6 @@ func (s *Service) Overview(ctx context.Context) (*Overview, error) {
 		}
 		return x.OK+x.Fail > y.OK+y.Fail
 	})
+	out.Guarded = guardedList(all)
 	return out, nil
 }

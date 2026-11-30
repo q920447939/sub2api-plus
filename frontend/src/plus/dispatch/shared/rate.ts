@@ -16,8 +16,8 @@ export const rateStatus = (v: number | null): RateStatus => (v == null ? 'unknow
 /** 份额（%）：不到 1% 写 <1% */
 export const shareText = (v: number): string => (v > 0 && v < 1 ? '<1%' : `${Math.round(v)}%`)
 
-/** 份额偏差（实际 − 目标，百分点）：不到 0.5 个点不写 */
-export const devText = (d: number): string => (Math.abs(d) < 0.5 ? '—' : `${d > 0 ? '+' : '−'}${Math.round(Math.abs(d))}%`)
+/** 份额偏差（实际 − 目标）：单位是百分点，不带「%」（表头写明「百分点」）；不到 0.5 个点不写 */
+export const devText = (d: number): string => (Math.abs(d) < 0.5 ? '—' : `${d > 0 ? '+' : '−'}${Math.round(Math.abs(d))}`)
 
 /** 偏差 10 个点以上红、3 个点以上黄 */
 export const devTone = (d: number): string => (Math.abs(d) >= 10 ? 'text-red-600' : Math.abs(d) >= 3 ? 'text-amber-600' : 'text-gray-400')

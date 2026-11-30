@@ -111,7 +111,7 @@
           <Row label="默认计入">连接失败、408 / 504、429、529、5xx、401、402、403；首字超时、流中断始终计入</Row>
           <Row label="额外计入的状态码"><CodesInput :value="attr.count_statuses" @change="setAttribution('count_statuses', $event)" /></Row>
           <Row label="不计入的状态码"><CodesInput :value="attr.ignore_statuses" @change="setAttribution('ignore_statuses', $event)" /></Row>
-          <div class="px-5 py-2.5 text-xs text-gray-400">例如某个上游站点用 403 拦截请求、账号本身没有问题时，可将 403 加入「不计入的状态码」；两边都填写时以「不计入」为准。上游标明「与账号无关」的失败，以及内容超长、签名类错误，始终不计入。</div>
+          <div class="px-5 py-2.5 text-xs text-gray-400">两栏都可以填多个状态码，用逗号或空格隔开。例如某个上游站点用 403 拦截请求、账号本身没有问题时，可将 403 加入「不计入的状态码」；两边都填写时以「不计入」为准。上游标明「与账号无关」的失败，以及内容超长、签名类错误，始终不计入。</div>
         </div>
 
         <div class="px-1 pt-2 text-sm text-gray-500">数据保留</div>
@@ -119,7 +119,7 @@
           <Row label="作品（存档题）">每个账号 × 模型留最近 <NumInput :value="cfg.config.works_keep" @change="saveCfg({ works_keep: $event })" /> 份，更早的删掉（不按天数；生成失败的记录跟其他检测记录一样留 30 天）</Row>
           <Row label="其他检测记录"><span class="text-gray-900 dark:text-white">30 天</span></Row>
           <Row label="操作日志">留 <NumInput :value="cfg.config.audit_days" @change="saveCfg({ audit_days: $event })" /> 天</Row>
-          <Row label="账号履历">留 <NumInput :value="cfg.config.timeline_days" @change="saveCfg({ timeline_days: $event })" /> 天（系统自动处置的记录）</Row>
+          <Row label="账号履历">留 <NumInput :value="cfg.config.timeline_days" @change="saveCfg({ timeline_days: $event })" /> 天（系统自动处置的记录：暂停分配、压到最低、反复暂停；在账号详情的「履历」里看，最多看近 180 天）</Row>
         </div>
       </template>
     </div>
@@ -172,7 +172,7 @@ const CodesInput = defineComponent({
   emits: ['change'],
   setup: (p, { emit }) => () =>
     h('input', {
-      type: 'text', value: p.value.join(', '), placeholder: '没有',
+      type: 'text', value: p.value.join(', '), placeholder: '没有（例：400, 404）',
       class: 'input inline-block w-48 px-2 py-1 text-center font-semibold',
       onChange: (e: Event) =>
         emit('change', (e.target as HTMLInputElement).value.split(/[\s,，、]+/).map(Number).filter((n) => Number.isInteger(n) && n > 0))

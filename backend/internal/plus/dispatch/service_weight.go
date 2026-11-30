@@ -70,6 +70,23 @@ func exactRule(rules []Rule, accountID, groupID int64, model string) *Rule {
 	return nil
 }
 
+// effectiveRule 账号在这条线路上生效的那条设置，和执行层（alloc.BaseTable.Rule）同一个顺序：
+// 先看人工设定、再看初始基线（人工设定不管按模型还是全部模型，都优先于初始基线）；同一类里按模型的优先于「全部模型」。
+func effectiveRule(rules []Rule, accountID, groupID int64, model string) *Rule {
+	models := []string{""}
+	if model != "" {
+		models = []string{model, ""}
+	}
+	for _, manual := range []bool{true, false} {
+		for _, m := range models {
+			if r := exactRule(rules, accountID, groupID, m); r != nil && (r.Source != SourceMigrate) == manual {
+				return r
+			}
+		}
+	}
+	return nil
+}
+
 // ruleText 正常 / 零权重/ 全停/ 40%。「暂停分配」只指故障保护，这里不用
 func ruleText(s *RuleState) string {
 	switch {
@@ -103,21 +120,34 @@ func (s *Service) SheetOpen(ctx context.Context, accountID int64, model string) 
 		if st.cat.Groups[gid] == nil {
 			continue
 		}
-		gv := l.GroupView(accountID, model, gid, st.rules)
-		r := exactRule(st.rules, accountID, gid, model)
-		row := SheetRow{GroupID: gid, Mode: "normal", Pct: gv.Pct}
-		switch {
-		case r == nil && gv.Total == 0:
-			continue // 这个分组里它没有流量：没得调
-		case r == nil:
-		case r.Weight <= 0:
-			row.Mode, row.Pct, row.Hard = "pause", 0, r.Hard
-		default:
-			row.Mode = "share" // 弹层里显示的是它现在实际分到的份额（同线路别的账号变了，它也会变）
+		if row, ok := openRow(st, l, accountID, model, gid); ok {
+			req.Rows = append(req.Rows, row)
 		}
-		req.Rows = append(req.Rows, row)
 	}
 	return s.sheetCompute(st, req)
+}
+
+// openRow 打开弹层时这个分组显示的设置：按生效的那条（effectiveRule）——按模型打开时，
+// 人在「全部模型」上设的零权重会盖住这个模型的初始基线，显示成零权重。ok = false：它在这个分组没流量也没设置，没得调。
+func openRow(st *state, l *Lanes, accountID int64, model string, gid int64) (SheetRow, bool) {
+	gv := l.GroupView(accountID, model, gid, st.rules)
+	r := effectiveRule(st.rules, accountID, gid, model)
+	row := SheetRow{GroupID: gid, Mode: "normal", Pct: gv.Pct}
+	switch {
+	case r == nil && gv.Total == 0:
+		return row, false
+	case r == nil:
+	case r.Weight <= 0:
+		row.Mode, row.Pct, row.Hard = "pause", 0, r.Hard
+	default:
+		row.Mode = "share" // 弹层里显示的是它现在实际分到的份额（同线路别的账号变了，它也会变）
+	}
+	return row, true
+}
+
+// sameRow 草稿和打开弹层时一样（份额差不到 0.5 个百分点算没动）
+func sameRow(a, b SheetRow) bool {
+	return a.Mode == b.Mode && a.Hard == b.Hard && (a.Mode != "share" || math.Abs(a.Pct-b.Pct) < 0.5)
 }
 
 // SheetPreview 草稿改了：重新算预计
@@ -139,6 +169,12 @@ func (s *Service) sheetCompute(st *state, req SheetReq) (*Sheet, error) {
 	models := append([]string{req.Model}, req.Also...)
 	for _, m := range models {
 		for _, row := range req.Rows {
+			// 和打开弹层时一样的分组没动过：不改规则（免得把沿用「全部模型」的设置、迁移来的权重写成一条新的人工设定）
+			if m == req.Model {
+				if open, ok := openRow(st, l, a.ID, m, row.GroupID); ok && sameRow(open, row) {
+					continue
+				}
+			}
 			base := l.GroupView(a.ID, m, row.GroupID, st.rules)
 			switch row.Mode {
 			case "normal":

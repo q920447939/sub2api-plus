@@ -149,15 +149,31 @@ export interface LaneRow {
   pct: number
 }
 
+/** 账号在它所在的一个分组里：都是这个账号自己的数据（分组整体好不好看分组页） */
 export interface GroupRow {
   group_id: number
   name: string
+  /** 它在这个分组近 24 小时（按小时） */
   bars: Slot[]
+  /** 它在这个分组的健康分 */
   score: number | null
   status: Status
-  n24: number
-  pct: number
-  others: LaneRow[]
+  ok: number
+  fail: number
+  /** 目标份额（%）：各线路按请求量折算，和分组页账号表同一个口径 */
+  target: number
+  /** 实际份额（%） */
+  actual: number
+  recent?: boolean
+  /** 和分组页账号表同一套状态；没有流量时为空 */
+  states: DispatchState[]
+  /** 它在这个分组每条线路上（零权重又没流量的也列） */
+  lanes: AccountLane[]
+}
+
+/** 账号在一个分组里的一条线路：分组页线路明细里它那一行，带上模型 */
+export interface AccountLane extends GroupLaneRow {
+  model: string
 }
 
 export interface RuleState {
@@ -579,6 +595,19 @@ export interface OverviewGroup {
   zero_accounts: number
   /** 在这个分组里被故障保护暂停或压低的账号数 */
   guarded: number
+  /** 就是这几个账号和各自的模型 */
+  guarded_accounts: GuardedAcc[]
+}
+
+/** 被故障保护暂停或压低的账号：故障保护按「账号 × 模型」记，不分分组 */
+export interface GuardedAcc {
+  account_id: number
+  platform?: string
+  models: string[]
+  /** 有模型在暂停分配（否则是份额被压低） */
+  paused?: boolean
+  /** 总览去重列表里：涉及几个分组 */
+  groups?: number
 }
 
 export interface TodoItem {
@@ -599,9 +628,12 @@ export interface Overview {
   as_of: string
   platforms: OverviewPlatform[]
   groups: OverviewGroup[]
+  /** 故障保护中的账号，按账号去重（各分组里的「故障保护中」是同一批账号重复出现） */
+  guarded: GuardedAcc[]
   todo: TodoItem[]
   /** 标了「已知」、暂时不列出的账号数 */
   snoozed: number
+  names: NameMap
 }
 
 export interface GroupLaneRow {

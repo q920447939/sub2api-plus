@@ -343,16 +343,28 @@ type ModelRow struct {
 	Fail   *FailModel `json:"fail,omitempty"` // 调用失败多
 }
 
-// GroupRow 账号所在的一个分组
+// GroupRow 账号在它所在的一个分组里。都是这个账号自己的数据（不是整个分组的）：分组整体好不好看分组页
 type GroupRow struct {
-	GroupID int64     `json:"group_id"`
-	Name    string    `json:"name"`
-	Bars    []Slot    `json:"bars"`
-	Score   *int      `json:"score"`
-	Status  Status    `json:"status"`
-	N24     int64     `json:"n24"`
-	Pct     float64   `json:"pct"`    // 它承接的
-	Others  []LaneRow `json:"others"` // 同组其他账号承接的
+	GroupID int64   `json:"group_id"`
+	Name    string  `json:"name"`
+	Bars    []Slot  `json:"bars"`   // 它在这个分组近 24 小时（按小时）
+	Score   *int    `json:"score"`  // 它在这个分组的健康分
+	Status  Status  `json:"status"` //
+	OK      int64   `json:"ok"`     // 它在这个分组近 24 小时成功
+	Fail    int64   `json:"fail"`   // 失败
+	Target  float64 `json:"target"` // 目标份额：各线路按请求量折算，和分组页账号表同一个口径
+	Actual  float64 `json:"actual"` // 实际份额
+	Recent  bool    `json:"recent,omitempty"`
+	// States 和分组页账号表同一套：最重的一个故障状态 + 零权重 / 新接入；没有流量时为空
+	States []string `json:"states"`
+	// Lanes 它在这个分组每条线路上：权重来源、状态、目标 / 实际、为什么（零权重又没流量的也列）
+	Lanes []AccountLane `json:"lanes"`
+}
+
+// AccountLane 账号在一个分组里的一条线路（分组页线路明细里它那一行，带上模型）
+type AccountLane struct {
+	Model string `json:"model"`
+	GroupLaneRow
 }
 
 // AccountDetail 账号详情
@@ -425,24 +437,44 @@ func (s *Service) Account(ctx context.Context, id int64, g Gran) (*AccountDetail
 		}
 		d.Models = append(d.Models, row)
 	}
-	l := st.lanes()
+	d.Groups = s.accountGroups(st, a)
+	return d, nil
+}
+
+// accountGroups 账号所在的各个分组：它自己在这个分组的成败、份额、状态和每条线路
+func (s *Service) accountGroups(st *state, a *CatAccount) []GroupRow {
+	id := a.ID
+	out := []GroupRow{}
+	from := st.tr.NowBucket() - 23*3600
 	for _, gid := range a.Groups {
 		if st.cat.Groups[gid] == nil {
 			continue
 		}
-		gv := l.GroupView(id, "", gid, st.rules)
-		cur := st.health.Current(st.tr, TFilter{Group: gid})
-		row := GroupRow{GroupID: gid, Name: st.groupName(gid), Bars: st.health.Timeline(st.tr, TFilter{Group: gid}, GranHour, 24),
-			Score: cur.Score, Status: cur.Status, N24: st.tr.Sum(TFilter{Group: gid, From: st.tr.NowBucket() - 23*3600}).Total(),
-			Pct: round1(gv.Pct), Others: []LaneRow{}}
-		for _, r := range gv.Rows {
-			if r.ID != id {
-				row.Others = append(row.Others, LaneRow{r.ID, round1(r.Pct)})
+		f := TFilter{Account: id, Group: gid}
+		cur := st.health.Current(st.tr, f)
+		day := st.tr.Sum(TFilter{Account: id, Group: gid, From: from})
+		row := GroupRow{GroupID: gid, Name: st.groupName(gid), Bars: st.health.Timeline(st.tr, f, GranHour, 24),
+			Score: cur.Score, Status: cur.Status, OK: day.Requests, Fail: day.Failed(), States: []string{}, Lanes: []AccountLane{}}
+		// 目标 / 实际 / 状态 / 每条线路：和分组页同一份计算，两边对得上
+		if gd, err := s.groupDetailOf(st, gid); err == nil {
+			for _, ga := range gd.Accounts {
+				if ga.AccountID == id {
+					row.Target, row.Actual, row.Recent, row.States = ga.Target, ga.Actual, ga.Recent, ga.States
+				}
+			}
+			for _, ln := range gd.Lanes {
+				for _, r := range append(append([]GroupLaneRow{}, ln.Rows...), ln.IdleRows...) {
+					if r.AccountID == id {
+						row.Lanes = append(row.Lanes, AccountLane{Model: ln.Model, GroupLaneRow: r})
+					}
+				}
 			}
 		}
-		d.Groups = append(d.Groups, row)
+		out = append(out, row)
 	}
-	return d, nil
+	// 它自己在哪个分组接得多，排前面
+	sort.SliceStable(out, func(i, j int) bool { return out[i].OK+out[i].Fail > out[j].OK+out[j].Fail })
+	return out
 }
 
 func (st *state) testedAny(a *CatAccount, model string) bool {

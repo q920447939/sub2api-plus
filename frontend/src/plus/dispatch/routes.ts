@@ -3,19 +3,20 @@ import type { RouteRecordRaw } from 'vue-router'
 
 export const DISPATCH_BASE = '/admin/dispatch'
 
-const admin = (path: string, name: string, title: string, component: () => Promise<unknown>): RouteRecordRaw => ({
+// nav：详情页（分组详情、账号详情）没有自己的菜单项，侧边栏高亮它所属的菜单（AppSidebar 里标了 [plus] 的两处读 meta.plusNav）
+const admin = (path: string, name: string, title: string, component: () => Promise<unknown>, nav?: string): RouteRecordRaw => ({
   path: `${DISPATCH_BASE}/${path}`,
   name,
   component: component as RouteRecordRaw['component'],
-  meta: { requiresAuth: true, requiresAdmin: true, title }
+  meta: { requiresAuth: true, requiresAdmin: true, title, ...(nav ? { plusNav: `${DISPATCH_BASE}/${nav}` } : {}) }
 } as RouteRecordRaw)
 
 export const plusDispatchRoutes: RouteRecordRaw[] = [
   { path: DISPATCH_BASE, redirect: `${DISPATCH_BASE}/overview` },
   admin('overview', 'PlusDispatchOverview', '调度总览', () => import('./views/OverviewView.vue')),
-  admin('group/:id', 'PlusDispatchGroup', '分组详情', () => import('./views/GroupView.vue')),
+  admin('group/:id', 'PlusDispatchGroup', '分组详情', () => import('./views/GroupView.vue'), 'overview'),
   admin('board', 'PlusDispatchBoard', '上游账号', () => import('./views/BoardView.vue')),
-  admin('account/:id', 'PlusDispatchAccount', '账号详情', () => import('./views/AccountView.vue')),
+  admin('account/:id', 'PlusDispatchAccount', '账号详情', () => import('./views/AccountView.vue'), 'board'),
   admin('records', 'PlusDispatchRecords', '调度记录', () => import('./views/RecordsView.vue')),
   // 旧地址（书签、站内链接）：流量分配、自动处置已并入调度总览、分组页和调度记录
   { path: `${DISPATCH_BASE}/allocation`, redirect: `${DISPATCH_BASE}/overview` },

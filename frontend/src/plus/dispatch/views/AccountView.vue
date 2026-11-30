@@ -1,8 +1,12 @@
-<!-- [plus] 上游调度台 · 账号详情：一排大数字 + 大状态条；模型列表（同一套列，点开看指标、检测、趋势和同类对比）；所在分组；调整记录 -->
+<!-- [plus] 上游调度台 · 账号详情：一排大数字 + 大状态条；模型列表（同一套列，点开看指标、检测、趋势和同类对比）；
+     所在分组（都是这个账号自己在各分组的数据，点开看它在每条线路上的权重来源和原因）；履历（系统处置 + 人工调整，按时间排） -->
 <template>
   <AppLayout>
     <div class="space-y-4" data-testid="dispatch-account">
-      <router-link :to="`${DISPATCH_BASE}/board`" class="text-sm text-primary-600">‹ 上游账号</router-link>
+      <div class="flex items-center gap-1.5 text-sm text-gray-500">
+        <router-link :to="`${DISPATCH_BASE}/board`" class="text-primary-600 hover:underline">上游账号</router-link>
+        <template v-if="d"><span class="text-gray-400">›</span><span>{{ a.name }}</span></template>
+      </div>
       <div v-if="!d" class="py-16 text-center text-sm text-gray-400">{{ error || '加载中…' }}</div>
       <template v-else>
         <div class="flex flex-wrap items-start gap-3">
@@ -63,28 +67,72 @@
         </div>
         <div v-if="d.quiet" class="px-1 text-xs text-gray-400">另有 {{ d.quiet }} 个模型请求很少</div>
 
-        <div class="px-1 pt-2 text-sm text-gray-500">所在分组</div>
+        <div class="px-1 pt-2 text-sm text-gray-500">所在分组<span class="ml-2 text-xs text-gray-400">都是这个账号自己在各分组的数据，点开看它在每条线路上为什么是现在这样；分组整体和同组账号的对比在分组页</span></div>
         <div class="card overflow-x-auto p-0">
-          <table class="table">
-            <thead><tr><th>分组</th><th>近 24 小时</th><th>健康分</th><th>承接流量</th><th>同组账号</th></tr></thead>
+          <table class="table min-w-[1000px]">
+            <thead><tr><th>分组</th><th>它的近 24 小时</th><th>请求 · 成功率</th><th>目标 / 实际份额</th><th>状态</th><th></th></tr></thead>
             <tbody>
-              <tr v-for="g in d.groups" :key="g.group_id">
-                <td class="whitespace-nowrap font-semibold">{{ g.name }}</td>
-                <td class="min-w-[200px]"><StatusBar :bars="g.bars" fixed /></td>
-                <td class="whitespace-nowrap"><div class="text-base font-semibold tabular-nums"><span :class="LV.score(g.score)">{{ g.score ?? '--' }}</span><small class="text-xs font-normal text-gray-400">/100</small></div><div class="text-xs text-gray-500">24h {{ times(g.n24) }}</div></td>
-                <td class="whitespace-nowrap"><span class="mr-2 inline-block h-1.5 w-28 overflow-hidden rounded bg-gray-200 align-middle dark:bg-dark-600"><i class="block h-full rounded bg-gray-500" :style="{ width: `${g.pct}%` }" /></span><b class="tabular-nums">{{ pct(g.pct) }}</b></td>
-                <td class="text-sm text-gray-500">{{ g.others.filter((o) => o.pct > 0).map((o) => `${aname(o.account_id)} ${pct(o.pct)}`).join('  ') || '只有它一个账号' }}</td>
-              </tr>
+              <template v-for="g in d.groups" :key="g.group_id">
+                <tr class="cursor-pointer" :class="openGroups.has(g.group_id) ? 'bg-gray-50 dark:bg-dark-800' : ''" data-testid="dispatch-account-group" @click="toggleGroup(g.group_id)">
+                  <td class="whitespace-nowrap font-semibold"><span class="mr-1.5 inline-block text-gray-400 transition-transform" :class="openGroups.has(g.group_id) ? 'rotate-90' : ''">›</span>{{ g.name }}</td>
+                  <td class="min-w-[200px]"><StatusBar :bars="g.bars" fixed /></td>
+                  <td class="whitespace-nowrap tabular-nums">{{ num(g.ok + g.fail) }} 次 · <b :class="rateTone(okRate(g.ok, g.fail))">{{ rateText(okRate(g.ok, g.fail)) }}</b></td>
+                  <td class="whitespace-nowrap tabular-nums"><b>{{ shareText(g.target) }}</b> <span class="text-gray-400">/</span> {{ shareText(g.actual) }}</td>
+                  <td>
+                    <div class="flex flex-wrap gap-1.5">
+                      <Tag v-for="s in g.states" :key="s" :text="STATE_META[s].label" :tone="STATE_META[s].tone" :tip="STATE_META[s].tip" :sub="modelsOf(g, s)" />
+                      <span v-if="!g.states.length" class="text-xs text-gray-400">近 24 小时在这个分组没有流量</span>
+                    </div>
+                  </td>
+                  <td class="whitespace-nowrap text-right" @click.stop>
+                    <button type="button" class="btn btn-secondary btn-sm" data-testid="dispatch-account-group-adjust" @click="weight = { accountId: a.id, groupId: g.group_id }">调整权重</button>
+                    <router-link :to="`${DISPATCH_BASE}/group/${g.group_id}`" class="btn btn-secondary btn-sm ml-2">分组页 ›</router-link>
+                  </td>
+                </tr>
+                <tr v-if="openGroups.has(g.group_id)">
+                  <td colspan="6" class="bg-gray-50/60 p-0 dark:bg-dark-800/40">
+                    <table class="table" data-testid="dispatch-account-lanes">
+                      <thead><tr><th>模型</th><th>基准权重</th><th>状态</th><th>目标份额</th><th>实际份额</th><th>成功 / 失败</th><th>说明</th></tr></thead>
+                      <tbody>
+                        <tr v-for="r in g.lanes" :key="r.model" data-testid="dispatch-account-lane">
+                          <td class="font-mono text-sm">{{ r.model }}</td>
+                          <td><div class="font-semibold tabular-nums">权重 {{ weightText(r.weight) }}</div><div class="text-xs text-gray-500" :title="sourceTip(r.base_source)">{{ sourceText(r.base_source) }}</div></td>
+                          <td><Tag :text="STATE_META[r.state].label" :tone="STATE_META[r.state].tone" :tip="STATE_META[r.state].tip" /></td>
+                          <td class="tabular-nums">{{ shareText(r.target) }}<div v-if="Math.abs(r.base_pct - r.target) >= 0.5" class="text-xs text-gray-500">基准 {{ shareText(r.base_pct) }}</div></td>
+                          <td class="tabular-nums">{{ shareText(r.actual) }}</td>
+                          <td class="whitespace-nowrap tabular-nums">{{ num(r.ok) }} <span class="text-gray-400">/</span> <span :class="r.fail && !r.ok ? 'text-red-600' : ''">{{ num(r.fail) }}</span></td>
+                          <td class="text-xs text-gray-500">{{ whyText(r) }}</td>
+                        </tr>
+                        <tr v-if="!g.lanes.length"><td colspan="7" class="py-4 text-center text-sm text-gray-400">近 24 小时它在这个分组没有流量</td></tr>
+                      </tbody>
+                    </table>
+                  </td>
+                </tr>
+              </template>
+              <tr v-if="!d.groups.length"><td colspan="6" class="py-8 text-center text-sm text-gray-400">没有分组</td></tr>
             </tbody>
           </table>
         </div>
 
-        <template v-if="d.records.length">
-          <div class="px-1 pt-2 text-sm text-gray-500">调整记录</div>
-          <div class="card overflow-hidden p-0">
-            <RecordCard v-for="r in d.records" :key="r.id" :rec="r" :names="d.names" @undo="undo" @move-away="moveAway" />
+        <div class="flex flex-wrap items-center gap-3 px-1 pt-2 text-sm text-gray-500">
+          <span>履历<span class="ml-2 text-xs text-gray-400">系统自动处置（暂停分配、压到最低、反复暂停）和人工调整，按时间排</span></span>
+          <span class="flex-1" />
+          <div class="inline-flex rounded-lg bg-gray-100 p-0.5 dark:bg-dark-700">
+            <button v-for="n in HIST_DAYS" :key="n" type="button" class="rounded-md px-3 py-1 text-xs" :class="histDays === n ? 'bg-white font-medium shadow-sm dark:bg-dark-900' : 'text-gray-500'" @click="histDays = n">近 {{ n }} 天</button>
           </div>
-        </template>
+        </div>
+        <div class="card overflow-hidden p-0" data-testid="dispatch-history">
+          <template v-for="h in history" :key="h.key">
+            <RecordCard v-if="h.rec" :rec="h.rec" :names="d.names" @undo="undo" @move-away="moveAway" />
+            <div v-else-if="h.ev" class="flex items-start gap-3 border-b border-gray-100 px-5 py-2.5 text-sm last:border-0 dark:border-dark-700" data-testid="dispatch-history-event">
+              <span class="w-24 shrink-0 pt-0.5 text-xs tabular-nums text-gray-500">{{ dt(h.ev.at) }}</span>
+              <Tag :text="EVENT_TEXT[h.ev.kind] ?? h.ev.kind" :tone="h.ev.kind === 'escalate' ? 'red' : h.ev.kind === 'avoid' ? 'dark' : 'amber'" />
+              <span class="shrink-0 pt-0.5 font-mono text-xs text-gray-600 dark:text-dark-300">{{ h.ev.model }}</span>
+              <span class="min-w-0 flex-1 text-gray-700 dark:text-dark-200">{{ h.ev.summary }}</span>
+            </div>
+          </template>
+          <div v-if="!history.length" class="py-8 text-center text-sm text-gray-400">{{ histError || `近 ${histDays} 天没有系统处置，也没有人工调整` }}</div>
+        </div>
       </template>
     </div>
     <WeightDialog :target="weight" @close="weight = null" @saved="load" />
@@ -99,7 +147,7 @@ import { useRoute, useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
-import { dispatchApi, type AccountDetail, type Gran } from '../api'
+import { dispatchApi, type AccountDetail, type DispatchState, type Gran, type GroupRow, type RecordView, type TimelineEntry } from '../api'
 import { DISPATCH_BASE } from '../routes'
 import ApplyOff from '../shared/ApplyOff.vue'
 import ColCells from '../shared/ColCells.vue'
@@ -111,11 +159,17 @@ import ProbeDialog from '../shared/ProbeDialog.vue'
 import RecordCard from '../shared/RecordCard.vue'
 import RunDialog from '../shared/RunDialog.vue'
 import StatusBar from '../shared/StatusBar.vue'
+import Tag from '../shared/Tag.vue'
 import Tags from '../shared/Tags.vue'
 import WeightDialog, { type WeightTarget } from '../shared/WeightDialog.vue'
-import { LV, STATUS_META, flowText, lastText, num, pct, pct1, platformName, times, tok } from '../shared/format'
+import { STATE_META } from '../shared/stateMeta'
+import { sourceText, sourceTip, whyText } from '../shared/laneText'
+import { okRate, rateText, rateTone, shareText, weightText } from '../shared/rate'
+import { LV, STATUS_META, dt, flowText, lastText, num, pct1, platformName, times, tok } from '../shared/format'
 
 const GRANS = [{ v: 'hour' as const, n: '按小时' }, { v: 'day' as const, n: '按天' }]
+const HIST_DAYS = [7, 30, 180] as const
+const EVENT_TEXT: Record<string, string> = { avoid: '暂停分配', reduce: '压到最低', escalate: '反复暂停' }
 const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
@@ -123,21 +177,50 @@ const d = ref<AccountDetail | null>(null)
 const error = ref('')
 const gran = ref<Gran>('hour')
 const openModel = ref('')
+const openGroups = ref<Set<number>>(new Set())
 const applyOn = ref(true)
 const weight = ref<WeightTarget | null>(null)
 const probe = ref<{ accountId: number; itemId: number; model?: string } | null>(null)
 const runId = ref<number | null>(null)
+const histDays = ref<(typeof HIST_DAYS)[number]>(30)
+const events = ref<TimelineEntry[]>([])
+const histError = ref('')
 
 const id = computed(() => Number(route.params.id))
 const a = computed(() => d.value!.account)
 const c = computed(() => d.value!.account.cols)
 const gname = (gid: number) => d.value?.names.groups[String(gid)] ?? `#${gid}`
-const aname = (aid: number) => d.value?.names.accounts[String(aid)] ?? `#${aid}`
 const groupsText = computed(() => {
   const ids = a.value.group_ids
   return ids.length > 1 ? `${gname(ids[0])} 等 ${ids.length} 个分组` : ids.length ? gname(ids[0]) : '没有分组'
 })
 const marksOf = (model: string) => (d.value?.records ?? []).filter((r) => !r.model || r.model === model).map((r) => r.created_at)
+
+// 状态标签下面写是哪些模型（零权重、故障降权这类只在部分线路上的）
+function modelsOf(g: GroupRow, s: DispatchState): string | undefined {
+  if (s === 'normal') return undefined
+  const ms = g.lanes.filter((r) => r.state === s).map((r) => r.model)
+  if (!ms.length) return undefined
+  return ms.length > 2 ? `${ms.slice(0, 2).join('、')} 等 ${ms.length} 个模型` : ms.join('、')
+}
+
+function toggleGroup(gid: number) {
+  const s = new Set(openGroups.value)
+  if (s.has(gid)) s.delete(gid)
+  else s.add(gid)
+  openGroups.value = s
+}
+
+// 履历：系统处置（账号履历）和人工调整（调整记录）按时间合在一起
+const history = computed(() => {
+  const since = Date.now() - histDays.value * 24 * 3600 * 1000
+  const recs = (d.value?.records ?? []).filter((r) => new Date(r.created_at).getTime() >= since)
+  const out: { key: string; at: number; rec?: RecordView; ev?: TimelineEntry }[] = [
+    ...recs.map((r) => ({ key: `r${r.id}`, at: new Date(r.created_at).getTime(), rec: r })),
+    ...events.value.map((e) => ({ key: `e${e.id}`, at: new Date(e.at).getTime(), ev: e }))
+  ]
+  return out.sort((x, y) => y.at - x.at)
+})
 
 async function load() {
   try {
@@ -151,6 +234,19 @@ async function load() {
 }
 watch([id, gran], () => {
   if (route.params.id) void load()
+}, { immediate: true })
+
+async function loadEvents() {
+  try {
+    events.value = await dispatchApi.timeline(id.value, histDays.value)
+    histError.value = ''
+  } catch (e) {
+    events.value = []
+    histError.value = extractApiErrorMessage(e)
+  }
+}
+watch([id, histDays], () => {
+  if (route.params.id) void loadEvents()
 }, { immediate: true })
 
 function openAccount(aid: number) {

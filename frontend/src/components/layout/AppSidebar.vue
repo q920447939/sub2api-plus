@@ -65,12 +65,13 @@
               </button>
               <!-- Children -->
               <div v-if="!sidebarCollapsed && isGroupExpanded(item)" class="mb-1 ml-4 border-l border-gray-200 pl-2 dark:border-dark-600">
+                <!-- [plus] 子菜单高亮多认 route.meta.plusNav：上游调度台的分组详情、账号详情归到所属菜单 -->
                 <router-link
                   v-for="child in item.children"
                   :key="child.path"
                   :to="child.path"
                   class="sidebar-link mb-0.5 py-1.5 text-sm"
-                  :class="{ 'sidebar-link-active': route.path === child.path }"
+                  :class="{ 'sidebar-link-active': route.path === child.path || route.meta.plusNav === child.path }"
                   @click="handleMenuItemClick(child.path)"
                 >
                   <component :is="child.icon" class="h-4 w-4 flex-shrink-0" />
@@ -986,7 +987,7 @@ function isActive(path: string): boolean {
 
 function isGroupActive(item: NavItem): boolean {
   if (!item.children) return false
-  return item.children.some(child => route.path === child.path)
+  return item.children.some(child => route.path === child.path || route.meta.plusNav === child.path) // [plus] 详情页按 meta.plusNav 归到所属菜单
 }
 
 function isGroupExpanded(item: NavItem): boolean {

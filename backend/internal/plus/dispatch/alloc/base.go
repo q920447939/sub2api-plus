@@ -13,6 +13,9 @@ type BaseRule struct {
 	Weight      float64   // 0 = 零权重（不分份额，排在名单最后）
 	Hard        bool      // 权重 0 时全停：连零权重也不接（只剩它时请求会失败）
 	LockedUntil time.Time // 锁定到什么时候：期间系统层不起作用；零值 = 没锁
+	// Seed 切换时系统按近 7 天占比生成的初始基线，不是人设的。同一条线路上人工设定优先于它，不管哪个更细：
+	// 人在分组上设了「全部模型」，按模型写的初始基线就不再起作用
+	Seed bool
 }
 
 // Paused 是否暂停
@@ -23,8 +26,9 @@ type groupRules map[string]laneRules // model（"" = 全部模型）→ …
 
 // BaseTable 基准层：不可变，整张换
 type BaseTable struct {
-	groups map[int64]groupRules
-	locks  map[int64]time.Time // 账号级人工锁定：账号 → 锁到什么时候（对它所有线路都生效）
+	groups map[int64]groupRules // 人工设定
+	seeds  map[int64]groupRules // 初始基线（BaseRule.Seed）
+	locks  map[int64]time.Time  // 账号级人工锁定：账号 → 锁到什么时候（对它所有线路都生效）
 	now    func() time.Time
 }
 
@@ -33,15 +37,19 @@ func NewBaseTable(rules []BaseRule, now func() time.Time) *BaseTable {
 	if now == nil {
 		now = time.Now
 	}
-	t := &BaseTable{groups: map[int64]groupRules{}, now: now}
+	t := &BaseTable{groups: map[int64]groupRules{}, seeds: map[int64]groupRules{}, now: now}
 	for _, r := range rules {
 		if r.GroupID <= 0 || r.AccountID <= 0 || r.Weight < 0 {
 			continue
 		}
-		g := t.groups[r.GroupID]
+		dst := t.groups
+		if r.Seed {
+			dst = t.seeds
+		}
+		g := dst[r.GroupID]
 		if g == nil {
 			g = groupRules{}
-			t.groups[r.GroupID] = g
+			dst[r.GroupID] = g
 		}
 		l := g[r.Model]
 		if l == nil {
@@ -56,17 +64,25 @@ func NewBaseTable(rules []BaseRule, now func() time.Time) *BaseTable {
 // Name 层名
 func (t *BaseTable) Name() string { return "人工基准" }
 
-// Rule 账号在这条线路上生效的设置：模型上的优先于「全部模型」。model 为空时只看「全部模型」。
+// Rule 账号在这条线路上生效的设置。先看人工设定、再看初始基线（人工设定不管按模型还是全部模型，都优先于初始基线）；
+// 同一类里按模型的设置优先于「全部模型」。model 为空时只看「全部模型」。
 func (t *BaseTable) Rule(l Lane, accountID int64) (BaseRule, bool) {
 	if t == nil {
 		return BaseRule{}, false
 	}
-	g := t.groups[l.GroupID]
+	if r, ok := find(t.groups[l.GroupID], l.Model, accountID); ok {
+		return r, true
+	}
+	return find(t.seeds[l.GroupID], l.Model, accountID)
+}
+
+// find 一类设置里账号在这条线路上的：模型上的优先于「全部模型」
+func find(g groupRules, model string, accountID int64) (BaseRule, bool) {
 	if g == nil {
 		return BaseRule{}, false
 	}
-	if l.Model != "" {
-		if r, ok := g[l.Model][accountID]; ok {
+	if model != "" {
+		if r, ok := g[model][accountID]; ok {
 			return r, true
 		}
 	}
@@ -74,8 +90,10 @@ func (t *BaseTable) Rule(l Lane, accountID int64) (BaseRule, bool) {
 	return r, ok
 }
 
-// HasGroup 这个分组有没有任何设置
-func (t *BaseTable) HasGroup(groupID int64) bool { return t != nil && len(t.groups[groupID]) > 0 }
+// HasGroup 这个分组有没有任何设置（人工设定或初始基线）
+func (t *BaseTable) HasGroup(groupID int64) bool {
+	return t != nil && (len(t.groups[groupID]) > 0 || len(t.seeds[groupID]) > 0)
+}
 
 // WithLocks 带上账号级人工锁定（账号 → 锁到什么时候）的新表，原表不变。锁定期间系统层对这个账号的所有线路都不起作用。
 func (t *BaseTable) WithLocks(locks map[int64]time.Time) *BaseTable {

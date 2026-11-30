@@ -102,10 +102,7 @@ func (l *Lanes) explain(groupID int64, m laneModel) (lane AllocLane, found bool)
 
 // baseSource 这个账号在线路上的基准权重来自哪里：manual（人设的）/ migrate（切换时生成的初始基线）/ 空（没设，按默认权重）
 func baseSource(rules []Rule, groupID int64, model string, accountID int64) string {
-	if r := exactRule(rules, accountID, groupID, model); r != nil {
-		return r.Source
-	}
-	if r := exactRule(rules, accountID, groupID, ""); r != nil {
+	if r := effectiveRule(rules, accountID, groupID, model); r != nil {
 		return r.Source
 	}
 	return ""

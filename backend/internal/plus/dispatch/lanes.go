@@ -131,11 +131,11 @@ func setRules(rules []Rule, set []RuleChange) []Rule {
 	return out
 }
 
-// baseRules 规则 → 分配策略的人工基准
+// baseRules 规则 → 分配策略的人工基准（初始基线标成 Seed：人工设定不管按模型还是全部模型，都优先于它）
 func baseRules(rules []Rule) []alloc.BaseRule {
 	out := make([]alloc.BaseRule, 0, len(rules))
 	for _, r := range rules {
-		b := alloc.BaseRule{GroupID: r.GroupID, AccountID: r.AccountID, Model: r.Model, Weight: r.Weight, Hard: r.Hard}
+		b := alloc.BaseRule{GroupID: r.GroupID, AccountID: r.AccountID, Model: r.Model, Weight: r.Weight, Hard: r.Hard, Seed: r.Source == SourceMigrate}
 		if r.LockedUntil != nil {
 			b.LockedUntil = *r.LockedUntil
 		}
