@@ -53,6 +53,10 @@ func TestParseNewAPI(t *testing.T) {
 	if r, err := parseNewAPITokenUsage([]byte(limited), st); err != nil || !near4(*r.Balance, 2) || !near4(*r.Used, 2) {
 		t.Fatalf("有额度的 Key：取 Key 剩余和钱包里小的那个（$2）：%+v %v", r, err)
 	}
+	old := `{"code":true,"data":{"total_used":1000000,"total_available":-1000000,"unlimited_quota":true}}`
+	if r, err := parseNewAPITokenUsage([]byte(old), st); err != nil || r.Unlimited || r.Balance != nil || !near4(*r.Used, 2) || r.Plan != "Key 不限额度" || r.Message == "" {
+		t.Fatalf("Key 不封顶、上游没回钱包：不算「不限」，余额拿不到并写明原因，累计照记：%+v %v", r, err)
+	}
 	if _, err := parseNewAPITokenUsage([]byte(`{"code":false,"message":"无效的令牌"}`), st); err == nil || !strings.Contains(err.Error(), "无效的令牌") {
 		t.Fatalf("上游的报错要写出来：%v", err)
 	}

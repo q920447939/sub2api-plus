@@ -1,13 +1,21 @@
 // [plus] 上游余额和实际倍率的说法：列表上的「余额不足」标签和账号详情的卡片共用
 import type { BillingSummary } from '../api'
 
-export const usd = (v?: number | null): string => (v == null ? '—' : `$${v >= 100 ? v.toFixed(0) : v.toFixed(2)}`)
+/** 金额：100 美元以上不写小数；上游给的超大额度（几百万、上万亿）换成「万」「亿」，免得一长串数字 */
+export function usd(v?: number | null): string {
+  if (v == null) return '—'
+  if (v >= 1e8) return `$${trim(v / 1e8)} 亿`
+  if (v >= 1e6) return `$${trim(v / 1e4)} 万`
+  return `$${v >= 100 ? v.toFixed(0) : v.toFixed(2)}`
+}
+const trim = (v: number): string => String(Math.round(v * 10) / 10)
 
-/** 还能用多久：不到 1 小时写分钟，不到 2 天写小时，再长写天 */
+/** 还能用多久：不到 1 小时写分钟，不到 2 天写小时，再长写天，一年以上不写具体数 */
 export function hoursText(h?: number | null): string {
   if (h == null) return '—'
   if (h < 1) return `${Math.max(1, Math.round(h * 60))} 分钟`
   if (h < 48) return `${Math.round(h)} 小时`
+  if (h >= 24 * 365) return '一年以上'
   return `${Math.round(h / 24)} 天`
 }
 

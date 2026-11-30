@@ -180,7 +180,8 @@ func parseNewAPITokenUsage(body []byte, st newAPIStatus) (BillingReading, error)
 		return BillingReading{}, errors.New("上游 /api/usage/token/ 的返回看不懂")
 	}
 	q := st.QuotaPerUnit
-	r := BillingReading{Kind: BillingNewAPI, Status: BillingOK, Used: fptr(*v.Data.TotalUsed / q), Unlimited: v.Data.Unlimited, Plan: "Key 用量"}
+	// Key 上的「不限额度」只是说这个 Key 自己不封顶，花的仍是上游用户的钱包，钱包会用完，所以 New API 从不算「不限」
+	r := BillingReading{Kind: BillingNewAPI, Status: BillingOK, Used: fptr(*v.Data.TotalUsed / q), Plan: "Key 用量"}
 	var user *float64
 	if v.Data.UserQuota != nil && v.Data.UserQuota.TotalAvailable != nil {
 		user = fptr(*v.Data.UserQuota.TotalAvailable / q)
@@ -188,15 +189,16 @@ func parseNewAPITokenUsage(body []byte, st newAPIStatus) (BillingReading, error)
 	switch {
 	case v.Data.Unlimited:
 		r.Balance = user // 不限额度的 Key 用的是用户钱包
+		if user == nil {
+			r.Plan = "Key 不限额度"
+			r.Message = "上游没有返回用户的钱包余额（较老的 New API 版本），余额拿不到；实际倍率照常按这个 Key 的扣费算"
+		}
 	case v.Data.TotalAvailable != nil:
 		b := *v.Data.TotalAvailable / q
 		if user != nil && *user < b {
 			b = *user
 		}
 		r.Balance = fptr(b)
-	}
-	if r.Balance != nil {
-		r.Unlimited = false // 有钱包余额就按余额算，不再算「不限」
 	}
 	return r, nil
 }
