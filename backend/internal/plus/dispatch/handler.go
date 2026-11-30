@@ -29,6 +29,8 @@ func (h *Handler) Register(admin *gin.RouterGroup) {
 	g.POST("/accounts/:id/probes/:item/ignore", h.ignore)
 	g.POST("/accounts/:id/snooze", h.snooze)
 	g.POST("/accounts/:id/lock", h.lock)
+	g.GET("/accounts/:id/billing", h.billing)
+	g.POST("/accounts/:id/billing/read", h.billingRead)
 
 	g.GET("/weights/sheet", h.sheet)
 	g.POST("/weights/preview", h.sheetPreview)

@@ -114,6 +114,14 @@
           <div class="px-5 py-2.5 text-xs text-gray-400">两栏都可以填多个状态码，用逗号或空格隔开。例如某个上游站点用 403 拦截请求、账号本身没有问题时，可将 403 加入「不计入的状态码」；两边都填写时以「不计入」为准。上游标明「与账号无关」的失败，以及内容超长、签名类错误，始终不计入。</div>
         </div>
 
+        <div class="px-1 pt-2 text-sm text-gray-500">上游余额和实际倍率</div>
+        <div class="card divide-y divide-gray-100 dark:divide-dark-700" data-testid="dispatch-config-billing">
+          <Row label="定时读取"><Toggle :model-value="bl.enabled" @update:model-value="setBilling({ enabled: $event })" /></Row>
+          <Row label="读取频率">平时每 <NumInput :value="bl.interval_hours" @change="setBilling({ interval_hours: $event })" /> 小时一次；预计不到 <NumInput :value="bl.alert_hours" @change="setBilling({ alert_hours: $event })" /> 小时用完时，改为每 <NumInput :value="bl.low_interval_hours" @change="setBilling({ low_interval_hours: $event })" /> 小时一次，并在待处理事项里提醒</Row>
+          <Row label="实际倍率">近 24 小时的请求按原价至少 $<NumInput :value="bl.min_sample_usd" @change="setBilling({ min_sample_usd: $event })" /> 才算，太少不算</Row>
+          <div class="px-5 py-2.5 text-xs text-gray-400">用每个账号自己的 Key 只读请求它的上游：Sub2API 读 /v1/usage，New API 读 /api/usage/token/，每次每个账号一个请求。官方地址、走代理的账号不读。实际倍率 = 上游扣费的增量 ÷ 同一段时间我们按原价算的费用。</div>
+        </div>
+
         <div class="px-1 pt-2 text-sm text-gray-500">数据保留</div>
         <div class="card divide-y divide-gray-100 dark:divide-dark-700">
           <Row label="作品（存档题）">每个账号 × 模型留最近 <NumInput :value="cfg.config.works_keep" @change="saveCfg({ works_keep: $event })" /> 份，更早的删掉（不按天数；生成失败的记录跟其他检测记录一样留 30 天）</Row>
@@ -140,7 +148,7 @@ import Toggle from '@/components/common/Toggle.vue'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { STATUS_ORDER } from '@/plus/channelstatus/status'
-import { dispatchApi, type Attribution, type Config, type ConfigView, type HealthRules, type ItemView, type Meta, type Plan, type RuntimeConfig } from '../api'
+import { dispatchApi, type Attribution, type BillingConfig, type Config, type ConfigView, type HealthRules, type ItemView, type Meta, type Plan, type RuntimeConfig } from '../api'
 import ItemDialog from '../shared/ItemDialog.vue'
 import { STATUS_META, everyText, num, platformName, someNames, tok } from '../shared/format'
 
@@ -240,6 +248,10 @@ function saveCfg(patch: Partial<Config>) {
 }
 const attr = computed(() => cfg.value?.config.runtime.attribution ?? { ignore_statuses: [], count_statuses: [] })
 const rt = computed(() => cfg.value!.config.runtime)
+const bl = computed(() => cfg.value!.config.billing)
+function setBilling(patch: Partial<BillingConfig>) {
+  void saveCfg({ billing: { ...cfg.value!.config.billing, ...patch } })
+}
 const pctOf = (x: number) => Math.round(x * 100)
 function setRt(patch: Partial<RuntimeConfig>) {
   void saveCfg({ runtime: { ...cfg.value!.config.runtime, ...patch } })

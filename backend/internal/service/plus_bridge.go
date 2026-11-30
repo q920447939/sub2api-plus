@@ -174,3 +174,9 @@ func PlusMonitorJudgeProbe(provider, apiMode string, req *PlusMonitorProbeReques
 	}
 	return true, ""
 }
+
+// PlusIsOfficialAPIBaseURL 上游地址是不是官方 API 的根域（地址为空也算），和上游计费探测同一个判断：
+// plus 的上游余额读取用它来保证不把账号 Key 发给官方域。
+func PlusIsOfficialAPIBaseURL(baseURL string) bool {
+	return upstreamBillingProbeTargetIsOfficialAPI(baseURL)
+}

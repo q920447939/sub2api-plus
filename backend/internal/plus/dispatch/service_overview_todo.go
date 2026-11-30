@@ -60,6 +60,7 @@ func (s *Service) todo(ctx context.Context, st *state, rc map[int64]ruleCount, s
 			}
 		}
 	}
+	bills := s.billingSummaries(ctx)
 	from := st.tr.NowBucket() - 23*3600
 	out := []TodoItem{}
 	snoozed := 0
@@ -69,7 +70,12 @@ func (s *Service) todo(ctx context.Context, st *state, rc map[int64]ruleCount, s
 		it := TodoItem{Platform: a.Platform, AccountID: a.ID, Name: a.Name, Groups: st.cat.GroupNames(a.Groups), OK: good, Fail: bad}
 		why := top[a.ID].Reason
 		zero := rc[a.ID].mostlyZero()
+		bill := bills[a.ID]
+		// 上游余额：已用完或 6 小时内用完的最急，排在最前；一天内用完的排在「调用失败多」之后
+		urgent := bill.Low && (bill.Empty || (bill.HoursLeft != nil && *bill.HoursLeft < 6))
 		switch {
+		case urgent:
+			it.Level, it.Kind, it.Detail = "bad", "上游余额不足", lowBalanceText(bill)
 		case isFailing(good, bad):
 			it.Level, it.Kind = "bad", "调用失败多"
 			it.Detail = fmt.Sprintf("近 24 小时 %d 次成功、%d 次失败", good, bad)
@@ -81,6 +87,8 @@ func (s *Service) todo(ctx context.Context, st *state, rc map[int64]ruleCount, s
 			if zero {
 				it.Detail += "；同时是零权重"
 			}
+		case bill.Low:
+			it.Level, it.Kind, it.Detail = "warn", "上游余额不足", lowBalanceText(bill)
 		case zero && good == 0 && a.IsNew(newAccountDays, st.now):
 			it.Level, it.Kind = "warn", "零权重"
 			it.Detail = "新接入账号，多数线路的基准权重为 0，没有分到流量；要不要放量需要人决定"

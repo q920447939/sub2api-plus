@@ -38,6 +38,7 @@ type Service struct {
 	Locks    AccountLockStore // 人工锁定：账号级，到期前系统不调整
 	Snoozes  SnoozeStore      // 「已知，暂时不提醒」
 	Failures FailureStore     // 近 24 小时的主要失败原因（调度总览用）
+	Billing  *BillingService  // 上游余额和实际倍率
 	OnRules  func()           // 权重设置变了：立即刷新钩子
 	LastSeen func(ctx context.Context) map[int64]time.Time
 	lastMu   sync.Mutex

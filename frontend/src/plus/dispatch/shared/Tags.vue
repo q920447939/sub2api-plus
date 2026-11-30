@@ -3,6 +3,7 @@
 <template>
   <div class="flex min-w-[220px] max-w-[440px] flex-wrap items-start gap-x-2.5 gap-y-2">
     <Tag v-if="isNew" text="新接入" tone="violet" :tip="`${createdAt?.slice(0, 10)} 接入`" />
+    <Tag v-if="billingTag" v-bind="billingTag" data-testid="dispatch-billing-tag" />
     <Tag v-if="paused.length" :text="pausedText" :tone="pausedHard ? 'dark' : 'gray'" :sub="pausedSub" :tip="tipOf(paused)" />
     <Tag v-if="showReduced" :text="STATE_META.reduced.label" :tone="STATE_META.reduced.tone" :tip="STATE_META.reduced.tip" />
     <Tag v-if="showZero" :text="STATE_META.zero.label" :tone="STATE_META.zero.tone" :tip="STATE_META.zero.tip" />
@@ -18,7 +19,8 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { DispatchState, FailModel, GuardTag, ProbeTag, Rule } from '../api'
+import type { BillingBrief, DispatchState, FailModel, GuardTag, ProbeTag, Rule } from '../api'
+import { hoursText, urgent, usd } from './billingText'
 import { ruleText, someNames } from './format'
 import Tag from './Tag.vue'
 import { STATE_META } from './stateMeta'
@@ -35,10 +37,21 @@ const props = defineProps<{
   guard?: GuardTag[] // 故障保护的状态（只在账号行和对应模型行显示）
   state?: DispatchState // 调度状态（只在账号行用）：故障降权、零权重
   failReason?: string // 近 24 小时最多的失败原因（只在账号行用），例如「上游余额不足」
+  billing?: BillingBrief // 上游余额快用完（只在账号行用）
 }>()
 const emit = defineEmits<{ probe: [itemId: number] }>()
 
 const own = computed(() => props.rules.filter((r) => (r.model || '') === (props.model || '')))
+// 上游余额：已用完或 6 小时内用完是红色；悬停写余额和预计用完的时间
+const billingTag = computed(() => {
+  const b = props.billing
+  if (props.model || !b) return null
+  if (b.empty) return { text: '上游余额已用完', tone: 'red' as const, tip: '用账号自己的 Key 读到上游余额已经用完，这个账号的请求会失败，需要充值' }
+  return {
+    text: '余额不足', sub: `约 ${hoursText(b.hours_left)}`, tone: urgent(b) ? ('red' as const) : ('amber' as const),
+    tip: `上游余额约 ${usd(b.balance)}，按最近的消耗速度预计约 ${hoursText(b.hours_left)} 用完，需要充值`
+  }
+})
 const paused = computed(() => own.value.filter((r) => r.weight <= 0))
 const tuned = computed(() => own.value.filter((r) => r.weight > 0))
 const tipOf = (rs: Rule[]) => rs.map((r) => `${props.groupName(r.group_id)}  ${ruleText(r)}`).join('\n')

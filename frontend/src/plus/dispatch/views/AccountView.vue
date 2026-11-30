@@ -13,7 +13,7 @@
           <div>
             <h1 class="text-2xl font-bold text-gray-900 dark:text-white">{{ a.name }}</h1>
             <div class="mb-2.5 mt-1 text-sm text-gray-500">{{ platformName(a.platform) }} · {{ groupsText }} · 最近请求 {{ lastText(a.last_at, a.last_hour) }}</div>
-            <Tags :rules="a.rules" :probes="a.probes" :groups="a.group_ids.length" :group-name="gname" :is-new="a.is_new" :created-at="a.created_at" :fail-models="a.fail_models" :guard="a.guard" :state="a.state" :fail-reason="a.fail_reason" @probe="probe = { accountId: a.id, itemId: $event }" />
+            <Tags :rules="a.rules" :probes="a.probes" :groups="a.group_ids.length" :group-name="gname" :is-new="a.is_new" :created-at="a.created_at" :fail-models="a.fail_models" :guard="a.guard" :state="a.state" :fail-reason="a.fail_reason" :billing="a.billing" @probe="probe = { accountId: a.id, itemId: $event }" />
             <div v-if="a.lock_until" class="mt-1.5 text-xs text-gray-500">已锁定 · {{ snoozeText(a.lock_until) }} 前系统不自动调整</div>
             <div v-if="a.snooze_until" class="mt-1.5 text-xs text-gray-500">已知 · {{ snoozeText(a.snooze_until) }} 前不提醒 <button type="button" class="text-primary-600 hover:underline" @click="snooze(false)">取消</button></div>
             <button v-else-if="a.needs" type="button" class="mt-1.5 text-xs text-primary-600 hover:underline" @click="snooze(true)">已知，24 小时内不提醒</button>
@@ -40,6 +40,39 @@
         <div class="card px-5 py-4">
           <StatusBar :bars="a.bars" :gran="gran" :marks="a.marks" tall />
           <div class="mt-2.5 flex justify-between text-xs text-gray-400"><span>{{ gran === 'day' ? '30 天前' : '48 小时前' }}</span><span>现在</span></div>
+        </div>
+
+        <div v-if="d.billing" class="card px-5 py-4" data-testid="dispatch-billing">
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <div class="text-sm font-semibold">上游余额和实际倍率</div>
+            <span class="text-xs text-gray-500">{{ KIND_TEXT[d.billing.kind] }}<template v-if="d.billing.plan"> · {{ d.billing.plan }}</template></span>
+            <span class="flex-1" />
+            <span class="text-xs text-gray-400">{{ billingWhen }}</span>
+            <button type="button" class="btn btn-secondary btn-sm" :disabled="reading" data-testid="dispatch-billing-read" @click="readBilling">{{ reading ? '读取中…' : '立即读取' }}</button>
+          </div>
+          <div v-if="d.billing.message" class="mt-1.5 text-xs" :class="d.billing.status === 'failed' ? 'text-red-600' : 'text-gray-500'">{{ d.billing.message }}</div>
+          <div v-if="d.billing.kind === 'sub2api' || d.billing.kind === 'newapi'" class="mt-3 grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4">
+            <div>
+              <div class="text-xs text-gray-500">剩余额度</div>
+              <div class="text-lg font-semibold tabular-nums" :class="billingTone">{{ d.billing.balance != null ? usd(d.billing.balance) : d.billing.unlimited ? '不限' : '拿不到' }}</div>
+              <div class="text-xs text-gray-400">{{ balanceSub }}</div>
+            </div>
+            <div>
+              <div class="text-xs text-gray-500">预计还能用</div>
+              <div class="text-lg font-semibold tabular-nums" :class="billingTone">{{ d.billing.empty ? '已用完' : d.billing.hours_left != null ? `约 ${hoursText(d.billing.hours_left)}` : '—' }}</div>
+              <div class="text-xs text-gray-400">{{ burnText }}</div>
+            </div>
+            <div>
+              <div class="text-xs text-gray-500">实际倍率 · 近 24 小时</div>
+              <div class="text-lg font-semibold tabular-nums" data-testid="dispatch-billing-rate">{{ bRate(d.billing.rate) }}</div>
+              <div class="text-xs text-gray-400">{{ rateSub }}</div>
+            </div>
+            <div>
+              <div class="text-xs text-gray-500">对照</div>
+              <div class="text-sm tabular-nums">上游声明 {{ bRate(d.billing.declared_rate) }} · 账号倍率 {{ bRate(d.billing.account_rate) }}</div>
+              <div v-if="suggest" class="text-xs text-amber-600">账号倍率和实测相差两成以上，建议在账号管理改成 {{ bRate(d.billing.rate) }}</div>
+            </div>
+          </div>
         </div>
 
         <div class="px-1 pt-2 text-sm text-gray-500">模型</div>
@@ -166,6 +199,7 @@ import { STATE_META } from '../shared/stateMeta'
 import { sourceText, sourceTip, whyText } from '../shared/laneText'
 import { okRate, rateText, rateTone, shareText, weightText } from '../shared/rate'
 import { LV, STATUS_META, dt, flowText, lastText, num, pct1, platformName, times, tok } from '../shared/format'
+import { KIND_TEXT, hoursText, rateText as bRate, urgent, usd } from '../shared/billingText'
 
 const GRANS = [{ v: 'hour' as const, n: '按小时' }, { v: 'day' as const, n: '按天' }]
 const HIST_DAYS = [7, 30, 180] as const
@@ -185,6 +219,50 @@ const runId = ref<number | null>(null)
 const histDays = ref<(typeof HIST_DAYS)[number]>(30)
 const events = ref<TimelineEntry[]>([])
 const histError = ref('')
+const reading = ref(false)
+
+// 上游余额和实际倍率
+const bill = computed(() => d.value?.billing)
+const billingTone = computed(() => (!bill.value?.low ? '' : urgent(bill.value) ? 'text-red-600' : 'text-amber-600'))
+const billingWhen = computed(() => {
+  const b = bill.value
+  if (!b?.at) return '还没读过'
+  return `最近读取 ${dt(b.at)}${b.next_at ? ` · 下次 ${dt(b.next_at)}` : ''}`
+})
+const balanceSub = computed(() => {
+  const b = bill.value
+  if (!b) return ''
+  if (b.balance_at && b.balance_at !== b.at) return `${dt(b.balance_at)} 读到的`
+  return b.kind === 'newapi' && b.balance != null ? '上游这个用户的钱包余额' : ''
+})
+const burnText = computed(() => {
+  const b = bill.value
+  if (!b?.burn_per_hour) return '还没有两次可比较的读数'
+  return `每小时约 ${usd(b.burn_per_hour)}，${b.burn_source === 'balance' ? '按余额下降算（含上游同一用户的其他 Key）' : '只按这个 Key 的扣费算'}`
+})
+const rateSub = computed(() => {
+  const b = bill.value
+  if (!b) return ''
+  return b.rate != null ? `按原价 ${usd(b.rate_sample)} 的请求算` : (b.rate_note ?? '')
+})
+const suggest = computed(() => {
+  const b = bill.value
+  return !!b && b.rate != null && b.rate > 0 && b.account_rate != null && Math.abs(b.account_rate - b.rate) / b.rate > 0.2
+})
+
+// 「立即读取」：用账号自己的 Key 只读读一次它的上游（一分钟内读过就直接给结果）
+async function readBilling() {
+  if (!d.value) return
+  reading.value = true
+  try {
+    d.value.billing = await dispatchApi.billingRead(id.value)
+    appStore.showSuccess('已读取上游余额')
+  } catch (e) {
+    appStore.showError(extractApiErrorMessage(e))
+  } finally {
+    reading.value = false
+  }
+}
 
 const id = computed(() => Number(route.params.id))
 const a = computed(() => d.value!.account)

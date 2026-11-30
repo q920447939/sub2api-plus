@@ -73,7 +73,7 @@
                 <StatusBar :bars="a.bars" :gran="gran" :marks="a.marks" fixed />
               </td>
               <td @click.stop>
-                <Tags :rules="a.rules" :probes="a.probes" :groups="a.group_ids.length" :group-name="groupName" :is-new="a.is_new" :created-at="a.created_at" :fail-models="a.fail_models" :guard="a.guard" :state="a.state" :fail-reason="a.fail_reason" @probe="probe = { accountId: a.id, itemId: $event }" />
+                <Tags :rules="a.rules" :probes="a.probes" :groups="a.group_ids.length" :group-name="groupName" :is-new="a.is_new" :created-at="a.created_at" :fail-models="a.fail_models" :guard="a.guard" :state="a.state" :fail-reason="a.fail_reason" :billing="a.billing" @probe="probe = { accountId: a.id, itemId: $event }" />
                 <div v-if="a.lock_until" class="mt-1.5 text-xs text-gray-500">已锁定 · {{ snoozeText(a.lock_until) }} 前系统不自动调整</div>
                 <div v-if="a.snooze_until" class="mt-1.5 text-xs text-gray-500">已知 · {{ snoozeText(a.snooze_until) }} 前不提醒 <button type="button" class="text-primary-600 hover:underline" @click="snooze(a.id, false)">取消</button></div>
                 <button v-else-if="a.needs" type="button" class="mt-1.5 text-xs text-primary-600 hover:underline" @click="snooze(a.id, true)">已知，24 小时内不提醒</button>

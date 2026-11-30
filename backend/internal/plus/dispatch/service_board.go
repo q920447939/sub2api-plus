@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"log"
 	"sort"
 	"time"
 
@@ -189,6 +190,15 @@ type AccountRow struct {
 	// State 调度状态（和调度总览同一个口径）；FailReason 近 24 小时最多的失败原因（认不出时是「上游报错」）
 	State      string `json:"state"`
 	FailReason string `json:"fail_reason,omitempty"`
+	// Billing 上游余额快用完（或已用完）时才有：列表上亮「余额不足」
+	Billing *BillingBrief `json:"billing,omitempty"`
+}
+
+// BillingBrief 列表上「余额不足」标签要的几个数
+type BillingBrief struct {
+	Balance   *float64 `json:"balance,omitempty"`
+	HoursLeft *float64 `json:"hours_left,omitempty"`
+	Empty     bool     `json:"empty,omitempty"`
 }
 
 const newAccountDays = 3
@@ -318,6 +328,7 @@ func (s *Service) Board(ctx context.Context, g Gran) (*Board, error) {
 		}
 	}
 	s.attachStates(ctx, st, b.Accounts)
+	s.attachBilling(ctx, b.Accounts)
 	for k, p := range plat {
 		p.Cols = st.cols(TFilter{Accounts: platAcc[k]})
 		b.Platforms = append(b.Platforms, *p)
@@ -376,6 +387,8 @@ type AccountDetail struct {
 	Records  []RecordView `json:"records"`
 	Names    NameMap      `json:"names"`
 	Platform string       `json:"platform"`
+	// Billing 上游余额和实际倍率（不是 API Key 账号、或还没读过时只有 account_id）
+	Billing *BillingSummary `json:"billing,omitempty"`
 }
 
 // NameMap 页面上出现的账号 / 分组名字
@@ -417,7 +430,15 @@ func (s *Service) Account(ctx context.Context, id int64, g Gran) (*AccountDetail
 		Names: st.names(), Platform: a.Platform}
 	one := []AccountRow{d.Account}
 	s.attachStates(ctx, st, one)
+	s.attachBilling(ctx, one)
 	d.Account = one[0]
+	if s.Billing != nil && a.Type == "apikey" { // 只读 API Key 账号的上游
+		if bs, err := s.Billing.Summary(ctx, id); err != nil {
+			log.Printf("[plus.dispatch] billing summary account=%d: %v", id, err)
+		} else {
+			d.Billing = &bs
+		}
+	}
 	for i, m := range st.accountModels(a) {
 		if i >= 12 || (m.N < 10 && !st.testedAny(a, m.Model)) {
 			d.Quiet++

@@ -59,6 +59,15 @@ func Register(db *sql.DB, v1, admin *gin.RouterGroup) {
 	svc := &Service{Config: repo, Setup: repo, Runs: repo, Ignores: repo, Rules: repo, AuditDB: repo,
 		Channel: channelstatus.NewRepository(db), Registry: registry, Planner: planner, Snap: snap, Detect: detect, Sched: sched,
 		Library: library, Preview: preview, Guard: guard, Timeline: repo, Snoozes: repo, Locks: repo, Failures: repo, OnRules: runner.Wake, LastSeen: lastSeenQuery(db)}
+	// 上游余额和实际倍率：用账号自己的 Key 只读读取它的上游（官方地址不读），到点才读
+	svc.Billing = &BillingService{Store: repo, HTTP: newBillingHTTP(), IsOfficial: service.PlusIsOfficialAPIBaseURL, DB: db,
+		Config: func(ctx context.Context) BillingConfig {
+			cfg, _, err := repo.LoadConfig(ctx)
+			if err != nil {
+				return DefaultBillingConfig()
+			}
+			return cfg.Billing
+		}}
 	(&Handler{S: svc}).Register(admin)
 	preview.Register(v1)
 
@@ -72,6 +81,7 @@ func Register(db *sql.DB, v1, admin *gin.RouterGroup) {
 
 	sched.Start(ctx)
 	library.Start(ctx)
+	svc.Billing.Start(ctx)
 	go refreshTraffic(ctx, traffic, snap)
 	log.Printf("[plus.dispatch] 上游调度台已启动（%d 种检测方式）", len(registry.Specs()))
 }

@@ -22,11 +22,14 @@ type Config struct {
 	Runtime runtime.Config `json:"runtime"`
 	// TimelineDays 账号履历保留天数
 	TimelineDays int `json:"timeline_days"`
+	// Billing 上游余额和实际倍率（用账号自己的 Key 只读读取上游）
+	Billing BillingConfig `json:"billing"`
 }
 
 func DefaultConfig() Config {
 	return Config{Detect: true, Apply: true, Concurrency: 4, FaultRuns: 3, WorksKeep: 20, AuditDays: 30,
-		SameAsChannel: true, Rules: channelstatus.DefaultRules(), Runtime: runtime.DefaultConfig(), TimelineDays: 180}
+		SameAsChannel: true, Rules: channelstatus.DefaultRules(), Runtime: runtime.DefaultConfig(), TimelineDays: 180,
+		Billing: DefaultBillingConfig()}
 }
 
 func (c *Config) normalize() error {
@@ -56,6 +59,7 @@ func (c *Config) normalize() error {
 		c.TimelineDays = 3650
 	}
 	c.Runtime.Normalize()
+	c.Billing.Normalize()
 	r := &c.Rules
 	if r.UpMin == 0 && r.WarnMin == 0 && r.MinSample == 0 {
 		*r = channelstatus.DefaultRules()

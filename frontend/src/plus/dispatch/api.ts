@@ -92,6 +92,8 @@ export interface AccountRow {
   state?: DispatchState
   /** 近 24 小时最多的失败原因，例如「上游余额不足」 */
   fail_reason?: string
+  /** 上游余额快用完（或已用完）时才有：列表上亮「余额不足」 */
+  billing?: BillingBrief
   /** 「已知」：到这个时间之前不提醒 */
   snooze_until?: string
   /** 人工锁定：到这个时间之前系统不自动调整 */
@@ -244,6 +246,8 @@ export interface AccountDetail {
   records: RecordView[]
   names: NameMap
   platform: string
+  /** 上游余额和实际倍率 */
+  billing?: BillingSummary
 }
 
 export interface MetricRow {
@@ -417,6 +421,59 @@ export interface Config {
   rules: HealthRules
   runtime: RuntimeConfig
   timeline_days: number
+  billing: BillingConfig
+}
+
+// ---------- 上游余额和实际倍率 ----------
+/** 用账号自己的 Key 只读读取上游（New API / Sub2API）的设置 */
+export interface BillingConfig {
+  enabled: boolean
+  /** 平时多久读一次（小时） */
+  interval_hours: number
+  /** 预计不到 alert_hours 小时用完时多久读一次（小时） */
+  low_interval_hours: number
+  /** 预计不到这么多小时用完就提醒 */
+  alert_hours: number
+  /** 算实际倍率至少要有多少美元的请求（按原价） */
+  min_sample_usd: number
+}
+
+export interface BillingBrief {
+  balance?: number
+  hours_left?: number
+  empty?: boolean
+}
+
+export interface BillingSummary {
+  account_id: number
+  /** sub2api | newapi | unsupported；空 = 还没读过 */
+  kind: '' | 'sub2api' | 'newapi' | 'unsupported'
+  /** ok | failed | skipped */
+  status: '' | 'ok' | 'failed' | 'skipped'
+  message?: string
+  at?: string
+  next_at?: string
+  /** 剩余额度（美元） */
+  balance?: number
+  balance_at?: string
+  unlimited?: boolean
+  plan?: string
+  /** 每小时花多少（美元） */
+  burn_per_hour?: number
+  /** balance 按余额下降（含同用户别的 Key）| key 只按这个 Key 的扣费 */
+  burn_source?: '' | 'balance' | 'key'
+  hours_left?: number
+  /** 实际倍率（近 24 小时） */
+  rate?: number
+  /** 算倍率用到的请求，按原价是多少美元 */
+  rate_sample: number
+  rate_note?: string
+  low?: boolean
+  empty?: boolean
+  /** 上游自己声明的倍率（Sub2API 计费探测） */
+  declared_rate?: number
+  /** 账号上填的账号倍率 */
+  account_rate?: number
 }
 
 // ---------- 故障保护 ----------
@@ -782,6 +839,8 @@ export const dispatchApi = {
   ignore: (id: number, item: number, model: string, on: boolean) => post(`/accounts/${id}/probes/${item}/ignore`, { model, on }),
   snooze: (id: number, on: boolean) => post(`/accounts/${id}/snooze`, { on }),
   lock: (id: number, on: boolean) => post(`/accounts/${id}/lock`, { on }),
+  billing: (id: number) => get<BillingSummary>(`/accounts/${id}/billing`),
+  billingRead: (id: number) => post<BillingSummary>(`/accounts/${id}/billing/read`),
 
   sheet: (accountId: number, model = '') => get<Sheet>('/weights/sheet', { account_id: accountId, model }),
   sheetPreview: (req: SheetReq) => post<Sheet>('/weights/preview', req),
