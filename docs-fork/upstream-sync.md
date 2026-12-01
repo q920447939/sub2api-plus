@@ -47,6 +47,10 @@ VSCode 的同步按钮也可以正常使用。
 git grep '\[plus\]'
 ```
 
+合并记录：
+
+- 2026-12-01 合并上游 0.2.23 → 0.2.26（277 个提交）：只有 `frontend/src/views/admin/AccountsView.vue` 一处冲突（上游给账号名加了「同步上游分组」按钮），取上游写法后把 `DispatchAccountBadge` 那一行 `[plus]` 放回去；没有新增迁移，Go 版本仍是 1.27.4。
+
 ## 发版
 
 推一个 `plus/v*` 格式的 tag，GitHub Actions 自动构建镜像推到 GHCR。
