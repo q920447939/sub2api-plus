@@ -201,8 +201,10 @@ export interface GroupRow {
   fail: number
   /** 目标份额（%）：各线路按请求量折算，和分组页账号表同一个口径 */
   target: number
-  /** 实际份额（%） */
+  /** 实际份额（%）：最近（上一个整点到现在） */
   actual: number
+  /** 近 24 小时的实际份额（%） */
+  actual_24h: number
   recent?: boolean
   /** 和分组页账号表同一套状态；没有流量时为空 */
   states: DispatchState[]
@@ -758,9 +760,11 @@ export interface GroupLaneRow {
   base_pct: number
   /** 目标份额（%） */
   target: number
-  /** 实际份额（%） */
+  /** 实际份额（%）：最近（上一个整点到现在） */
   actual: number
-  /** 实际 − 目标（百分点） */
+  /** 近 24 小时的实际份额（%） */
+  actual_24h: number
+  /** 最近的实际 − 目标（百分点） */
   dev: number
   ok: number
   fail: number
@@ -788,7 +792,10 @@ export interface GroupAccount {
   account_id: number
   states: DispatchState[]
   target: number
+  /** 最近（上一个整点到现在） */
   actual: number
+  /** 近 24 小时 */
+  actual_24h: number
   dev: number
   ok: number
   fail: number

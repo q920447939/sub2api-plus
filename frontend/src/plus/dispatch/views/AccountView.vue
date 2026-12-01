@@ -103,14 +103,14 @@
         <div class="px-1 pt-2 text-sm text-gray-500">所在分组<span class="ml-2 text-xs text-gray-400">都是这个账号自己在各分组的数据，点开看它在每条线路上为什么是现在这样；分组整体和同组账号的对比在分组页</span></div>
         <div class="card overflow-x-auto p-0">
           <table class="table min-w-[1000px]">
-            <thead><tr><th>分组</th><th>它的近 24 小时</th><th>请求 · 成功率</th><th>目标 / 实际份额</th><th>状态</th><th></th></tr></thead>
+            <thead><tr><th>分组</th><th>它的近 24 小时</th><th>请求 · 成功率</th><th>目标 / 实际份额（最近）</th><th>状态</th><th></th></tr></thead>
             <tbody>
               <template v-for="g in d.groups" :key="g.group_id">
                 <tr class="cursor-pointer" :class="openGroups.has(g.group_id) ? 'bg-gray-50 dark:bg-dark-800' : ''" data-testid="dispatch-account-group" @click="toggleGroup(g.group_id)">
                   <td class="whitespace-nowrap font-semibold"><span class="mr-1.5 inline-block text-gray-400 transition-transform" :class="openGroups.has(g.group_id) ? 'rotate-90' : ''">›</span>{{ g.name }}</td>
                   <td class="min-w-[200px]"><StatusBar :bars="g.bars" fixed /></td>
                   <td class="whitespace-nowrap tabular-nums">{{ num(g.ok + g.fail) }} 次 · <b :class="rateTone(okRate(g.ok, g.fail))">{{ rateText(okRate(g.ok, g.fail)) }}</b></td>
-                  <td class="whitespace-nowrap tabular-nums"><b>{{ shareText(g.target) }}</b> <span class="text-gray-400">/</span> {{ shareText(g.actual) }}</td>
+                  <td class="whitespace-nowrap tabular-nums" :title="ACTUAL_TIP"><b>{{ shareText(g.target) }}</b> <span class="text-gray-400">/</span> {{ shareText(g.actual) }}<div class="text-xs text-gray-400">24 小时 {{ shareText(g.actual_24h) }}</div></td>
                   <td>
                     <div class="flex flex-wrap gap-1.5">
                       <Tag v-for="s in g.states" :key="s" :text="STATE_META[s].label" :tone="STATE_META[s].tone" :tip="STATE_META[s].tip" :sub="modelsOf(g, s)" />
@@ -132,7 +132,7 @@
                           <td><div class="font-semibold tabular-nums">权重 {{ weightText(r.weight) }}</div><div class="text-xs text-gray-500" :title="sourceTip(r.base_source)">{{ sourceText(r.base_source) }}<template v-if="r.expires_at"> · {{ expiresText(r.expires_at) }}</template></div><div v-if="r.auto" class="text-xs text-gray-400" :title="autoTip(r.auto)">{{ autoText(r.auto) }}</div></td>
                           <td><Tag :text="STATE_META[r.state].label" :tone="STATE_META[r.state].tone" :tip="STATE_META[r.state].tip" /></td>
                           <td class="tabular-nums">{{ shareText(r.target) }}<div v-if="Math.abs(r.base_pct - r.target) >= 0.5" class="text-xs text-gray-500">基准 {{ shareText(r.base_pct) }}</div></td>
-                          <td class="tabular-nums">{{ shareText(r.actual) }}</td>
+                          <td class="tabular-nums" :title="`近 24 小时 ${shareText(r.actual_24h)}`">{{ shareText(r.actual) }}</td>
                           <td class="whitespace-nowrap tabular-nums">{{ num(r.ok) }} <span class="text-gray-400">/</span> <span :class="r.fail && !r.ok ? 'text-red-600' : ''">{{ num(r.fail) }}</span></td>
                           <td class="text-xs text-gray-500">{{ whyText(r) }}</td>
                         </tr>
@@ -196,7 +196,7 @@ import Tag from '../shared/Tag.vue'
 import Tags from '../shared/Tags.vue'
 import WeightDialog, { type WeightTarget } from '../shared/WeightDialog.vue'
 import { STATE_META } from '../shared/stateMeta'
-import { autoText, autoTip, expiresText, sourceText, sourceTip, whyText } from '../shared/laneText'
+import { ACTUAL_TIP, autoText, autoTip, expiresText, sourceText, sourceTip, whyText } from '../shared/laneText'
 import { okRate, rateText, rateTone, shareText, weightText } from '../shared/rate'
 import { LV, STATUS_META, dt, flowText, lastText, num, pct1, platformName, times, tok } from '../shared/format'
 import { KIND_TEXT, hoursText, rateText as bRate, urgent, usd } from '../shared/billingText'

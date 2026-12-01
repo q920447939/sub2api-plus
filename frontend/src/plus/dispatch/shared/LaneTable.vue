@@ -8,7 +8,7 @@
           <col class="w-[18%]" /><col class="w-[12%]" /><col class="w-[15%]" /><col class="w-[11%]" /><col class="w-[16%]" /><col class="w-[10%]" /><col class="w-[11%]" /><col class="w-[7%]" />
         </colgroup>
         <thead>
-          <tr><th>账号</th><th>基准权重</th><th>状态</th><th>目标份额</th><th>实际份额</th><th :title="DEV_TIP">份额偏差<span class="font-normal text-gray-400">（百分点）</span></th><th>成功 / 失败</th><th></th></tr>
+          <tr><th>账号</th><th>基准权重</th><th>状态</th><th>目标份额</th><th :title="ACTUAL_TIP">实际份额<span class="font-normal text-gray-400">（最近）</span></th><th :title="DEV_TIP">份额偏差<span class="font-normal text-gray-400">（百分点）</span></th><th>成功 / 失败</th><th></th></tr>
         </thead>
         <tbody>
           <tr v-for="r in lane.rows" :key="r.account_id">
@@ -29,8 +29,9 @@
             <td>
               <span class="mr-2 inline-block h-1.5 w-14 overflow-hidden rounded-full bg-gray-100 align-middle dark:bg-dark-700"><i class="block h-full rounded-full bg-gray-400" :style="{ width: `${Math.min(100, r.actual)}%` }" /></span>
               <span class="tabular-nums">{{ shareText(r.actual) }}</span>
+              <div class="text-xs tabular-nums text-gray-400">24 小时 {{ shareText(r.actual_24h) }}</div>
             </td>
-            <td class="font-semibold tabular-nums" :class="r.recent ? 'text-gray-400' : devTone(r.dev)" :title="r.recent ? '权重刚调整过，近 24 小时的实际份额还含调整前的流量，偏差先不判断' : DEV_TIP">{{ r.recent ? '刚调整' : devText(r.dev) }}</td>
+            <td class="font-semibold tabular-nums" :class="r.recent ? 'text-gray-400' : devTone(r.dev)" :title="r.recent ? '权重刚调整过（不到 2 小时），实际份额还含调整前的流量，偏差先不判断' : DEV_TIP">{{ r.recent ? '刚调整' : devText(r.dev) }}</td>
             <td class="tabular-nums">{{ num(r.ok) }} <span class="text-gray-400">/</span> <span :class="r.fail && !r.ok ? 'text-red-600' : ''">{{ num(r.fail) }}</span></td>
             <td class="text-right"><button type="button" class="btn btn-secondary btn-sm" data-testid="dispatch-lane-adjust" @click="emit('adjust', r.account_id)">调整</button></td>
           </tr>
@@ -54,7 +55,7 @@ import { DISPATCH_BASE } from '../routes'
 import Tag from './Tag.vue'
 import { STATE_META } from './stateMeta'
 import { num } from './format'
-import { DEV_TIP, autoText, autoTip, expiresText, sourceText, sourceTip, whyText } from './laneText'
+import { ACTUAL_TIP, DEV_TIP, autoText, autoTip, expiresText, sourceText, sourceTip, whyText } from './laneText'
 import { devText, devTone, shareText, weightText } from './rate'
 
 const props = defineProps<{ lane: GroupLane; names: NameMap }>()

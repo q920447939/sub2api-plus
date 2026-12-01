@@ -92,7 +92,7 @@ func TestGroupDetailCollapsesIdleZeroWeight(t *testing.T) {
 	}
 	// 页面要写「为什么没流量」，所以收起来的账号也要带上权重来源和状态
 	if len(a.IdleRows) != 1 || a.IdleRows[0].AccountID != 11 || a.IdleRows[0].BaseSource != SourceAuto || a.IdleRows[0].State != StateZero {
-		t.Fatalf("收起来的零权重账号要带明细（来源是初始基线、状态零权重）：%+v", a.IdleRows)
+		t.Fatalf("收起来的零权重账号要带明细（来源是自动权重、状态零权重）：%+v", a.IdleRows)
 	}
 }
 
@@ -101,5 +101,36 @@ func TestGroupDetailUnknownGroup(t *testing.T) {
 	st := &state{now: now, cat: testCatalog(), tr: testTraffic(now)}
 	if _, err := (&Service{}).groupDetailOf(st, 99); err != ErrNotFound {
 		t.Fatalf("不存在的分组应该返回 ErrNotFound：%v", err)
+	}
+}
+
+// 实际份额看最近（上一个整点起），近 24 小时的另给：昨天全是 10 号在接、最近全是 11 号，偏差按最近算
+func TestGroupDetailActualIsRecent(t *testing.T) {
+	now := time.Now()
+	old := row(10, "a", 1000)
+	old.Bucket = now.Truncate(time.Hour).Add(-10 * time.Hour).Unix()
+	st := &state{now: now, cat: testCatalog(), tr: testTraffic(now, old, row(11, "a", 50))}
+	d, err := (&Service{}).groupDetailOf(st, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := laneOf(d, "a")
+	var r10, r11 *GroupLaneRow
+	for i := range a.Rows {
+		switch a.Rows[i].AccountID {
+		case 10:
+			r10 = &a.Rows[i]
+		case 11:
+			r11 = &a.Rows[i]
+		}
+	}
+	if r10 == nil || r11 == nil || !near(r10.Actual, 0) || !near(r11.Actual, 100) {
+		t.Fatalf("最近全是 11 号在接：10 号 0%%、11 号 100%%：%+v %+v", r10, r11)
+	}
+	if r10.Actual24 < 90 || r11.Actual24 > 10 {
+		t.Fatalf("近 24 小时的份额另给（10 号约 95%%）：%+v %+v", r10, r11)
+	}
+	if !near(r11.Dev, r11.Actual-r11.Target) {
+		t.Fatalf("偏差按最近的实际份额算：%+v", r11)
 	}
 }

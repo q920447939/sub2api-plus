@@ -16,7 +16,7 @@ import (
 
 const (
 	devWarn   = 10.0 // 份额偏差达到这么多个百分点算「偏差大」
-	devMinReq = 50   // 线路近 24 小时请求不到这么多次，不判偏差（样本太少）
+	devMinReq = 20   // 线路最近（上一整点起）请求不到这么多次，不判偏差（样本太少）
 	deadMin   = 20   // 整条线路没有一次成功、且请求不少于这么多次，算「整条线路没有成功请求」
 )
 
@@ -34,8 +34,9 @@ type GroupLaneRow struct {
 	Recent     bool        `json:"recent,omitempty"` // 这条线路上有人工设定刚调整过（不足 24 小时），实际份额还含调整前的流量，偏差先不判断
 	BasePct    float64     `json:"base_pct"`         // 只看基准权重时的份额（%）
 	Target     float64     `json:"target"`           // 目标份额（%）
-	Actual     float64     `json:"actual"`           // 实际份额（%）
-	Dev        float64     `json:"dev"`              // 实际 − 目标（百分点）
+	Actual     float64     `json:"actual"`           // 实际份额（%）：最近，上一个整点到现在（和此刻的目标比才有意义）
+	Actual24   float64     `json:"actual_24h"`       // 近 24 小时的实际份额（%）
+	Dev        float64     `json:"dev"`              // 最近的实际 − 目标（百分点）
 	OK         int64       `json:"ok"`
 	Fail       int64       `json:"fail"`
 }
@@ -61,7 +62,8 @@ type GroupAccount struct {
 	AccountID int64    `json:"account_id"`
 	States    []string `json:"states"`
 	Target    float64  `json:"target"`
-	Actual    float64  `json:"actual"`
+	Actual    float64  `json:"actual"`     // 最近（上一个整点到现在）
+	Actual24  float64  `json:"actual_24h"` // 近 24 小时
 	Dev       float64  `json:"dev"`
 	OK        int64    `json:"ok"`
 	Fail      int64    `json:"fail"`
@@ -116,8 +118,9 @@ func rowState(st *state, r AllocRow, lane, day Agg) (string, bool) {
 }
 
 type tally struct {
-	t        float64 // 按线路请求量折算的目标份额之和
+	t        float64 // 按线路最近的请求量折算的目标份额之和
 	ok, fail int64
+	recentN  int64 // 最近（上一个整点起）的请求
 	lanes    int
 	off      int
 	recent   int
@@ -135,6 +138,7 @@ func (s *Service) groupDetailOf(st *state, groupID int64) (*GroupDetail, error) 
 	}
 	l := NewLanes(st.cat, st.tr, st.rules, sys...).WithLocks(st.locks)
 	from := st.tr.NowBucket() - 23*3600
+	near := st.tr.NowBucket() - 3600 // 「最近」：上一个整点到现在（小时桶的粒度，60 到 120 分钟）
 	_, byGroup := ruleCounts(st.rules)
 	day := map[int64]Agg{}
 	dayOf := func(id int64) Agg {
@@ -161,7 +165,7 @@ func (s *Service) groupDetailOf(st *state, groupID int64) (*GroupDetail, error) 
 	})
 
 	sum := map[int64]*tally{}
-	var sumTotal int64
+	var sumTotal, sumNear int64
 	for _, m := range l.GroupModels(groupID) {
 		al, found := l.explain(groupID, m)
 		if !found {
@@ -169,11 +173,16 @@ func (s *Service) groupDetailOf(st *state, groupID int64) (*GroupDetail, error) 
 		}
 		lane := GroupLane{Model: al.Model, Rows: []GroupLaneRow{}, Idle: []int64{}, IdleRows: []GroupLaneRow{}, OnlyZero: al.Mode == "fallback"}
 		per := make(map[int64]Agg, len(al.Rows))
+		perNear := make(map[int64]int64, len(al.Rows))
+		var nearTotal int64
 		for _, r := range al.Rows {
 			d := st.tr.Sum(TFilter{Account: r.AccountID, Group: groupID, Model: al.Model, From: from})
 			per[r.AccountID] = d
 			lane.OK += d.Requests
 			lane.Fail += d.Failed()
+			n := st.tr.Sum(TFilter{Account: r.AccountID, Group: groupID, Model: al.Model, From: near}).Total()
+			perNear[r.AccountID] = n
+			nearTotal += n
 		}
 		total := lane.OK + lane.Fail
 		// 线路上任何一个账号的人工设定刚调整过，整条线路各账号的份额都在重新分配，实际份额还含调整前的流量
@@ -182,12 +191,16 @@ func (s *Service) groupDetailOf(st *state, groupID int64) (*GroupDetail, error) 
 			recent = recent || recentRule(st.rules, groupID, al.Model, r.AccountID, st.now)
 		}
 		sumTotal += total
+		sumNear += nearTotal
 		for _, r := range al.Rows {
 			d := per[r.AccountID]
 			row := GroupLaneRow{AccountID: r.AccountID, Weight: r.Weight, BaseSource: r.BaseSource, Auto: r.Auto, ExpiresAt: r.ExpiresAt, Locked: r.Locked, Hard: r.Weight <= 0 && r.Gate == "block",
 				BasePct: r.BasePct, Target: r.Pct, OK: d.Requests, Fail: d.Failed()}
 			if total > 0 {
-				row.Actual = round1(float64(d.Total()) * 100 / float64(total))
+				row.Actual24 = round1(float64(d.Total()) * 100 / float64(total))
+			}
+			if nearTotal > 0 {
+				row.Actual = round1(float64(perNear[r.AccountID]) * 100 / float64(nearTotal))
 			}
 			row.Dev = round1(row.Actual - row.Target)
 			row.State, row.Inherited = rowState(st, r, d, dayOf(r.AccountID))
@@ -198,7 +211,8 @@ func (s *Service) groupDetailOf(st *state, groupID int64) (*GroupDetail, error) 
 				t = &tally{states: map[string]int{}}
 				sum[r.AccountID] = t
 			}
-			t.t += row.Target * float64(total) / 100
+			t.t += row.Target * float64(nearTotal) / 100
+			t.recentN += perNear[r.AccountID]
 			t.ok += d.Requests
 			t.fail += d.Failed()
 			t.lanes++
@@ -206,7 +220,7 @@ func (s *Service) groupDetailOf(st *state, groupID int64) (*GroupDetail, error) 
 			if row.Recent {
 				t.recent++
 			}
-			if total >= devMinReq && !row.Recent && math.Abs(row.Dev) >= devWarn {
+			if nearTotal >= devMinReq && !row.Recent && math.Abs(row.Dev) >= devWarn {
 				t.off++
 			}
 
@@ -215,7 +229,7 @@ func (s *Service) groupDetailOf(st *state, groupID int64) (*GroupDetail, error) 
 				lane.IdleRows = append(lane.IdleRows, row)
 				continue
 			}
-			if total >= devMinReq && !row.Recent {
+			if nearTotal >= devMinReq && !row.Recent {
 				lane.MaxDev = math.Max(lane.MaxDev, math.Abs(row.Dev))
 			}
 			switch row.State {
@@ -244,8 +258,11 @@ func (s *Service) groupDetailOf(st *state, groupID int64) (*GroupDetail, error) 
 	for id, t := range sum {
 		ga := GroupAccount{AccountID: id, States: []string{}, OK: t.ok, Fail: t.fail, Lanes: t.lanes, OffLanes: t.off, Recent: t.recent > 0}
 		if sumTotal > 0 {
-			ga.Target = round1(t.t * 100 / float64(sumTotal))
-			ga.Actual = round1(float64(t.ok+t.fail) * 100 / float64(sumTotal))
+			ga.Actual24 = round1(float64(t.ok+t.fail) * 100 / float64(sumTotal))
+		}
+		if sumNear > 0 {
+			ga.Target = round1(t.t * 100 / float64(sumNear))
+			ga.Actual = round1(float64(t.recentN) * 100 / float64(sumNear))
 			ga.Dev = round1(ga.Actual - ga.Target)
 		}
 		// 一个账号在分组里只亮最重的一个故障状态；零权重要多数线路都是 0 才算，个别线路为 0 只在那条线路里标

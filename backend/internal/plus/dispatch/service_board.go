@@ -356,16 +356,17 @@ type ModelRow struct {
 
 // GroupRow 账号在它所在的一个分组里。都是这个账号自己的数据（不是整个分组的）：分组整体好不好看分组页
 type GroupRow struct {
-	GroupID int64   `json:"group_id"`
-	Name    string  `json:"name"`
-	Bars    []Slot  `json:"bars"`   // 它在这个分组近 24 小时（按小时）
-	Score   *int    `json:"score"`  // 它在这个分组的健康分
-	Status  Status  `json:"status"` //
-	OK      int64   `json:"ok"`     // 它在这个分组近 24 小时成功
-	Fail    int64   `json:"fail"`   // 失败
-	Target  float64 `json:"target"` // 目标份额：各线路按请求量折算，和分组页账号表同一个口径
-	Actual  float64 `json:"actual"` // 实际份额
-	Recent  bool    `json:"recent,omitempty"`
+	GroupID  int64   `json:"group_id"`
+	Name     string  `json:"name"`
+	Bars     []Slot  `json:"bars"`       // 它在这个分组近 24 小时（按小时）
+	Score    *int    `json:"score"`      // 它在这个分组的健康分
+	Status   Status  `json:"status"`     //
+	OK       int64   `json:"ok"`         // 它在这个分组近 24 小时成功
+	Fail     int64   `json:"fail"`       // 失败
+	Target   float64 `json:"target"`     // 目标份额：各线路按请求量折算，和分组页账号表同一个口径
+	Actual   float64 `json:"actual"`     // 实际份额：最近（上一个整点起）
+	Actual24 float64 `json:"actual_24h"` // 近 24 小时
+	Recent   bool    `json:"recent,omitempty"`
 	// States 和分组页账号表同一套：最重的一个故障状态 + 零权重 / 新接入；没有流量时为空
 	States []string `json:"states"`
 	// Lanes 它在这个分组每条线路上：权重来源、状态、目标 / 实际、为什么（零权重又没流量的也列）
@@ -480,7 +481,7 @@ func (s *Service) accountGroups(st *state, a *CatAccount) []GroupRow {
 		if gd, err := s.groupDetailOf(st, gid); err == nil {
 			for _, ga := range gd.Accounts {
 				if ga.AccountID == id {
-					row.Target, row.Actual, row.Recent, row.States = ga.Target, ga.Actual, ga.Recent, ga.States
+					row.Target, row.Actual, row.Actual24, row.Recent, row.States = ga.Target, ga.Actual, ga.Actual24, ga.Recent, ga.States
 				}
 			}
 			for _, ln := range gd.Lanes {

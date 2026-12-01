@@ -23,14 +23,14 @@
         <div class="px-1 text-sm text-gray-500">账号 · 在这个分组承接多少<span class="ml-2 text-xs text-gray-400">按各线路请求量折算；目标份额按基准权重和故障保护算出</span></div>
         <div class="card overflow-x-auto p-0">
           <table class="table">
-            <thead><tr><th>账号</th><th>状态</th><th>目标份额</th><th>实际份额</th><th :title="DEV_TIP">份额偏差<span class="font-normal text-gray-400">（百分点）</span></th><th>成功 / 失败</th><th></th></tr></thead>
+            <thead><tr><th>账号</th><th>状态</th><th>目标份额</th><th :title="ACTUAL_TIP">实际份额<span class="font-normal text-gray-400">（最近）</span></th><th :title="DEV_TIP">份额偏差<span class="font-normal text-gray-400">（百分点）</span></th><th>成功 / 失败</th><th></th></tr></thead>
             <tbody>
               <tr v-for="a in data.accounts" :key="a.account_id" data-testid="dispatch-group-account">
                 <td class="whitespace-nowrap font-semibold"><router-link :to="`${DISPATCH_BASE}/account/${a.account_id}`" class="hover:underline">{{ aname(a.account_id) }}</router-link></td>
                 <td><div class="flex flex-wrap gap-1.5"><Tag v-for="s in a.states" :key="s" :text="STATE_META[s].label" :tone="STATE_META[s].tone" :tip="STATE_META[s].tip" /></div></td>
                 <td class="font-semibold tabular-nums">{{ shareText(a.target) }}</td>
-                <td class="font-semibold tabular-nums">{{ shareText(a.actual) }}</td>
-                <td class="font-semibold tabular-nums" :class="a.recent ? 'text-gray-400' : devTone(a.dev)" :title="a.recent ? '权重刚调整过，近 24 小时的实际份额还含调整前的流量，偏差先不判断' : DEV_TIP">{{ a.recent ? '刚调整' : devText(a.dev) }}</td>
+                <td class="tabular-nums"><div class="font-semibold">{{ shareText(a.actual) }}</div><div class="text-xs text-gray-400">24 小时 {{ shareText(a.actual_24h) }}</div></td>
+                <td class="font-semibold tabular-nums" :class="a.recent ? 'text-gray-400' : devTone(a.dev)" :title="a.recent ? '权重刚调整过（不到 2 小时），实际份额还含调整前的流量，偏差先不判断' : DEV_TIP">{{ a.recent ? '刚调整' : devText(a.dev) }}</td>
                 <td class="whitespace-nowrap tabular-nums">{{ num(a.ok) }} <span class="text-gray-400">/</span> <span :class="a.fail && !a.ok ? 'text-red-600' : ''">{{ num(a.fail) }}</span></td>
                 <td class="text-right"><button type="button" class="btn btn-secondary btn-sm whitespace-nowrap" data-testid="dispatch-group-adjust" @click="weight = { accountId: a.account_id, groupId: data.group.id }">调整权重</button></td>
               </tr>
@@ -90,7 +90,7 @@ import LaneTable from '../shared/LaneTable.vue'
 import Tag from '../shared/Tag.vue'
 import WeightDialog, { type WeightTarget } from '../shared/WeightDialog.vue'
 import { STATE_META } from '../shared/stateMeta'
-import { DEV_TIP, expiresText } from '../shared/laneText'
+import { ACTUAL_TIP, DEV_TIP, expiresText } from '../shared/laneText'
 import { dt, num, platformName } from '../shared/format'
 import { devText, devTone, okRate, rateText, rateTone, shareText } from '../shared/rate'
 
