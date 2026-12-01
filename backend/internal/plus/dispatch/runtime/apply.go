@@ -123,6 +123,10 @@ func (g *Guard) candidates(model string, es []alloc.Entry, cfg Config) []cand {
 			case newcomer && !s.welcomed:
 				s.welcomed, s.fresh = true, true
 				s.startRamp(cfg, now)
+				if s.lastSeen.IsZero() {
+					// 还没真收到请求：从开始放量算起。不记的话页面写成「公元 1 年」，后台清理还会把它当成 7 天没动静删掉、下一分钟重建，放量永远从头来
+					s.lastSeen = now
+				}
 			case !newcomer && s.welcomed && !s.ramping:
 				// 放量走完、也有了成功记录：清掉标记，以后很久没流量再回来时重新验证。
 				// 放量途中有了第一次成功不会提前结束放量——每一档照样要攒够成功次数

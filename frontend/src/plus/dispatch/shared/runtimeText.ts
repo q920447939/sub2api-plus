@@ -10,7 +10,9 @@ export function clock(iso: string): string {
 }
 
 export function ago(iso: string, nowMs = Date.now()): string {
-  const s = Math.max(0, Math.round((nowMs - new Date(iso).getTime()) / 1000))
+  const t = new Date(iso).getTime()
+  if (!iso || Number.isNaN(t) || t < Date.UTC(2000, 0, 1)) return '还没有请求' // 空时间（0001-01-01）
+  const s = Math.max(0, Math.round((nowMs - t) / 1000))
   if (s < 60) return `${s} 秒前`
   if (s < 3600) return `${Math.round(s / 60)} 分钟前`
   return `${Math.round(s / 3600)} 小时前`

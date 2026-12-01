@@ -22,6 +22,7 @@ describe('相对时间和统计窗口', () => {
     expect(ago('2026-11-29T11:59:30Z', now)).toBe('30 秒前')
     expect(ago('2026-11-29T11:55:00Z', now)).toBe('5 分钟前')
     expect(ago('2026-11-29T09:00:00Z', now)).toBe('3 小时前')
+    expect(ago('0001-01-01T00:00:00Z', now)).toBe('还没有请求')
     expect(ago('2026-11-29T12:00:30Z', now)).toBe('0 秒前')
   })
   it('spanText：整分钟写分钟，否则写秒；没有实际跨度时用统计窗口', () => {

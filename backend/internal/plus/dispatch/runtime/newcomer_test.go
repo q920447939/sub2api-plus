@@ -177,3 +177,19 @@ func TestExportImportRoundTrip(t *testing.T) {
 		t.Fatal("换了地址或 Key：状态清掉")
 	}
 }
+
+// 放量开始了、还没真收到请求：状态要记下开始的时间，后台清理不能把它删掉重来
+func TestNewcomerWithoutRequestsSurvivesSweep(t *testing.T) {
+	g, now, _ := newGuard(t)
+	proven(g, 1, 1, 2, 3)
+	planOf(g, 1, 2, 3)
+	if x := g.Export(); len(x) != 1 || x[0].LastSeen.IsZero() {
+		t.Fatalf("开始放量时记下时间：%+v", x)
+	}
+	*now = now.Add(3 * time.Minute)
+	g.sweep()
+	record(g, 1, 5, 0)
+	if e := entry(planOf(g, 1, 2, 3), 1); !near(e.Cap, 0.05) {
+		t.Fatalf("清理以后照样接着放量（攒够 5 次成功升到第 2 档）：%+v", e)
+	}
+}
