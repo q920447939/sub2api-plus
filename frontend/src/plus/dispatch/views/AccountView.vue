@@ -16,7 +16,7 @@
             <Tags :rules="a.rules" :probes="a.probes" :groups="a.group_ids.length" :group-name="gname" :is-new="a.is_new" :created-at="a.created_at" :fail-models="a.fail_models" :guard="a.guard" :state="a.state" :fail-reason="a.fail_reason" :billing="a.billing" @probe="probe = { accountId: a.id, itemId: $event }" />
             <div v-if="a.lock_until" class="mt-1.5 text-xs text-gray-500">已锁定 · {{ snoozeText(a.lock_until) }} 前系统不自动调整</div>
             <div v-if="a.snooze_until" class="mt-1.5 text-xs text-gray-500">已知 · {{ snoozeText(a.snooze_until) }} 前不提醒 <button type="button" class="text-primary-600 hover:underline" @click="snooze(false)">取消</button></div>
-            <button v-else-if="a.needs" type="button" class="mt-1.5 text-xs text-primary-600 hover:underline" @click="snooze(true)">已知，24 小时内不提醒</button>
+            <button v-else-if="a.needs" type="button" class="btn btn-secondary btn-sm mt-1.5" title="看过了（比如额度用完、等充值）：24 小时内这个账号不再亮「需要处理」，也不列进调度总览的待处理事项；不影响流量分配和故障保护，到期后问题还在会再提醒" data-testid="dispatch-snooze" @click="snooze(true)">标为已知</button>
           </div>
           <div class="ml-auto flex items-center gap-3">
             <div class="inline-flex rounded-lg bg-gray-100 p-0.5 dark:bg-dark-700">
