@@ -22,20 +22,22 @@ const (
 
 // GroupLaneRow 一个账号在一条线路上
 type GroupLaneRow struct {
-	AccountID  int64   `json:"account_id"`
-	Weight     float64 `json:"weight"`
-	BaseSource string  `json:"base_source"`         // manual 人工设定 | migrate 初始基线 | 空 = 没设（默认权重）
-	State      string  `json:"state"`               // 见 State* 常量
-	Inherited  bool    `json:"inherited,omitempty"` // 这条线路上没有自己的证据，状态随账号整体
-	Locked     bool    `json:"locked,omitempty"`
-	Hard       bool    `json:"hard,omitempty"`   // 权重 0 且勾了「一起停掉」：不接任何请求
-	Recent     bool    `json:"recent,omitempty"` // 这条线路上有人工设定刚调整过（不足 24 小时），实际份额还含调整前的流量，偏差先不判断
-	BasePct    float64 `json:"base_pct"`         // 只看基准权重时的份额（%）
-	Target     float64 `json:"target"`           // 目标份额（%）
-	Actual     float64 `json:"actual"`           // 实际份额（%）
-	Dev        float64 `json:"dev"`              // 实际 − 目标（百分点）
-	OK         int64   `json:"ok"`
-	Fail       int64   `json:"fail"`
+	AccountID  int64       `json:"account_id"`
+	Weight     float64     `json:"weight"`
+	BaseSource string      `json:"base_source"`          // manual 人工设定 | auto 自动权重 | 空 = 没设（默认权重）
+	Auto       *AutoDetail `json:"auto,omitempty"`       // 自动权重是怎么算出来的
+	ExpiresAt  *time.Time  `json:"expires_at,omitempty"` // 人工设定什么时候到期
+	State      string      `json:"state"`                // 见 State* 常量
+	Inherited  bool        `json:"inherited,omitempty"`  // 这条线路上没有自己的证据，状态随账号整体
+	Locked     bool        `json:"locked,omitempty"`
+	Hard       bool        `json:"hard,omitempty"`   // 权重 0 且勾了「一起停掉」：不接任何请求
+	Recent     bool        `json:"recent,omitempty"` // 这条线路上有人工设定刚调整过（不足 24 小时），实际份额还含调整前的流量，偏差先不判断
+	BasePct    float64     `json:"base_pct"`         // 只看基准权重时的份额（%）
+	Target     float64     `json:"target"`           // 目标份额（%）
+	Actual     float64     `json:"actual"`           // 实际份额（%）
+	Dev        float64     `json:"dev"`              // 实际 − 目标（百分点）
+	OK         int64       `json:"ok"`
+	Fail       int64       `json:"fail"`
 }
 
 // GroupLane 一条线路（只列近 24 小时有流量的）
@@ -107,7 +109,7 @@ func rowState(st *state, r AllocRow, lane, day Agg) (string, bool) {
 	case r.Weight <= 0:
 		return StateZero, false
 	}
-	if a := st.cat.Accounts[r.AccountID]; a != nil && a.IsNew(newAccountDays, st.now) {
+	if isNewcomerRamp(r) { // 这条线路上正在放量验证（新账号、新加的模型、很久没流量又回来的）
 		return StateFresh, false
 	}
 	return StateNormal, false
@@ -182,7 +184,7 @@ func (s *Service) groupDetailOf(st *state, groupID int64) (*GroupDetail, error) 
 		sumTotal += total
 		for _, r := range al.Rows {
 			d := per[r.AccountID]
-			row := GroupLaneRow{AccountID: r.AccountID, Weight: r.Weight, BaseSource: r.BaseSource, Locked: r.Locked, Hard: r.Weight <= 0 && r.Gate == "block",
+			row := GroupLaneRow{AccountID: r.AccountID, Weight: r.Weight, BaseSource: r.BaseSource, Auto: r.Auto, ExpiresAt: r.ExpiresAt, Locked: r.Locked, Hard: r.Weight <= 0 && r.Gate == "block",
 				BasePct: r.BasePct, Target: r.Pct, OK: d.Requests, Fail: d.Failed()}
 			if total > 0 {
 				row.Actual = round1(float64(d.Total()) * 100 / float64(total))

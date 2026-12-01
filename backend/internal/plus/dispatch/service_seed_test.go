@@ -12,10 +12,10 @@ import (
 // 账号 11 在分组 1 有三条按模型的初始基线，人后来在分组上设了全部模型零权重；账号 10 只有初始基线。
 func seedShadowState(now time.Time) *state {
 	rules := []Rule{
-		{AccountID: 11, GroupID: 1, Model: "a", Weight: 1.5, Source: SourceMigrate},
-		{AccountID: 11, GroupID: 1, Model: "b", Weight: 1.2, Source: SourceMigrate},
-		{AccountID: 11, GroupID: 1, Model: "c", Weight: 0.8, Source: SourceMigrate},
-		{AccountID: 10, GroupID: 1, Model: "a", Weight: 0.5, Source: SourceMigrate},
+		{AccountID: 11, GroupID: 1, Model: "a", Weight: 1.5, Source: SourceAuto},
+		{AccountID: 11, GroupID: 1, Model: "b", Weight: 1.2, Source: SourceAuto},
+		{AccountID: 11, GroupID: 1, Model: "c", Weight: 0.8, Source: SourceAuto},
+		{AccountID: 10, GroupID: 1, Model: "a", Weight: 0.5, Source: SourceAuto},
 		{AccountID: 11, GroupID: 1, Model: "", Weight: 0, Source: SourceManual, CreatedAt: now.Add(-48 * time.Hour)},
 	}
 	return &state{now: now, cat: testCatalog(), rules: rules, tr: testTraffic(now, row(10, "a", 60), row(11, "a", 40))}
@@ -26,11 +26,11 @@ func TestEffectiveRuleManualBeatsSeed(t *testing.T) {
 	if r := effectiveRule(st.rules, 11, 1, "a"); r == nil || r.Source != SourceManual || r.Weight != 0 {
 		t.Fatalf("生效的应该是人工的全部模型零权重：%+v", r)
 	}
-	if got := baseSource(st.rules, 1, "a", 11); got != SourceManual {
-		t.Fatalf("权重来源应该写人工设定：%q", got)
+	if r := effectiveRule(st.rules, 11, 1, "a"); r == nil || r.Source != SourceManual {
+		t.Fatalf("权重来源应该写人工设定：%+v", r)
 	}
-	if r := effectiveRule(st.rules, 10, 1, "a"); r == nil || r.Source != SourceMigrate || r.Weight != 0.5 {
-		t.Fatalf("没有人工设定的账号照旧用初始基线：%+v", r)
+	if r := effectiveRule(st.rules, 10, 1, "a"); r == nil || r.Source != SourceAuto || r.Weight != 0.5 {
+		t.Fatalf("没有人工设定的账号用自动权重：%+v", r)
 	}
 	if b := baseRules(st.rules); !b[0].Seed || b[4].Seed {
 		t.Fatalf("初始基线要标成 Seed，人工设定不标：%+v", b)

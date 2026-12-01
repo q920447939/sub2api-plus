@@ -52,8 +52,14 @@ func (r *Repository) DeleteIgnore(ctx context.Context, credKey, model string, it
 // ---------- 人工基准（plus_dispatch_base） ----------
 
 func (r *Repository) ListRules(ctx context.Context) ([]Rule, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT account_id, group_id, model, weight, hard, locked_until, pct, source, record_id, created_at
-		FROM plus_dispatch_base ORDER BY created_at DESC, account_id, group_id, model`)
+	// 人工设定（到期的不算，后台清理）+ 自动权重（plus_dispatch_auto）。同一条线路上人工设定优先，由 alloc.BaseTable 保证
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT account_id, group_id, model, weight, hard, locked_until, pct, source, record_id, created_at, expires_at, NULL::jsonb
+		FROM plus_dispatch_base WHERE source = 'manual' AND (expires_at IS NULL OR expires_at > NOW())
+		UNION ALL
+		SELECT account_id, group_id, model, weight, FALSE, NULL, NULL, 'auto', NULL, updated_at, NULL, detail
+		FROM plus_dispatch_auto
+		ORDER BY 10 DESC, 1, 2, 3`)
 	if err != nil {
 		return nil, err
 	}
@@ -61,12 +67,15 @@ func (r *Repository) ListRules(ctx context.Context) ([]Rule, error) {
 	var out []Rule
 	for rows.Next() {
 		var (
-			x      Rule
-			locked sql.NullTime
-			pct    sql.NullFloat64
-			rec    sql.NullInt64
+			x       Rule
+			locked  sql.NullTime
+			pct     sql.NullFloat64
+			rec     sql.NullInt64
+			expires sql.NullTime
+			detail  []byte
 		)
-		if err := rows.Scan(&x.AccountID, &x.GroupID, &x.Model, &x.Weight, &x.Hard, &locked, &pct, &x.Source, &rec, &x.CreatedAt); err != nil {
+		if err := rows.Scan(&x.AccountID, &x.GroupID, &x.Model, &x.Weight, &x.Hard, &locked, &pct, &x.Source, &rec, &x.CreatedAt,
+			&expires, &detail); err != nil {
 			return nil, err
 		}
 		if locked.Valid {
@@ -77,6 +86,15 @@ func (r *Repository) ListRules(ctx context.Context) ([]Rule, error) {
 		}
 		if rec.Valid {
 			x.RecordID = &rec.Int64
+		}
+		if expires.Valid {
+			x.ExpiresAt = &expires.Time
+		}
+		if len(detail) > 0 {
+			var d AutoDetail
+			if json.Unmarshal(detail, &d) == nil && d.Strategy != "" { // 从初始基线搬过来的起点没有明细
+				x.Detail = &d
+			}
 		}
 		out = append(out, x)
 	}
@@ -133,11 +151,19 @@ func (r *Repository) ApplyRecord(ctx context.Context, rec Record, touched []rule
 		if x.Source == "" {
 			x.Source = SourceManual
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO plus_dispatch_base (account_id, group_id, model, weight, hard, locked_until, pct, source, record_id)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (account_id, group_id, model) DO UPDATE SET weight = EXCLUDED.weight,
+		if x.Auto() {
+			// 自动权重不写进人工设定表（它在 plus_dispatch_auto 里，由系统重算）：这条线路上去掉人工设定即可
+			if _, err := tx.ExecContext(ctx, `DELETE FROM plus_dispatch_base WHERE account_id = $1 AND group_id = $2 AND model = $3`,
+				k.Account, k.Group, k.Model); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO plus_dispatch_base (account_id, group_id, model, weight, hard, locked_until, pct, source, record_id, expires_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (account_id, group_id, model) DO UPDATE SET weight = EXCLUDED.weight,
 			hard = EXCLUDED.hard, locked_until = EXCLUDED.locked_until, pct = EXCLUDED.pct, source = EXCLUDED.source,
-			record_id = EXCLUDED.record_id, created_at = NOW()`,
-			x.AccountID, x.GroupID, x.Model, x.Weight, x.Hard, x.LockedUntil, x.Pct, x.Source, id); err != nil {
+			record_id = EXCLUDED.record_id, expires_at = EXCLUDED.expires_at, created_at = NOW()`,
+			x.AccountID, x.GroupID, x.Model, x.Weight, x.Hard, x.LockedUntil, x.Pct, x.Source, id, x.ExpiresAt); err != nil {
 			return 0, err
 		}
 	}

@@ -62,7 +62,7 @@ func NewBaseTable(rules []BaseRule, now func() time.Time) *BaseTable {
 }
 
 // Name 层名
-func (t *BaseTable) Name() string { return "人工基准" }
+func (t *BaseTable) Name() string { return "权重" }
 
 // Rule 账号在这条线路上生效的设置。先看人工设定、再看初始基线（人工设定不管按模型还是全部模型，都优先于初始基线）；
 // 同一类里按模型的设置优先于「全部模型」。model 为空时只看「全部模型」。
@@ -126,7 +126,7 @@ func (t *BaseTable) Apply(l Lane, es []Entry, n *Notes) {
 		r, ok := t.Rule(l, e.AccountID)
 		if !ok {
 			e.Weight = DefaultWeight
-			n.Add(i, "没设，按普通份额（权重 1）")
+			n.Add(i, "还没有自动权重，按普通份额（权重 1）")
 			if u, has := t.locks[e.AccountID]; has && now.Before(u) {
 				e.Locked = true
 				n.Add(i, "已锁定到 "+u.Local().Format("01-02 15:04")+"，系统不调整")
@@ -146,8 +146,10 @@ func (t *BaseTable) Apply(l Lane, es []Entry, n *Notes) {
 		case r.Paused():
 			e.Gate = Fallback
 			n.Add(i, "零权重：不分份额，排在名单最后")
+		case r.Seed:
+			n.Add(i, fmt.Sprintf("自动权重 %s（按真实流量的等待时间、失败和成本算，平均是 1）", trimFloat(r.Weight)))
 		default:
-			n.Add(i, fmt.Sprintf("权重 %s", trimFloat(r.Weight)))
+			n.Add(i, fmt.Sprintf("人工设定权重 %s", trimFloat(r.Weight)))
 		}
 		if e.Locked {
 			n.Add(i, "已锁定到 "+lockedTo.Local().Format("01-02 15:04")+"，系统不调整")

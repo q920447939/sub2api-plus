@@ -25,6 +25,8 @@ type SheetReq struct {
 	Also      []string   `json:"also"`  // 同样设置一起套用到的其他模型（「把这些模型从它身上挪走」）
 	Rows      []SheetRow `json:"rows"`
 	Note      string     `json:"note"`
+	// ExpiresHours 人工设定多少小时后自动失效（0 = 一直有效）。到期后这条线路回到自动权重
+	ExpiresHours int `json:"expires_hours"`
 }
 
 // SheetGroup 一个分组：现在 → 预计
@@ -79,7 +81,7 @@ func effectiveRule(rules []Rule, accountID, groupID int64, model string) *Rule {
 	}
 	for _, manual := range []bool{true, false} {
 		for _, m := range models {
-			if r := exactRule(rules, accountID, groupID, m); r != nil && (r.Source != SourceMigrate) == manual {
+			if r := exactRule(rules, accountID, groupID, m); r != nil && !r.Auto() == manual {
 				return r
 			}
 		}
@@ -278,6 +280,18 @@ func (s *Service) SheetSave(ctx context.Context, req SheetReq, actor Actor) (*Sh
 		return nil, fmt.Errorf("%w：没有改动", ErrInvalid)
 	}
 	touched := diffKeys(st.rules, sh.next)
+	if req.ExpiresHours > 0 {
+		until := time.Now().Add(time.Duration(min(req.ExpiresHours, 24*365)) * time.Hour)
+		keys := map[ruleKey]bool{}
+		for _, k := range touched {
+			keys[k] = true
+		}
+		for i := range sh.next {
+			if r := &sh.next[i]; !r.Auto() && keys[r.key()] {
+				r.ExpiresAt = &until
+			}
+		}
+	}
 	var side []RecordSide
 	for _, k := range touched {
 		if k.Account != req.AccountID {
@@ -362,8 +376,8 @@ func (s *Service) Restore(ctx context.Context, accountID, groupID int64, model s
 	if r == nil {
 		return ErrNotFound
 	}
-	if r.Source == SourceMigrate {
-		return fmt.Errorf("%w：这是切换时按近 7 天占比生成的初始基线，不是人工设定，不能撤销；要改请用「调整权重」", ErrConflict)
+	if r.Auto() {
+		return fmt.Errorf("%w：这是系统按真实流量算的自动权重，不是人工设定，不能撤销；要改请用「调整权重」", ErrConflict)
 	}
 	next := setRules(st.rules, []RuleChange{{AccountID: accountID, GroupID: groupID, Model: model}})
 	l := st.lanes()
@@ -547,8 +561,8 @@ func (s *Service) Badges(ctx context.Context) (map[int64]string, error) {
 	}
 	pause, share := map[int64]int{}, map[int64]int{}
 	for _, r := range rules {
-		if r.Source == SourceMigrate {
-			continue // 切换时写的初始值和原来的分配一样，不算「调过」
+		if r.Auto() {
+			continue // 自动权重不算「人调过」
 		}
 		if r.Weight <= 0 {
 			pause[r.AccountID]++

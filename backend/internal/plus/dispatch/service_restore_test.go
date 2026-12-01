@@ -62,14 +62,14 @@ func restoreService(rules ...Rule) (*Service, *restoreRules, *restoreAudit) {
 
 var restoreActor = Actor{Email: "ops@test"}
 
-func TestRestoreRefusesMigrateBaseline(t *testing.T) {
-	s, rs, au := restoreService(Rule{AccountID: 10, GroupID: 1, Model: "a", Weight: 3, Source: SourceMigrate})
+func TestRestoreRefusesAutoWeight(t *testing.T) {
+	s, rs, au := restoreService(Rule{AccountID: 10, GroupID: 1, Model: "a", Weight: 3, Source: SourceAuto})
 	err := s.Restore(context.Background(), 10, 1, "a", restoreActor)
 	if !errors.Is(err, ErrConflict) {
-		t.Fatalf("初始基线应该被拒绝（ErrConflict），实际：%v", err)
+		t.Fatalf("自动权重应该被拒绝（ErrConflict），实际：%v", err)
 	}
-	if !strings.Contains(err.Error(), "初始基线") {
-		t.Fatalf("提示里应该写明这是初始基线：%v", err)
+	if !strings.Contains(err.Error(), "自动权重") {
+		t.Fatalf("提示里应该写明这是自动权重：%v", err)
 	}
 	if len(rs.applied) != 0 || len(rs.rules) != 1 || len(au.entries) != 0 {
 		t.Fatalf("被拒绝时不能写记录、不能动规则、不能记操作日志：applied=%d rules=%d audit=%d", len(rs.applied), len(rs.rules), len(au.entries))
@@ -96,12 +96,12 @@ func TestRestoreKeepsOtherRules(t *testing.T) {
 	// 撤销只动自己这一条：同分组别的账号的初始基线原样保留
 	s, rs, _ := restoreService(
 		Rule{AccountID: 10, GroupID: 1, Model: "a", Weight: 0, Source: SourceManual},
-		Rule{AccountID: 11, GroupID: 1, Model: "a", Weight: 2, Source: SourceMigrate},
+		Rule{AccountID: 11, GroupID: 1, Model: "a", Weight: 2, Source: SourceAuto},
 	)
 	if err := s.Restore(context.Background(), 10, 1, "a", restoreActor); err != nil {
 		t.Fatal(err)
 	}
-	if len(rs.rules) != 1 || rs.rules[0].AccountID != 11 || rs.rules[0].Source != SourceMigrate {
+	if len(rs.rules) != 1 || rs.rules[0].AccountID != 11 || rs.rules[0].Source != SourceAuto {
 		t.Fatalf("账号 11 的初始基线应该还在：%+v", rs.rules)
 	}
 }

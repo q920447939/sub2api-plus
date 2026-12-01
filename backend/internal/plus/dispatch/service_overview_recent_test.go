@@ -27,7 +27,7 @@ func TestRecentRule(t *testing.T) {
 		{"人工设定、这个模型自己的、1 小时前", rule("a", SourceManual, time.Hour), 1, true},
 		{"人工设定、全部模型的、1 小时前", rule("", SourceManual, time.Hour), 1, true},
 		{"人工设定、25 小时前", rule("", SourceManual, 25*time.Hour), 1, false},
-		{"初始基线不算", rule("", SourceMigrate, time.Hour), 1, false},
+		{"初始基线不算", rule("", SourceAuto, time.Hour), 1, false},
 		{"别的模型的设定不算", rule("b", SourceManual, time.Hour), 1, false},
 		{"别的分组的设定不算", rule("", SourceManual, time.Hour), 2, false},
 		{"没有创建时间不算", rule("", SourceManual, 0), 1, false},
@@ -80,7 +80,7 @@ func TestGroupDetailRecentExpired(t *testing.T) {
 		rule Rule
 	}{
 		{"调整超过 24 小时", Rule{Source: SourceManual, CreatedAt: now.Add(-30 * time.Hour)}},
-		{"初始基线不算刚调整", Rule{Source: SourceMigrate, CreatedAt: now.Add(-time.Hour)}},
+		{"初始基线不算刚调整", Rule{Source: SourceAuto, CreatedAt: now.Add(-time.Hour)}},
 	}
 	for _, c := range cases {
 		d, err := (&Service{}).groupDetailOf(recentGroupState(now, c.rule), 1)

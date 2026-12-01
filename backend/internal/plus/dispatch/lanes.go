@@ -135,7 +135,7 @@ func setRules(rules []Rule, set []RuleChange) []Rule {
 func baseRules(rules []Rule) []alloc.BaseRule {
 	out := make([]alloc.BaseRule, 0, len(rules))
 	for _, r := range rules {
-		b := alloc.BaseRule{GroupID: r.GroupID, AccountID: r.AccountID, Model: r.Model, Weight: r.Weight, Hard: r.Hard, Seed: r.Source == SourceMigrate}
+		b := alloc.BaseRule{GroupID: r.GroupID, AccountID: r.AccountID, Model: r.Model, Weight: r.Weight, Hard: r.Hard, Seed: r.Auto()}
 		if r.LockedUntil != nil {
 			b.LockedUntil = *r.LockedUntil
 		}

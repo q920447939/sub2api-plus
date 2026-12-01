@@ -32,14 +32,16 @@ func Register(db *sql.DB, v1, admin *gin.RouterGroup) {
 	snap := &Snapshotter{Catalog: catalog, Traffic: traffic, TTL: time.Minute}
 	planner := Planner{Registry: registry}
 
-	// 切换到分配表时的初始权重（只做一次），必须在执行层第一次加载规则之前
-	migrateAlloc(ctx, repo, catalog, repo)
-
 	// 故障保护：抢槽位 / 上游失败的结果在内存里统计，作为分配表的系统层；避开事件异步写进账号履历
 	timeline := newTimelineWriter(repo)
 	timeline.start(ctx)
 	guard := runtime.New()
 	guard.OnEvent = timeline.OnEvent
+	// 重启不清零：把库里的故障保护 / 放量状态装回来（必须在执行层第一次加载规则之前）
+	auto := &AutoService{Repo: repo, DB: db, Snap: snap, Guard: guard}
+	if n := auto.Restore(ctx); n > 0 {
+		log.Printf("[plus.dispatch] 装回 %d 个故障保护 / 放量状态", n)
+	}
 	guard.Start(ctx)
 
 	// 执行层：分配引擎（人工基准 + 系统层）+ 规则刷新（顺带刷新故障保护的配置）
@@ -82,6 +84,17 @@ func Register(db *sql.DB, v1, admin *gin.RouterGroup) {
 	sched.Start(ctx)
 	library.Start(ctx)
 	svc.Billing.Start(ctx)
+	// 自动分配：按真实流量算权重、状态落库
+	auto.Engine, auto.Billing, auto.Wake = engine, svc.Billing, runner.Wake
+	auto.Config = func(ctx context.Context) Config {
+		cfg, _, err := repo.LoadConfig(ctx)
+		if err != nil {
+			return DefaultConfig()
+		}
+		return cfg
+	}
+	auto.Start(ctx)
+	svc.Auto = auto
 	go refreshTraffic(ctx, traffic, snap)
 	log.Printf("[plus.dispatch] 上游调度台已启动（%d 种检测方式）", len(registry.Specs()))
 }

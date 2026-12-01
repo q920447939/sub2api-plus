@@ -14,7 +14,7 @@ export const STATE_META: Record<DispatchState, StateMeta> = {
   reduced: { label: '故障降权', tone: 'amber', tip: '故障保护压低了它的份额上限：失败率比同线路其他账号高，或者在恢复期里' },
   failing: { label: '调用失败多', tone: 'red', tip: '近 24 小时几乎没有成功的请求（成功不到失败的一成）' },
   zero: { label: '零权重', tone: 'gray', tip: '多数线路的基准权重为 0：不分份额，排在候选名单最后；同线路其他账号都失败或被排除时才会轮到它' },
-  fresh: { label: '新接入', tone: 'violet', tip: '近 3 天接入的账号：份额从低档起步，攒够成功次数自动升档（放量进度在内存里，服务重启后重新开始）' },
+  fresh: { label: '放量验证', tone: 'violet', tip: '最近 24 小时在这个模型上没有成功过（新账号、新加的模型、很久没流量）：份额从低档起步，攒够成功次数自动升档；进度存在数据库里，重启后接着走' },
   normal: { label: '常规调度', tone: 'green', tip: '按基准权重参与分配' }
 }
 

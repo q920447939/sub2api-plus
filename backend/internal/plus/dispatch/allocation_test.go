@@ -76,7 +76,7 @@ func TestExplainBaseOnly(t *testing.T) {
 		if !near(r.Pct, 50) || !near(r.BasePct, 50) || r.Factor != 1 || r.Cap != 1 || r.Gate != "open" || r.Locked {
 			t.Fatalf("没设权重的账号应该均分、不打折：%+v", r)
 		}
-		if !hasStep(r, "人工基准", "普通份额") {
+		if !hasStep(r, "权重", "普通份额") {
 			t.Fatalf("应该写明「没设，按普通份额」：%+v", r.Steps)
 		}
 	}
@@ -114,7 +114,7 @@ func TestExplainPauseModes(t *testing.T) {
 	if l.Mode != "fallback" || allocRow(t, l, 10).Gate != "fallback" {
 		t.Fatalf("只有 10 能接线路 b，设成零权重后线路上只剩它，仍由它承接：%+v", l)
 	}
-	if !hasStep(allocRow(t, l, 10), "人工基准", "零权重") {
+	if !hasStep(allocRow(t, l, 10), "权重", "零权重") {
 		t.Fatalf("应该写明暂停：%+v", allocRow(t, l, 10).Steps)
 	}
 
@@ -150,7 +150,7 @@ func TestExplainWithRealGuard(t *testing.T) {
 	if !hasStep(r11, "故障保护", "暂停分配") {
 		t.Fatalf("应该写明故障保护为什么避开它：%+v", r11.Steps)
 	}
-	if len(r10.Steps) != 1 || r10.Steps[0].Layer != "人工基准" {
+	if len(r10.Steps) != 1 || r10.Steps[0].Layer != "权重" {
 		t.Fatalf("没出问题的账号只有人工基准这一条：%+v", r10.Steps)
 	}
 }

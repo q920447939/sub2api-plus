@@ -24,12 +24,14 @@ type Config struct {
 	TimelineDays int `json:"timeline_days"`
 	// Billing 上游余额和实际倍率（用账号自己的 Key 只读读取上游）
 	Billing BillingConfig `json:"billing"`
+	// Auto 自动分配：按真实流量（等待时间、失败、成本）算每条线路上各账号的权重
+	Auto AutoConfig `json:"auto"`
 }
 
 func DefaultConfig() Config {
 	return Config{Detect: true, Apply: true, Concurrency: 4, FaultRuns: 3, WorksKeep: 20, AuditDays: 30,
 		SameAsChannel: true, Rules: channelstatus.DefaultRules(), Runtime: runtime.DefaultConfig(), TimelineDays: 180,
-		Billing: DefaultBillingConfig()}
+		Billing: DefaultBillingConfig(), Auto: DefaultAutoConfig()}
 }
 
 func (c *Config) normalize() error {
@@ -60,6 +62,7 @@ func (c *Config) normalize() error {
 	}
 	c.Runtime.Normalize()
 	c.Billing.Normalize()
+	c.Auto.Normalize()
 	r := &c.Rules
 	if r.UpMin == 0 && r.WarnMin == 0 && r.MinSample == 0 {
 		*r = channelstatus.DefaultRules()

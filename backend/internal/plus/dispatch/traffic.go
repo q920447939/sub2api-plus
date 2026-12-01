@@ -8,6 +8,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -26,6 +27,9 @@ type Agg struct {
 	GenMs      int64   `json:"-"`
 	CacheRead  int64   `json:"-"`
 	CacheTotal int64   `json:"-"`
+	// 失败的请求后来怎样了（都已计在 Errors / Limited 里）：换号救回、回答中途断开；其余是客户看到了报错
+	Rescued   int64 `json:"-"`
+	Midstream int64 `json:"-"`
 }
 
 // Total 所有请求（成功 + 出错 + 限流）
@@ -40,6 +44,7 @@ func (a Agg) Add(b Agg) Agg {
 		Requests: a.Requests + b.Requests, Errors: a.Errors + b.Errors, Limited: a.Limited + b.Limited,
 		TTFTN: a.TTFTN + b.TTFTN, P50N: a.P50N + b.P50N, OutTokens: a.OutTokens + b.OutTokens, GenMs: a.GenMs + b.GenMs,
 		CacheRead: a.CacheRead + b.CacheRead, CacheTotal: a.CacheTotal + b.CacheTotal,
+		Rescued: a.Rescued + b.Rescued, Midstream: a.Midstream + b.Midstream,
 	}
 	if out.TTFTN > 0 {
 		out.TTFTP90 = (a.TTFTP90*float64(a.TTFTN) + b.TTFTP90*float64(b.TTFTN)) / float64(out.TTFTN)
@@ -280,11 +285,19 @@ func (t SQLTraffic) Aggregate(ctx context.Context, from, to time.Time, hourly bo
 		if skip[service.ClassifyChannelMonitorV2Error(in)] {
 			continue
 		}
+		a := Agg{Errors: 1}
 		if in.UpstreamStatusCode == 429 || (in.UpstreamStatusCode == 0 && in.StatusCode == 429) {
-			add(b, k, Agg{Limited: 1})
-		} else {
-			add(b, k, Agg{Errors: 1})
+			a = Agg{Limited: 1}
 		}
+		// 客户最后拿到的不是报错（状态码 < 400）：换号救回了，或者回答已经开始、中途断开
+		if in.StatusCode > 0 && in.StatusCode < 400 {
+			if strings.HasPrefix(in.Message, "Recovered") {
+				a.Rescued = 1
+			} else {
+				a.Midstream = 1
+			}
+		}
+		add(b, k, a)
 	}
 	return out, erows.Err()
 }
@@ -300,12 +313,12 @@ func (t SQLTraffic) SaveHourly(ctx context.Context, from, to time.Time, data map
 	}
 	stmt, err := tx.PrepareContext(ctx, `INSERT INTO plus_dispatch_traffic_hourly
 		(bucket, group_id, account_id, model, requests, errors, limited, ttft_p90, ttft_n, out_tokens, gen_ms, cache_read, cache_total,
-		 ttft_p50, p50_n)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+		 ttft_p50, p50_n, rescued, midstream)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
 		ON CONFLICT (bucket, group_id, account_id, model) DO UPDATE SET requests = EXCLUDED.requests, errors = EXCLUDED.errors,
 		  limited = EXCLUDED.limited, ttft_p90 = EXCLUDED.ttft_p90, ttft_n = EXCLUDED.ttft_n, out_tokens = EXCLUDED.out_tokens,
 		  gen_ms = EXCLUDED.gen_ms, cache_read = EXCLUDED.cache_read, cache_total = EXCLUDED.cache_total,
-		  ttft_p50 = EXCLUDED.ttft_p50, p50_n = EXCLUDED.p50_n`)
+		  ttft_p50 = EXCLUDED.ttft_p50, p50_n = EXCLUDED.p50_n, rescued = EXCLUDED.rescued, midstream = EXCLUDED.midstream`)
 	if err != nil {
 		return err
 	}
@@ -320,7 +333,7 @@ func (t SQLTraffic) SaveHourly(ctx context.Context, from, to time.Time, data map
 				p50 = a.TTFTP50
 			}
 			if _, err := stmt.ExecContext(ctx, time.Unix(b, 0), k.Group, k.Account, k.Model, a.Requests, a.Errors, a.Limited,
-				p90, a.TTFTN, a.OutTokens, a.GenMs, a.CacheRead, a.CacheTotal, p50, a.P50N); err != nil {
+				p90, a.TTFTN, a.OutTokens, a.GenMs, a.CacheRead, a.CacheTotal, p50, a.P50N, a.Rescued, a.Midstream); err != nil {
 				return err
 			}
 		}
@@ -330,7 +343,7 @@ func (t SQLTraffic) SaveHourly(ctx context.Context, from, to time.Time, data map
 
 func (t SQLTraffic) LoadHourly(ctx context.Context, from time.Time, groupID int64) (map[TKey]map[int64]Agg, error) {
 	q := `SELECT bucket, group_id, account_id, model, requests, errors, limited, COALESCE(ttft_p90, 0), ttft_n,
-	             out_tokens, gen_ms, cache_read, cache_total, COALESCE(ttft_p50, 0), p50_n
+	             out_tokens, gen_ms, cache_read, cache_total, COALESCE(ttft_p50, 0), p50_n, rescued, midstream
 	      FROM plus_dispatch_traffic_hourly WHERE bucket >= $1`
 	args := []any{from}
 	if groupID > 0 {
@@ -350,7 +363,7 @@ func (t SQLTraffic) LoadHourly(ctx context.Context, from time.Time, groupID int6
 			a Agg
 		)
 		if err := rows.Scan(&b, &k.Group, &k.Account, &k.Model, &a.Requests, &a.Errors, &a.Limited, &a.TTFTP90, &a.TTFTN,
-			&a.OutTokens, &a.GenMs, &a.CacheRead, &a.CacheTotal, &a.TTFTP50, &a.P50N); err != nil {
+			&a.OutTokens, &a.GenMs, &a.CacheRead, &a.CacheTotal, &a.TTFTP50, &a.P50N, &a.Rescued, &a.Midstream); err != nil {
 			return nil, err
 		}
 		m := out[k]
@@ -375,7 +388,11 @@ type TrafficLoader struct {
 	Ignored  func(ctx context.Context) []string
 	backfill bool
 	applied  string
+	ready    atomic.Bool // 启动后的第一次回填做完了（自动权重要等它：回填前小时桶里还没有救回 / 中途断开的次数）
 }
+
+// Ready 启动后的第一次回填做完了没有
+func (l *TrafficLoader) Ready() bool { return l.ready.Load() }
 
 const (
 	trafficBackfill  = 8 * 24 * time.Hour  // 启动时按当前口径重算多久
@@ -415,6 +432,7 @@ func (l *TrafficLoader) Refresh(ctx context.Context, now time.Time) error {
 		}
 	}
 	l.applied = key
+	l.ready.Store(true)
 	if !l.backfill {
 		l.backfill = true
 		if err := l.Store.PruneHourly(ctx, now.Add(-trafficRetention)); err != nil {

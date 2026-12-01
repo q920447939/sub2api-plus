@@ -129,7 +129,7 @@
                       <tbody>
                         <tr v-for="r in g.lanes" :key="r.model" data-testid="dispatch-account-lane">
                           <td class="font-mono text-sm">{{ r.model }}</td>
-                          <td><div class="font-semibold tabular-nums">权重 {{ weightText(r.weight) }}</div><div class="text-xs text-gray-500" :title="sourceTip(r.base_source)">{{ sourceText(r.base_source) }}</div></td>
+                          <td><div class="font-semibold tabular-nums">权重 {{ weightText(r.weight) }}</div><div class="text-xs text-gray-500" :title="sourceTip(r.base_source)">{{ sourceText(r.base_source) }}<template v-if="r.expires_at"> · {{ expiresText(r.expires_at) }}</template></div><div v-if="r.auto" class="text-xs text-gray-400" :title="autoTip(r.auto)">{{ autoText(r.auto) }}</div></td>
                           <td><Tag :text="STATE_META[r.state].label" :tone="STATE_META[r.state].tone" :tip="STATE_META[r.state].tip" /></td>
                           <td class="tabular-nums">{{ shareText(r.target) }}<div v-if="Math.abs(r.base_pct - r.target) >= 0.5" class="text-xs text-gray-500">基准 {{ shareText(r.base_pct) }}</div></td>
                           <td class="tabular-nums">{{ shareText(r.actual) }}</td>
@@ -196,7 +196,7 @@ import Tag from '../shared/Tag.vue'
 import Tags from '../shared/Tags.vue'
 import WeightDialog, { type WeightTarget } from '../shared/WeightDialog.vue'
 import { STATE_META } from '../shared/stateMeta'
-import { sourceText, sourceTip, whyText } from '../shared/laneText'
+import { autoText, autoTip, expiresText, sourceText, sourceTip, whyText } from '../shared/laneText'
 import { okRate, rateText, rateTone, shareText, weightText } from '../shared/rate'
 import { LV, STATUS_META, dt, flowText, lastText, num, pct1, platformName, times, tok } from '../shared/format'
 import { KIND_TEXT, hoursText, rateText as bRate, urgent, usd } from '../shared/billingText'

@@ -16,7 +16,7 @@
 //
 // 结果从哪来：service 包在「抢账号槽位」处登记一次尝试，在「记录上游失败」处标记失败，释放槽位时结算（见 Attempt）。
 // 哪些失败算账号的问题见 Attribution。
-// 状态全在内存（生产单实例），热路径不碰数据库和 Redis。不依赖 service 包。
+// 状态在内存里算，热路径不碰数据库和 Redis；由调用方定时导出落库（Export / Import），重启后接着用。不依赖 service 包。
 package runtime
 
 import (
@@ -46,6 +46,8 @@ type Config struct {
 	RampStallMinutes   int       `json:"ramp_stall_minutes"`   // 恢复期在同一档停这么久还升不上去，就提示人来处理（不会因此升档）
 	RampFailRate       float64   `json:"ramp_fail_rate"`       // 一档里失败率达到这个值（且失败至少 2 次）就退回上一档
 	KeepHealthy        int       `json:"keep_healthy"`         // 一条线路至少保留几个账号不暂停分配
+	ProbePerHour       float64   `json:"probe_per_hour"`       // 放量 / 恢复期的保底：小流量线路上每小时至少分到这么多次真实请求，不会卡在最低一档
+	ProvenHours        int       `json:"proven_hours"`         // 账号在一个模型上这么多小时内没有成功过，就当成没验证过：先少量放量（新账号、新加的模型、停了很久又开的）
 	// Attribution 哪些失败算账号的问题（状态码规则）
 	Attribution Attribution `json:"attribution"`
 }
@@ -54,7 +56,8 @@ type Config struct {
 func DefaultConfig() Config {
 	return Config{Enabled: true, MinShare: 0.01, DeadZone: 0.1, WindowSeconds: 120, MinSamples: 5, EvidenceSamples: 20, EvidenceMaxSeconds: 600, AvoidFailures: 10, AvoidRate: 0.8,
 		AvoidBaseSeconds: 30, AvoidMaxSeconds: 300, EscalateCount: 3, EscalateMinutes: 60,
-		RampSteps: []float64{0.01, 0.05, 0.2, 0.5}, RampSuccesses: 5, RampStaySeconds: 120, RampStallMinutes: 120, RampFailRate: 0.3, KeepHealthy: 2}
+		RampSteps: []float64{0.01, 0.05, 0.2, 0.5}, RampSuccesses: 5, RampStaySeconds: 120, RampStallMinutes: 120, RampFailRate: 0.3, KeepHealthy: 2,
+		ProbePerHour: 2, ProvenHours: 24}
 }
 
 // 统计用的内部粒度和上限：窗口按 10 秒一格切开存（最长 10 分钟），不是业务参数，不开放配置
@@ -124,6 +127,12 @@ func (c *Config) Normalize() {
 	}
 	if c.KeepHealthy < 0 {
 		c.KeepHealthy = d.KeepHealthy
+	}
+	if c.ProbePerHour <= 0 || c.ProbePerHour > 60 {
+		c.ProbePerHour = d.ProbePerHour
+	}
+	if c.ProvenHours <= 0 || c.ProvenHours > 24*7 {
+		c.ProvenHours = d.ProvenHours
 	}
 	c.Attribution.normalize()
 }

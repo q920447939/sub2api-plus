@@ -21,7 +21,7 @@ func (s *Service) manualRulesOf(ctx context.Context, st *state, groupID int64) [
 	}
 	out := []ActiveRule{}
 	for _, r := range st.rules {
-		if r.GroupID != groupID || r.Source == SourceMigrate {
+		if r.GroupID != groupID || r.Auto() {
 			continue
 		}
 		a := ActiveRule{Rule: r}

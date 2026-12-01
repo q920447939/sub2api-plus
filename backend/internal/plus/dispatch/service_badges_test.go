@@ -27,7 +27,7 @@ func TestBadgesWording(t *testing.T) {
 	s := badgeService(true,
 		Rule{AccountID: 10, GroupID: 1, Model: "a", Weight: 0, Source: SourceManual},
 		Rule{AccountID: 11, GroupID: 1, Model: "a", Weight: 2, Source: SourceManual},
-		Rule{AccountID: 12, GroupID: 1, Model: "a", Weight: 0, Source: SourceMigrate},
+		Rule{AccountID: 12, GroupID: 1, Model: "a", Weight: 0, Source: SourceAuto},
 		Rule{AccountID: 13, GroupID: 1, Model: "a", Weight: 0, Source: SourceManual},
 		Rule{AccountID: 13, GroupID: 1, Model: "b", Weight: 2, Source: SourceManual},
 	)

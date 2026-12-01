@@ -74,7 +74,7 @@ func TestGroupDetailShowsShareDeviation(t *testing.T) {
 func TestGroupDetailCollapsesIdleZeroWeight(t *testing.T) {
 	now := time.Now()
 	st := &state{now: now, cat: testCatalog(), tr: testTraffic(now, row(10, "a", 100)),
-		rules: []Rule{{AccountID: 11, GroupID: 1, Weight: 0, Source: SourceMigrate}}}
+		rules: []Rule{{AccountID: 11, GroupID: 1, Weight: 0, Source: SourceAuto}}}
 	d, err := (&Service{}).groupDetailOf(st, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -91,7 +91,7 @@ func TestGroupDetailCollapsesIdleZeroWeight(t *testing.T) {
 		t.Fatalf("分组里应该有 1 个零权重账号：%+v", d.Group)
 	}
 	// 页面要写「为什么没流量」，所以收起来的账号也要带上权重来源和状态
-	if len(a.IdleRows) != 1 || a.IdleRows[0].AccountID != 11 || a.IdleRows[0].BaseSource != SourceMigrate || a.IdleRows[0].State != StateZero {
+	if len(a.IdleRows) != 1 || a.IdleRows[0].AccountID != 11 || a.IdleRows[0].BaseSource != SourceAuto || a.IdleRows[0].State != StateZero {
 		t.Fatalf("收起来的零权重账号要带明细（来源是初始基线、状态零权重）：%+v", a.IdleRows)
 	}
 }

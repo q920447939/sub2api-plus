@@ -15,7 +15,8 @@
             <td class="truncate font-semibold"><router-link :to="`${DISPATCH_BASE}/account/${r.account_id}`" class="hover:underline">{{ aname(r.account_id) }}</router-link></td>
             <td>
               <div class="font-semibold tabular-nums">权重 {{ weightText(r.weight) }}</div>
-              <div class="text-xs text-gray-500" :title="sourceTip(r.base_source)">{{ sourceText(r.base_source) }}</div>
+              <div class="text-xs text-gray-500" :title="sourceTip(r.base_source)">{{ sourceText(r.base_source) }}<template v-if="r.expires_at"> · {{ expiresText(r.expires_at) }}</template></div>
+              <div v-if="r.auto" class="mt-0.5 text-xs text-gray-400" :title="autoTip(r.auto)" data-testid="dispatch-lane-auto">{{ autoText(r.auto) }}</div>
             </td>
             <td>
               <Tag :text="STATE_META[r.state].label" :tone="STATE_META[r.state].tone" :tip="STATE_META[r.state].tip" :sub="stateSub(r)" />
@@ -53,7 +54,7 @@ import { DISPATCH_BASE } from '../routes'
 import Tag from './Tag.vue'
 import { STATE_META } from './stateMeta'
 import { num } from './format'
-import { DEV_TIP, sourceText, sourceTip, whyText } from './laneText'
+import { DEV_TIP, autoText, autoTip, expiresText, sourceText, sourceTip, whyText } from './laneText'
 import { devText, devTone, shareText, weightText } from './rate'
 
 const props = defineProps<{ lane: GroupLane; names: NameMap }>()

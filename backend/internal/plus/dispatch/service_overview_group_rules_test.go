@@ -25,7 +25,7 @@ func manualState() *state {
 	return &state{cat: testCatalog(), rules: []Rule{
 		{AccountID: 11, GroupID: 1, Model: "a", Weight: 2, Source: SourceManual, RecordID: &r2},
 		{AccountID: 10, GroupID: 1, Model: "a", Weight: 0, Source: SourceManual, RecordID: &r1},
-		{AccountID: 10, GroupID: 1, Model: "b", Weight: 0, Source: SourceMigrate},
+		{AccountID: 10, GroupID: 1, Model: "b", Weight: 0, Source: SourceAuto},
 		{AccountID: 10, GroupID: 2, Model: "a", Weight: 0, Source: SourceManual},
 	}}
 }

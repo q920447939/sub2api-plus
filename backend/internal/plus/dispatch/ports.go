@@ -86,22 +86,28 @@ type IgnoreStore interface {
 
 // Rule 人工基准（account × group × model），执行层和预计都按它算份额（见 lanes.go、alloc 包）
 type Rule struct {
-	AccountID   int64      `json:"account_id"`
-	GroupID     int64      `json:"group_id"`
-	Model       string     `json:"model"`  // 空 = 这个分组里它的全部模型
-	Weight      float64    `json:"weight"` // 基准权重；0 = 零权重（不分份额，排在名单最后）
-	Hard        bool       `json:"hard"`   // 权重 0 时全停：连零权重也不接
-	LockedUntil *time.Time `json:"locked_until,omitempty"`
-	Pct         *float64   `json:"pct,omitempty"` // 保存时它在这个分组预计承接的百分比（展示用）
-	Source      string     `json:"source"`        // manual | migrate
-	RecordID    *int64     `json:"record_id,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
+	AccountID   int64       `json:"account_id"`
+	GroupID     int64       `json:"group_id"`
+	Model       string      `json:"model"`  // 空 = 这个分组里它的全部模型
+	Weight      float64     `json:"weight"` // 基准权重；0 = 零权重（不分份额，排在名单最后）
+	Hard        bool        `json:"hard"`   // 权重 0 时全停：连零权重也不接
+	LockedUntil *time.Time  `json:"locked_until,omitempty"`
+	Pct         *float64    `json:"pct,omitempty"`         // 保存时它在这个分组预计承接的百分比（展示用）
+	Source      string      `json:"source"`                // manual | auto
+	ExpiresAt   *time.Time  `json:"expires_at,omitempty"`  // 人工设定到期自动失效（空 = 一直有效）
+	Detail      *AutoDetail `json:"auto_detail,omitempty"` // 自动权重是怎么算出来的
+	RecordID    *int64      `json:"record_id,omitempty"`
+	CreatedAt   time.Time   `json:"created_at"`
 }
+
+// Auto 不是人设的（自动权重；旧版的初始基线也算）：人工设定永远优先于它
+func (r Rule) Auto() bool { return r.Source != SourceManual }
 
 // 规则的来源
 const (
 	SourceManual  = "manual"  // 人在调权弹层里设的
-	SourceMigrate = "migrate" // 切换到分配表时按近 7 天实际占比写的初始值
+	SourceAuto    = "auto"    // 系统按真实流量算的自动权重（plus_dispatch_auto）
+	SourceMigrate = "migrate" // 旧版：切换到分配表时按近 7 天实际占比写的初始值（迁移 273 已删掉，读到时按自动权重对待）
 )
 
 func (r Rule) key() ruleKey { return ruleKey{r.AccountID, r.GroupID, r.Model} }

@@ -129,6 +129,7 @@ backend/migrations/269_plus_dispatch_snooze.sql   「已知，暂时不提醒」
 backend/migrations/270_plus_dispatch_lock.sql   人工锁定
 backend/migrations/271_plus_dispatch_newcomer_baseline.sql   删掉新接入账号的初始基线（数据迁移，不建表）
 backend/migrations/272_plus_dispatch_billing.sql   上游余额和实际倍率的读数
+backend/migrations/273_plus_dispatch_auto.sql   自动权重、故障保护状态落库、份额快照、凭证指纹；删掉初始基线；人工设定加到期时间
 backend/migrations/259_plus_dispatch.sql
 backend/migrations/260_plus_dispatch_reference_defaults.sql   流量类参照默认值（至少 1 家可比；报错率 / 限流率按绝对值兜底）
 backend/migrations/261_plus_dispatch_v2.sql   上游调度台 v2（体检按账号 × 模型、权重按分组 × 模型）

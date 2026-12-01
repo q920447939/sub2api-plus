@@ -74,6 +74,23 @@
           <Row label="最少请求数">状态条每一格 <NumInput :value="R.history_min_sample" :disabled="same" @change="setRule('history_min_sample', $event)" /> 次，当前状态 <NumInput :value="R.min_sample" :disabled="same" @change="setRule('min_sample', $event)" /> 次</Row>
         </div>
 
+        <div class="px-1 pt-2 text-sm text-gray-500">自动分配</div>
+        <div class="card divide-y divide-gray-100 dark:divide-dark-700" data-testid="dispatch-config-auto">
+          <Row label="启用"><Toggle :model-value="au.enabled" @update:model-value="setAuto({ enabled: $event })" /></Row>
+          <Row label="策略">
+            <select class="input w-36 py-1.5" :value="au.strategy" data-testid="dispatch-config-strategy" @change="setAuto({ strategy: ($event.target as HTMLSelectElement).value as AutoStrategy })">
+              <option value="balanced">均衡</option>
+              <option value="quality">质量优先</option>
+              <option value="cost">成本优先</option>
+            </select>
+          </Row>
+          <Row label="重算">每 <NumInput :value="au.interval_minutes" @change="setAuto({ interval_minutes: $event })" /> 分钟按近 24 小时的真实流量重算一次；每次一个账号的权重最多变 <NumInput :value="au.max_step" @change="setAuto({ max_step: $event })" /> 倍</Row>
+          <div class="px-5 py-2.5 text-xs text-gray-400">
+            每条线路（分组 × 模型）上，按客户实际要等多久（首字 + 按线路平均长度的生成时间 + 失败折算：换号救回 3 秒、回答中途断开 20 秒、客户看到报错 60 秒）和有效倍率（上游倍率 × 缓存折算）给每个账号打分，权重按得分分配，线路平均是 1。
+            均衡两项同等看待；质量优先更看重等待时间，成本优先更看重倍率。上游倍率依次取实测、上游声明、账号倍率，都没有时按同线路的中位数。人工设定优先于自动权重。关闭后自动权重清空，没有人工设定的账号按普通份额分。
+          </div>
+        </div>
+
         <div class="px-1 pt-2 text-sm text-gray-500">故障保护</div>
         <div class="card divide-y divide-gray-100 dark:divide-dark-700">
           <Row label="启用"><Toggle :model-value="rt.enabled" @update:model-value="setRt({ enabled: $event })" /></Row>
@@ -96,6 +113,8 @@
           <Row label="恢复档位">暂停结束后，分配上限按 <PctListInput :value="rt.ramp_steps" @change="setRt({ ramp_steps: $event })" /> % 逐档放开，走完回到原分配比例</Row>
           <Row label="升档条件">每档累计成功 <NumInput :value="rt.ramp_successes" @change="setRt({ ramp_successes: $event })" /> 次，且至少停留 <NumInput :value="rt.ramp_stay_seconds" @change="setRt({ ramp_stay_seconds: $event })" /> 秒</Row>
           <Row label="久未升档提示">在同一档停满 <NumInput :value="rt.ramp_stall_minutes" @change="setRt({ ramp_stall_minutes: $event })" /> 分钟仍没有攒够成功次数，页面提示人来处理（没有成功的请求不会自动升档）</Row>
+          <Row label="放量验证">账号在一个模型上 <NumInput :value="rt.proven_hours" @change="setRt({ proven_hours: $event })" /> 小时内没有成功过（新账号、新加的模型、很久没流量），先从最低一档放量验证</Row>
+          <Row label="小流量保底">放量和恢复期里，每条线路每小时至少分到 <NumInput :value="rt.probe_per_hour" @change="setRt({ probe_per_hour: $event })" /> 次真实请求，流量少的线路也能攒够证据升档</Row>
           <Row label="退档">一档里失败率达到 <NumInput :value="pctOf(rt.ramp_fail_rate)" @change="setRt({ ramp_fail_rate: $event / 100 })" /> %（至少失败 2 次）退回上一档，之后每档停留时间翻倍</Row>
           <div class="px-5 py-2.5 text-xs text-gray-400">首字超时由网关判定，依赖配置项 gateway.openai_first_output_timeout_seconds（仅 OpenAI；0 表示关闭，关闭时系统看不到卡住的请求）。</div>
         </div>
@@ -148,7 +167,7 @@ import Toggle from '@/components/common/Toggle.vue'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { STATUS_ORDER } from '@/plus/channelstatus/status'
-import { dispatchApi, type Attribution, type BillingConfig, type Config, type ConfigView, type HealthRules, type ItemView, type Meta, type Plan, type RuntimeConfig } from '../api'
+import { dispatchApi, type Attribution, type AutoConfig, type AutoStrategy, type BillingConfig, type Config, type ConfigView, type HealthRules, type ItemView, type Meta, type Plan, type RuntimeConfig } from '../api'
 import ItemDialog from '../shared/ItemDialog.vue'
 import { STATUS_META, everyText, num, platformName, someNames, tok } from '../shared/format'
 
@@ -249,6 +268,10 @@ function saveCfg(patch: Partial<Config>) {
 const attr = computed(() => cfg.value?.config.runtime.attribution ?? { ignore_statuses: [], count_statuses: [] })
 const rt = computed(() => cfg.value!.config.runtime)
 const bl = computed(() => cfg.value!.config.billing)
+const au = computed(() => cfg.value!.config.auto)
+function setAuto(patch: Partial<AutoConfig>) {
+  void saveCfg({ auto: { ...cfg.value!.config.auto, ...patch } })
+}
 function setBilling(patch: Partial<BillingConfig>) {
   void saveCfg({ billing: { ...cfg.value!.config.billing, ...patch } })
 }

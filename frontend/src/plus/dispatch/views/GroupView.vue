@@ -38,15 +38,16 @@
           </table>
         </div>
 
-        <div class="px-1 text-sm text-gray-500">人工设定 · {{ data.manual.length }}<span class="ml-2 text-xs text-gray-400">在上面账号表或下面线路明细里点「调整」设置；切换时生成的初始基线在各线路的「基准权重」里看，不能撤销，人工设定优先于它</span></div>
+        <div class="px-1 text-sm text-gray-500">人工设定（例外）· {{ data.manual.length }}<span class="ml-2 text-xs text-gray-400">平时不用管：系统每 10 分钟按真实流量算自动权重。需要例外时在上面账号表或下面线路明细里点「调整」；人工设定优先于自动权重，到期后自动回到自动权重</span></div>
         <div class="card overflow-x-auto p-0" data-testid="dispatch-group-manual">
           <table v-if="data.manual.length" class="table">
-            <thead><tr><th>账号</th><th>模型</th><th>设置</th><th>谁 · 什么时候 · 为什么</th><th></th></tr></thead>
+            <thead><tr><th>账号</th><th>模型</th><th>设置</th><th>到期</th><th>谁 · 什么时候 · 为什么</th><th></th></tr></thead>
             <tbody>
               <tr v-for="r in data.manual" :key="`${r.account_id}-${r.model}`" data-testid="dispatch-group-rule">
                 <td class="whitespace-nowrap font-semibold"><router-link :to="`${DISPATCH_BASE}/account/${r.account_id}`" class="hover:underline">{{ aname(r.account_id) }}</router-link></td>
                 <td :class="r.model ? 'font-mono text-sm' : 'text-gray-500'">{{ r.model || '全部模型' }}</td>
                 <td><FlowButton :rules="[r]" :groups="1" :model="r.model" @click="weight = { accountId: r.account_id, model: r.model }" /></td>
+                <td class="whitespace-nowrap text-xs" :class="r.expires_at ? 'text-gray-600' : 'text-amber-600'" data-testid="dispatch-group-rule-expires">{{ r.expires_at ? expiresText(r.expires_at) : '一直有效' }}</td>
                 <td class="max-w-[360px] truncate text-xs text-gray-500">{{ [r.operator?.split('@')[0], dt(r.created_at), r.note].filter(Boolean).join(' · ') }}</td>
                 <td class="text-right"><button type="button" class="btn btn-secondary btn-sm" @click="restore(r)">撤销设定</button></td>
               </tr>
@@ -89,7 +90,7 @@ import LaneTable from '../shared/LaneTable.vue'
 import Tag from '../shared/Tag.vue'
 import WeightDialog, { type WeightTarget } from '../shared/WeightDialog.vue'
 import { STATE_META } from '../shared/stateMeta'
-import { DEV_TIP } from '../shared/laneText'
+import { DEV_TIP, expiresText } from '../shared/laneText'
 import { dt, num, platformName } from '../shared/format'
 import { devText, devTone, okRate, rateText, rateTone, shareText } from '../shared/rate'
 
@@ -135,7 +136,7 @@ function toggle(model: string) {
   open.value = s
 }
 
-// 撤销一条人工设定（初始基线不在这个列表里，后端也会拒绝）
+// 撤销一条人工设定，这条线路回到自动权重（自动权重不在这个列表里，后端也会拒绝）
 async function restore(r: Rule) {
   try {
     await dispatchApi.restore(r.account_id, r.group_id, r.model)

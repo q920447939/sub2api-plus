@@ -58,7 +58,15 @@
         <span class="flex-1 text-gray-600 dark:text-dark-300">{{ lockedUntil ? `已锁定，${lockText(lockedUntil)} 前系统不再自动调整这个账号（所有分组和模型）` : '锁定后 24 小时内，系统不再自动压它的份额、也不暂停它；你设的权重（含零权重）照常生效' }}</span>
         <button type="button" class="btn btn-secondary btn-sm" :disabled="locking" @click="toggleLock">{{ lockedUntil ? '解除锁定' : '锁定 24 小时' }}</button>
       </div>
-      <input v-model="note" class="input mt-4" placeholder="备注（可不填）" />
+      <div class="mt-4 flex flex-wrap items-center gap-2">
+        <input v-model="note" class="input min-w-0 flex-1" placeholder="备注（可不填）" />
+        <label class="flex items-center gap-1.5 text-sm text-gray-600 dark:text-gray-300" title="人工设定是例外：到期后这条线路回到系统按真实流量算的自动权重">
+          有效期
+          <select v-model.number="expires" class="input w-28 py-1.5" data-testid="dispatch-weight-expires">
+            <option v-for="o in EXPIRES" :key="o.h" :value="o.h">{{ o.label }}</option>
+          </select>
+        </label>
+      </div>
     </div>
     <template #footer>
       <div class="flex justify-end gap-3">
@@ -103,6 +111,16 @@ const sheet = ref<Sheet | null>(null)
 const rows = ref<SheetRow[]>([])
 const origin = ref<SheetRow[]>([]) // 打开弹层时每个分组的设置：用来判断哪个分组动过
 const note = ref('')
+// 人工设定默认 7 天后到期，回到自动权重；要一直有效得特意选
+const EXPIRES = [
+  { h: 6, label: '6 小时' },
+  { h: 24, label: '1 天' },
+  { h: 72, label: '3 天' },
+  { h: 168, label: '7 天' },
+  { h: 720, label: '30 天' },
+  { h: 0, label: '一直有效' }
+]
+const expires = ref(168)
 const error = ref('')
 const saving = ref(false)
 const confirming = ref(false)
@@ -177,7 +195,7 @@ const dangerText = computed(() => {
 
 function req() {
   const t = props.target!
-  return { account_id: t.accountId, model: t.model ?? '', also: t.also ?? [], rows: rows.value, note: note.value }
+  return { account_id: t.accountId, model: t.model ?? '', also: t.also ?? [], rows: rows.value, note: note.value, expires_hours: expires.value }
 }
 
 async function preview() {

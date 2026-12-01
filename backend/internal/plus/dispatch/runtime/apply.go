@@ -14,6 +14,7 @@ type cand struct {
 	base   float64 // 去掉被暂停的账号以后，只按 w 算出来的份额
 	v      view
 	locked bool
+	probe  float64 // 放量保底：这条线路上「每小时 ProbePerHour 次」折成的份额
 }
 
 // Name 层名
@@ -30,6 +31,10 @@ func (g *Guard) Apply(l alloc.Lane, es []alloc.Entry, n *alloc.Notes) {
 	cs := g.candidates(model, es, cfg)
 	if len(cs) < 2 || !hasTrouble(cs) {
 		return
+	}
+	probe := g.probeShare(l, cfg)
+	for k := range cs {
+		cs[k].probe = probe
 	}
 
 	// 1. 谁暂停分配：至少保留 KeepHealthy 个账号，不够时把失败率最低的几个放回来（只压低份额上限，不暂停）
@@ -111,15 +116,17 @@ func (g *Guard) candidates(model string, es []alloc.Entry, cfg Config) []cand {
 			continue
 		}
 		c := cand{i: i, w: e.Weight * e.Factor, locked: e.Locked}
-		newcomer := g.isNewcomer(e.AccountID) // 新接入的账号：第一次出现在线路上就建状态，从最低一档开始放量
+		newcomer := g.isNewcomer(e.AccountID, model) // 最近没验证过：第一次出现在线路上就建状态，从最低一档开始放量
 		if s := g.get(e.AccountID, model, newcomer); s != nil {
 			s.mu.Lock()
 			switch {
 			case newcomer && !s.welcomed:
 				s.welcomed, s.fresh = true, true
 				s.startRamp(cfg, now)
-			case s.fresh && !newcomer:
-				s.ramping, s.fresh, s.tier = false, false, 0 // 人工设了权重，或者不再算新接入：不再按放量压它
+			case !newcomer && s.welcomed && !s.ramping:
+				// 放量走完、也有了成功记录：清掉标记，以后很久没流量再回来时重新验证。
+				// 放量途中有了第一次成功不会提前结束放量——每一档照样要攒够成功次数
+				s.welcomed = false
 			}
 			c.v = s.view(cfg, now)
 			s.mu.Unlock()
@@ -174,7 +181,7 @@ func judge(c cand, cfg Config, rates []float64) (float64, string) {
 		return capv, why
 	}
 	if c.v.ramping {
-		cp := max(c.v.tierCap, floor)
+		cp := max(c.v.tierCap, floor, min(c.base, c.probe)) // 小流量线路：最低一档也保证每小时有几次真实请求，攒得够证据
 		if c.v.fresh {
 			limit(cp, fmt.Sprintf(NewcomerNote+"第 %d/%d 档，分配上限 %.1f%%（攒够成功次数自动升档）", c.v.tier, c.v.tiers, cp*100))
 		} else {

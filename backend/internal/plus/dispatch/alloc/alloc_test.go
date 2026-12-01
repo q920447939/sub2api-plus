@@ -176,7 +176,7 @@ func TestLockedIgnoresSystemLayers(t *testing.T) {
 func TestTraceRecordsLayers(t *testing.T) {
 	p := plan(t, []BaseRule{{GroupID: 1, AccountID: 1, Weight: 2}}, []Layer{capLayer{1: 0.3}}, cands(1, 2))
 	tr := p.Entries[0].Trace
-	if len(tr) != 2 || tr[0].Layer != "人工基准" || tr[1].Layer != "test-cap" {
+	if len(tr) != 2 || tr[0].Layer != "权重" || tr[1].Layer != "test-cap" {
 		t.Fatalf("trace: %+v", tr)
 	}
 	if fast := (&Policy{Base: NewBaseTable(nil, nil)}).Plan(lane, cands(1), false); fast.Entries[0].Trace != nil {

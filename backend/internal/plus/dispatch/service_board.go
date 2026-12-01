@@ -238,7 +238,7 @@ func (s *Service) accountRow(ctx context.Context, st *state, a *CatAccount, g Gr
 		}
 	}
 	for _, x := range st.rules {
-		if x.AccountID == a.ID && x.Source != SourceMigrate { // 标签和按钮只看人工设置：迁移写的初始值和切换前一样
+		if x.AccountID == a.ID && !x.Auto() { // 标签和按钮只看人工设置：迁移写的初始值和切换前一样
 			r.Rules = append(r.Rules, x)
 		}
 	}
@@ -452,7 +452,7 @@ func (s *Service) Account(ctx context.Context, id int64, g Gran) (*AccountDetail
 			}
 		}
 		for _, x := range st.rules {
-			if x.AccountID == id && x.Model == m.Model && x.Source != SourceMigrate {
+			if x.AccountID == id && x.Model == m.Model && !x.Auto() {
 				row.Rules = append(row.Rules, x)
 			}
 		}

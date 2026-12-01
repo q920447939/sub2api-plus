@@ -62,10 +62,47 @@ export interface Rule {
   hard: boolean
   locked_until?: string
   pct?: number
-  /** manual = 人设的；migrate = 切换到分配表时按近 7 天实际占比写的初始值 */
-  source: 'manual' | 'migrate'
+  /** manual = 人设的；auto = 系统按真实流量算的自动权重 */
+  source: 'manual' | 'auto'
+  /** 人工设定什么时候到期（空 = 一直有效） */
+  expires_at?: string
+  /** 自动权重是怎么算出来的 */
+  auto_detail?: AutoDetail
   record_id?: number
   created_at: string
+}
+
+/** 自动权重是怎么算出来的（客户等待秒数 × 有效倍率，按策略打分，平均是 1） */
+export interface AutoDetail {
+  strategy: AutoStrategy
+  /** 近 24 小时的请求（按时间衰减后的次数） */
+  samples: number
+  ttft_sec: number
+  gen_sec: number
+  fail_sec: number
+  wait_sec: number
+  lane_wait: number
+  rate: number
+  rate_source: 'measured' | 'declared' | 'account' | 'median' | 'unknown'
+  cache_hit: number
+  eff_rate: number
+  lane_rate: number
+  score: number
+  /** 这次算出来的权重（还没平滑） */
+  target: number
+  smoothed?: boolean
+  /** 线路没有首字和生成时间的数据（非流式）时，按这么多秒算底数 */
+  base_sec?: number
+}
+
+export type AutoStrategy = 'balanced' | 'quality' | 'cost'
+
+/** 自动分配 */
+export interface AutoConfig {
+  enabled: boolean
+  strategy: AutoStrategy
+  interval_minutes: number
+  max_step: number
 }
 
 export interface AccountRow {
@@ -422,6 +459,7 @@ export interface Config {
   runtime: RuntimeConfig
   timeline_days: number
   billing: BillingConfig
+  auto: AutoConfig
 }
 
 // ---------- 上游余额和实际倍率 ----------
@@ -502,6 +540,10 @@ export interface RuntimeConfig {
   ramp_stall_minutes: number
   ramp_fail_rate: number
   keep_healthy: number
+  /** 放量 / 恢复期的保底：小流量线路上每小时至少分到这么多次真实请求 */
+  probe_per_hour: number
+  /** 账号在一个模型上这么多小时内没有成功过，就先少量放量验证 */
+  proven_hours: number
   attribution: Attribution
 }
 
@@ -626,6 +668,8 @@ export interface SheetReq {
   also: string[]
   rows: SheetRow[]
   note?: string
+  /** 人工设定多少小时后自动失效，回到自动权重（0 = 一直有效） */
+  expires_hours?: number
 }
 
 // ---------- 调度总览：平台 → 分组 → 线路 ----------
@@ -696,8 +740,12 @@ export interface Overview {
 export interface GroupLaneRow {
   account_id: number
   weight: number
-  /** manual 人工设定 / migrate 初始基线 / 空 = 没设（默认权重） */
-  base_source: 'manual' | 'migrate' | ''
+  /** manual 人工设定 / auto 自动权重 / 空 = 还没有自动权重（按普通份额） */
+  base_source: 'manual' | 'auto' | ''
+  /** 自动权重是怎么算出来的 */
+  auto?: AutoDetail
+  /** 人工设定什么时候到期 */
+  expires_at?: string
   state: DispatchState
   /** 这条线路上没有自己的证据，状态随账号整体 */
   inherited?: boolean

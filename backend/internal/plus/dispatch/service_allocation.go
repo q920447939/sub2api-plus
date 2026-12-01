@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"sort"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/plus/dispatch/alloc"
 )
@@ -21,7 +22,9 @@ type AllocRow struct {
 	Locked     bool         `json:"locked"`
 	Pct        float64      `json:"pct"` // 最终占比
 	Steps      []alloc.Step `json:"steps"`
-	BaseSource string       `json:"base_source"` // manual | migrate | 空（没设，按默认权重）
+	BaseSource string       `json:"base_source"`          // manual | auto | 空（没设，按默认权重）
+	Auto       *AutoDetail  `json:"auto,omitempty"`       // 自动权重是怎么算出来的
+	ExpiresAt  *time.Time   `json:"expires_at,omitempty"` // 人工设定什么时候到期
 }
 
 // AllocLane 一条线路（分组 × 模型）
@@ -89,7 +92,14 @@ func (l *Lanes) explain(groupID int64, m laneModel) (lane AllocLane, found bool)
 			steps = []alloc.Step{}
 		}
 		lane.Rows = append(lane.Rows, AllocRow{AccountID: e.AccountID, Weight: e.Weight, BasePct: round1(only.Share(e.AccountID) * 100),
-			Factor: e.Factor, Cap: e.Cap, Gate: e.Gate.String(), Locked: e.Locked, Pct: round1(e.Share * 100), Steps: steps, BaseSource: baseSource(l.base, groupID, m.Model, e.AccountID)})
+			Factor: e.Factor, Cap: e.Cap, Gate: e.Gate.String(), Locked: e.Locked, Pct: round1(e.Share * 100), Steps: steps})
+		row := &lane.Rows[len(lane.Rows)-1]
+		if r := effectiveRule(l.base, e.AccountID, groupID, m.Model); r != nil {
+			row.BaseSource, row.ExpiresAt = r.Source, r.ExpiresAt
+			if r.Auto() {
+				row.BaseSource, row.Auto = SourceAuto, r.Detail
+			}
+		}
 	}
 	sort.SliceStable(lane.Rows, func(i, j int) bool {
 		if lane.Rows[i].Pct != lane.Rows[j].Pct {
@@ -98,14 +108,6 @@ func (l *Lanes) explain(groupID int64, m laneModel) (lane AllocLane, found bool)
 		return lane.Rows[i].AccountID < lane.Rows[j].AccountID
 	})
 	return lane, true
-}
-
-// baseSource 这个账号在线路上的基准权重来自哪里：manual（人设的）/ migrate（切换时生成的初始基线）/ 空（没设，按默认权重）
-func baseSource(rules []Rule, groupID int64, model string, accountID int64) string {
-	if r := effectiveRule(rules, accountID, groupID, model); r != nil {
-		return r.Source
-	}
-	return ""
 }
 
 func modeName(m alloc.Mode) string {

@@ -44,12 +44,7 @@ func (l rulesLoader) LoadRules(ctx context.Context) (bool, []alloc.BaseRule, err
 	if err != nil {
 		return false, nil, err
 	}
-	l.guard.SetConfig(cfg.Runtime)
-	if ids, nerr := l.repo.ListNewcomers(ctx, newAccountDays); nerr != nil {
-		log.Printf("[plus.dispatch] list newcomers: %v（沿用上一份新接入名单）", nerr)
-	} else {
-		l.guard.SetNewcomers(ids)
-	}
+	l.guard.SetConfig(cfg.Runtime) // 「最近验证过」的名单由 AutoService 每分钟刷新
 	return l.repo.LoadRules(ctx)
 }
 

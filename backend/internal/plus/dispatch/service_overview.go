@@ -50,13 +50,13 @@ func ruleCounts(rules []Rule) (map[int64]ruleCount, map[groupAcc]ruleCount) {
 	// 人在分组上设了「全部模型」：同一分组里它的初始基线都被盖住（见 effectiveRule），不再算数
 	wholeManual := map[groupAcc]bool{}
 	for _, r := range rules {
-		if r.Model == "" && r.Source != SourceMigrate {
+		if r.Model == "" && !r.Auto() {
 			wholeManual[groupAcc{r.GroupID, r.AccountID}] = true
 		}
 	}
 	for _, r := range rules {
 		k := groupAcc{r.GroupID, r.AccountID}
-		if r.Source == SourceMigrate && wholeManual[k] {
+		if r.Auto() && wholeManual[k] {
 			continue
 		}
 		a, g := byAcc[r.AccountID], byGroup[k]

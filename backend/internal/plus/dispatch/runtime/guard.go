@@ -6,7 +6,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/plus/dispatch/alloc"
 )
+
+// staleAfter 「账号 × 模型」这么久没有请求，状态整个清掉（账号停用、模型删了）
+const staleAfter = 7 * 24 * time.Hour
 
 // EventKind 事件类型
 type EventKind string
@@ -42,8 +47,9 @@ type key struct {
 // Guard 故障保护。并发安全，一个进程一个。
 type Guard struct {
 	cfg       atomic.Pointer[Config]
-	newcomers atomic.Pointer[map[int64]struct{}] // 新接入的账号（名单随规则每 10 秒刷新）
-	states    sync.Map                           // key → *state
+	proven    atomic.Pointer[map[key]struct{}]       // 最近验证过的「账号 × 模型」（ProvenHours 内有成功的请求）；nil = 还没加载
+	laneRates atomic.Pointer[map[alloc.Lane]float64] // 各线路每小时多少请求（放量保底用）
+	states    sync.Map                               // key → *state
 	attempts  attempts
 	now       func() time.Time
 	// OnEvent 不能阻塞（在请求路径上被调用）；为 nil 时丢弃
@@ -66,23 +72,48 @@ func (g *Guard) SetConfig(c Config) {
 // Config 当前配置
 func (g *Guard) Config() Config { return *g.cfg.Load() }
 
-// SetNewcomers 换新接入账号的名单。名单里的账号第一次出现在一条线路上时，从恢复期的最低一档开始放量，
-// 攒够成功次数自动升档，不是一进分组就拿一份普通份额。账号不在名单里了（超过 3 天、或者人工设了权重）就不再按放量压它。
-func (g *Guard) SetNewcomers(ids []int64) {
-	m := make(map[int64]struct{}, len(ids))
-	for _, id := range ids {
-		m[id] = struct{}{}
+// SetProven 换「最近验证过」的名单：账号 → 模型（ProvenHours 内在这个模型上有成功的请求）。
+// 不在名单里的「账号 × 模型」第一次出现在线路上时，从恢复期的最低一档开始放量，攒够成功次数自动升档——
+// 新账号、新加进映射的模型、停了很久又打开的账号都一样，先用少量真实请求证明它没问题。
+func (g *Guard) SetProven(pairs map[int64][]string) {
+	m := make(map[key]struct{}, len(pairs)*4)
+	for id, ms := range pairs {
+		for _, mdl := range ms {
+			m[key{id, normModel(mdl)}] = struct{}{}
+		}
 	}
-	g.newcomers.Store(&m)
+	g.proven.Store(&m)
 }
 
-func (g *Guard) isNewcomer(id int64) bool {
-	m := g.newcomers.Load()
+// isNewcomer 这个「账号 × 模型」最近没有验证过（名单还没加载时一律不算，免得刚启动就把所有账号压到最低）
+func (g *Guard) isNewcomer(id int64, model string) bool {
+	m := g.proven.Load()
 	if m == nil {
 		return false
 	}
-	_, ok := (*m)[id]
-	return ok
+	_, ok := (*m)[key{id, model}]
+	return !ok
+}
+
+// SetLaneRates 各线路每小时多少请求：小流量线路上放量的最低一档也要保证每小时有 ProbePerHour 次真实请求
+func (g *Guard) SetLaneRates(r map[alloc.Lane]float64) {
+	m := make(map[alloc.Lane]float64, len(r))
+	for l, v := range r {
+		m[alloc.Lane{GroupID: l.GroupID, Model: normModel(l.Model)}] = v
+	}
+	g.laneRates.Store(&m)
+}
+
+// probeShare 这条线路上「每小时 ProbePerHour 次」折成的份额（不知道流量时为 0）
+func (g *Guard) probeShare(l alloc.Lane, cfg Config) float64 {
+	m := g.laneRates.Load()
+	if m == nil {
+		return 0
+	}
+	if r := (*m)[alloc.Lane{GroupID: l.GroupID, Model: normModel(l.Model)}]; r > 0 {
+		return min(1, cfg.ProbePerHour/r)
+	}
+	return 0
 }
 
 // Avoiding 这个账号在这个模型上现在是不是处于「暂停分配」期间。粘性会话换号用：已经粘在它身上的老会话，暂停期间不再继续送过去。
@@ -215,8 +246,10 @@ func (g *Guard) sweep() {
 		if s.ramping && !s.avoiding(now) {
 			s.rampTick(cfg, now)
 		}
-		kk, _ := k.(key) // 新接入的账号：放量状态要留着，不然闲一会儿被清掉，再来又从最低一档重新放量
-		idle := now.Sub(s.lastSeen) > idleAfter && !s.avoiding(now) && !s.ramping && !(s.welcomed && g.isNewcomer(kk.account))
+		kk, _ := k.(key) // 没验证过的账号：放量状态要留着，不然闲一会儿被清掉，再来又从最低一档重新放量
+		idle := now.Sub(s.lastSeen) > idleAfter && !s.avoiding(now) && !s.ramping && !(s.welcomed && g.isNewcomer(kk.account, kk.model))
+		// 很久没出现（账号停用、模型从映射里删了）：恢复期也一起清掉
+		idle = idle || (now.Sub(s.lastSeen) > staleAfter && !s.avoiding(now))
 		s.mu.Unlock()
 		if idle {
 			g.states.Delete(k)
