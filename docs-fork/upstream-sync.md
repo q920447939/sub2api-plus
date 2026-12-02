@@ -101,6 +101,7 @@ git push origin --delete plus/v0.2.15-plus.1      # 删远端（不会触发 CI�
 | `internal/service/openai_ws_forwarder_support.go` | 同上：`resolveAccountByPreviousResponseIDForCapability` 改名为 `xxxUpstream`（previous_response 续链按模型认暂停） |
 | `internal/service/concurrency_service.go` | 故障保护采集（原名「秒级避让」）：`ConcurrencyService.AcquireAccountSlot` 改名为 `acquireAccountSlotUpstream`（原名在 `plus_runtime_hook.go` 里包一层：抢到槽位登记一次尝试，释放时结算）。冲突时取上游版本，再把这一行声明改回 |
 | `internal/service/ops_upstream_context.go` | 同上：`appendOpsUpstreamError` 改名为 `appendOpsUpstreamErrorUpstream`（原名包一层：把「这个请求在这个账号上失败了」告诉故障保护） |
+| `internal/service/gateway_forward.go`、`gateway_forward_as_chat_completions.go`、`gateway_forward_as_responses.go` | 按思考等级选上游档位：账号映射之后各加一行 `plusEffortTierModel(...)`（`gateway_forward.go` 两处：API Key 透传、主路径），实现在 `plus_effort_tier.go` → `plus/efforttier`。冲突时取上游版本，再在映射之后补回这一行 |
 | `go.mod` / `go.sum` | 新增依赖 `github.com/Ikaleio/lm-detector/sdk/go`（数字指纹，MIT），连带 `klauspost/compress` 1.18.2 → 1.18.4 |
 
 **前端**
@@ -127,6 +128,8 @@ backend/migrations/258_plus_iq.sql
 backend/internal/plus/dispatch/     上游调度台全部后端代码（hook/ 是选号钩子引擎）
 backend/internal/service/plus_dispatch_hook.go   选号钩子（6 个改名函数的原名实现）
 backend/internal/service/plus_runtime_hook.go    故障保护采集（2 个改名函数的原名实现）
+backend/internal/plus/efforttier/   按思考等级选上游档位（纯函数，不依赖 service）
+backend/internal/service/plus_effort_tier.go   选档的桥接（4 处 [plus] 调用都进这里）
 backend/migrations/267_plus_dispatch_base.sql    分配表：人工基准
 backend/migrations/268_plus_dispatch_timeline.sql   账号履历
 backend/migrations/269_plus_dispatch_snooze.sql   「已知，暂时不提醒」

@@ -64,6 +64,7 @@ func (s *GatewayService) ForwardAsResponses(
 	mappedModel := originalModel
 	if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
 		mappedModel = account.GetMappedModel(originalModel)
+		mappedModel = plusEffortTierModel(account, originalModel, body, mappedModel) // [plus] 按思考等级选档
 	}
 	if mappedModel == originalModel && account.Platform == PlatformAnthropic && account.Type == AccountTypeServiceAccount {
 		normalized := normalizeVertexAnthropicModelID(claude.NormalizeModelID(originalModel))
