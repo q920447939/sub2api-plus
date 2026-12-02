@@ -7,7 +7,7 @@
       <template v-else>
         <div class="card p-4 text-sm text-gray-600 dark:text-dark-300">
           邮件通过「系统设置 → 邮件」里配置的 SMTP 发送。限速要小于服务商额度（例如 Brevo 免费档 300 封/天），并给验证码、密码重置等系统邮件留出余量。
-          页头页脚在 <router-link to="/admin/outreach/layouts" class="text-primary-600 hover:underline">邮件外壳</router-link> 配置，验证奖励与验证链接有效期在
+          邮件版式在编辑活动 / 模板时选择，验证奖励与验证链接有效期在
           <router-link to="/admin/email-verify" class="text-primary-600 hover:underline">邮箱验证</router-link> 配置；权益领取有效期在每个活动里配置；效果指标的统计口径由邮件目的决定，不在这里设置。
         </div>
 

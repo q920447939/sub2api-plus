@@ -40,14 +40,6 @@ func (h *Handler) RegisterAdminRoutes(g *gin.RouterGroup) {
 	o.POST("/audience/preview", h.preview)
 	o.POST("/render", h.render)
 
-	lg := o.Group("/layouts")
-	lg.GET("", h.listLayouts)
-	lg.POST("", h.createLayout)
-	lg.GET("/:id", h.getLayout)
-	lg.PUT("/:id", h.updateLayout)
-	lg.DELETE("/:id", h.deleteLayout)
-	lg.POST("/:id/default", h.setDefaultLayout)
-
 	tg := o.Group("/templates")
 	tg.GET("", h.listTemplates)
 	tg.POST("", h.createTemplate)
@@ -143,47 +135,6 @@ func (h *Handler) render(c *gin.Context) {
 		return
 	}
 	response.Success(c, gin.H{"subject": subject, "html": body})
-}
-
-// ─── 外壳 ────────────────────────────────────────────────────────────────────
-
-func (h *Handler) listLayouts(c *gin.Context) {
-	items, err := h.svc.ListLayouts(c.Request.Context())
-	h.reply(c, items, err)
-}
-
-func (h *Handler) getLayout(c *gin.Context) {
-	if id, ok := pathID(c, "id"); ok {
-		l, err := h.svc.GetLayout(c.Request.Context(), id)
-		h.reply(c, l, err)
-	}
-}
-
-func (h *Handler) createLayout(c *gin.Context) {
-	var in LayoutInput
-	if !bind(c, &in) {
-		return
-	}
-	l, err := h.svc.CreateLayout(c.Request.Context(), in)
-	h.reply(c, l, err)
-}
-
-func (h *Handler) updateLayout(c *gin.Context) {
-	id, ok := pathID(c, "id")
-	var in LayoutInput
-	if !ok || !bind(c, &in) {
-		return
-	}
-	l, err := h.svc.UpdateLayout(c.Request.Context(), id, in)
-	h.reply(c, l, err)
-}
-
-func (h *Handler) deleteLayout(c *gin.Context) {
-	h.simple(c, func(id int64) error { return h.svc.DeleteLayout(c.Request.Context(), id) })
-}
-
-func (h *Handler) setDefaultLayout(c *gin.Context) {
-	h.simple(c, func(id int64) error { return h.svc.SetDefaultLayout(c.Request.Context(), id) })
 }
 
 // ─── 模板 ────────────────────────────────────────────────────────────────────
@@ -315,15 +266,15 @@ func (h *Handler) test(c *gin.Context) {
 		return
 	}
 	var req struct {
-		SampleEmail string `json:"sample_email"` // 可选：用这个用户的真实数据渲染
+		To string `json:"to"` // 收件邮箱；空 = 自己的邮箱
 	}
 	_ = c.ShouldBindJSON(&req)
-	to, err := h.svc.SendTest(c.Request.Context(), id, uid, req.SampleEmail)
+	res, err := h.svc.SendTest(c.Request.Context(), id, uid, req.To)
 	if err != nil {
 		h.fail(c, err)
 		return
 	}
-	response.Success(c, gin.H{"sent_to": to})
+	response.Success(c, res)
 }
 
 func (h *Handler) campaignStats(c *gin.Context) {

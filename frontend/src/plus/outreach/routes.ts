@@ -2,7 +2,7 @@
 import type { RouteRecordRaw } from 'vue-router'
 
 export const OUTREACH_ADMIN_PATH = '/admin/outreach'
-/** 活动单独一个前缀：侧边栏按前缀高亮，活动放在根路径会让「模板 / 外壳 / 发送设置」页也高亮「触达活动」 */
+/** 活动单独一个前缀：侧边栏按前缀高亮，活动放在根路径会让「模板 / 发送设置」页也高亮「触达活动」 */
 export const CAMPAIGNS_PATH = `${OUTREACH_ADMIN_PATH}/campaigns`
 
 const adminMeta = (title: string) => ({ requiresAuth: true, requiresAdmin: true, title })
@@ -19,9 +19,6 @@ export const plusOutreachRoutes: RouteRecordRaw[] = [
   { path: `${P}/templates`, name: 'PlusAdminOutreachTemplates', component: () => import('./admin/TemplateListView.vue'), meta: adminMeta('邮件模板') },
   { path: `${P}/templates/new`, name: 'PlusAdminOutreachTemplateNew', component: () => import('./admin/TemplateEditView.vue'), meta: adminMeta('新建模板') },
   { path: `${P}/templates/:id(\\d+)`, name: 'PlusAdminOutreachTemplateEdit', component: () => import('./admin/TemplateEditView.vue'), meta: adminMeta('编辑模板') },
-  { path: `${P}/layouts`, name: 'PlusAdminOutreachLayouts', component: () => import('./admin/LayoutListView.vue'), meta: adminMeta('邮件外壳') },
-  { path: `${P}/layouts/new`, name: 'PlusAdminOutreachLayoutNew', component: () => import('./admin/LayoutEditView.vue'), meta: adminMeta('新建外壳') },
-  { path: `${P}/layouts/:id(\\d+)`, name: 'PlusAdminOutreachLayoutEdit', component: () => import('./admin/LayoutEditView.vue'), meta: adminMeta('编辑外壳') },
   { path: `${P}/settings`, name: 'PlusAdminOutreachSettings', component: () => import('./admin/SettingsView.vue'), meta: adminMeta('发送设置') },
   {
     path: '/outreach/claim',

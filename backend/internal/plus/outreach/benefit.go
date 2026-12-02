@@ -47,6 +47,8 @@ type Benefit interface {
 	TemplateVars(raw json.RawMessage) map[string]string
 	// Describe 给用户和管理员看的一句话描述，例如「200 积分」
 	Describe(raw json.RawMessage) string
+	// Headline 邮件里放大显示的数字和单位，例如 ("200", "积分")
+	Headline(raw json.RawMessage) (value, unit string)
 	Grant(ctx context.Context, tx DBTX, req GrantRequest, raw json.RawMessage) error
 }
 
@@ -132,6 +134,27 @@ func (r *BenefitRegistry) Describe(specs []BenefitSpec) []string {
 	return out
 }
 
+// View 权益在邮件里的展示：只有一项时显示大数字，多项时逐条列出；没有权益返回 nil
+func (r *BenefitRegistry) View(specs []BenefitSpec, claimDays int) *BenefitView {
+	var known []BenefitSpec
+	for _, s := range specs {
+		if _, ok := r.m[s.Kind]; ok {
+			known = append(known, s)
+		}
+	}
+	if len(known) == 0 {
+		return nil
+	}
+	if claimDays <= 0 {
+		claimDays = DefaultClaimDays
+	}
+	v := &BenefitView{Days: claimDays, Lines: r.Describe(known)}
+	if len(known) == 1 {
+		v.Value, v.Unit = r.m[known[0].Kind].Headline(known[0].Config)
+	}
+	return v
+}
+
 // GrantAll 在同一事务内依次发放所有权益；任何一条失败都返回错误，由调用方回滚
 func (r *BenefitRegistry) GrantAll(ctx context.Context, tx DBTX, req GrantRequest, specs []BenefitSpec) ([]string, error) {
 	granted := make([]string, 0, len(specs))
@@ -215,6 +238,11 @@ func (pointsBenefit) TemplateVars(raw json.RawMessage) map[string]string {
 func (pointsBenefit) Describe(raw json.RawMessage) string {
 	c, _ := parsePoints(raw)
 	return fmt.Sprintf("%d 积分", c.Points)
+}
+
+func (pointsBenefit) Headline(raw json.RawMessage) (string, string) {
+	c, _ := parsePoints(raw)
+	return fmt.Sprint(c.Points), "积分"
 }
 
 func (p pointsBenefit) Grant(ctx context.Context, tx DBTX, req GrantRequest, raw json.RawMessage) error {

@@ -239,97 +239,123 @@ func TestUnknownVariables(t *testing.T) {
 	verify, _ := reg.Get(PurposeVerifyEmail)
 	pts := []BenefitSpec{{Kind: KindPointsGrant, Config: json.RawMessage(`{"points":5}`)}}
 
-	if unk := vars.Unknown(news, nil, "{{username}} {{cta_url}} {{reward_points}}"); len(unk) != 1 || unk[0] != "reward_points" {
+	if unk := vars.Unknown(news, nil, "{{username}} {{reward_points}}"); len(unk) != 1 || unk[0] != "reward_points" {
 		t.Fatalf("reward_points needs a points benefit: %v", unk)
 	}
-	if unk := vars.Unknown(news, pts, "{{reward_points}} {{unsubscribe_url}}"); len(unk) != 0 {
+	if unk := vars.Unknown(news, pts, "{{reward_points}} {{site_name}}"); len(unk) != 0 {
 		t.Fatalf("unexpected unknown: %v", unk)
 	}
-	if unk := vars.Unknown(verify, nil, "{{unsubscribe_url}} {{verify_reward_points}} {{link_url}}"); strings.Join(unk, ",") != "link_url,unsubscribe_url" {
-		t.Fatalf("service mail has no unsubscribe; old link vars are gone: %v", unk)
+	// 按钮和退订链接由版式自动放置，运营内容里不能再写
+	if unk := vars.Unknown(verify, nil, "{{cta_url}} {{unsubscribe_url}} {{verify_reward_points}}"); strings.Join(unk, ",") != "cta_url,unsubscribe_url" {
+		t.Fatalf("link vars must not be offered to content: %v", unk)
 	}
+}
+
+func testContent(layout string) MailContent {
+	c := sampleContent(layout)
+	c.Text["cta"] = "去看看"
+	return c
 }
 
 func TestComplianceBlockAlwaysPresent(t *testing.T) {
 	reg := testPurposes()
 	recall, _ := reg.Get(PurposeRecall)
 	verify, _ := reg.Get(PurposeVerifyEmail)
-	for _, lay := range []LayoutConfig{{}, {Style: StylePlain, Header: HeaderNone, FooterMD: ""}} {
-		_, h := renderMail(MailInput{Policy: recall.Policy(), Subject: "s", BodyMD: "b", Layout: lay, SiteName: "S", UnsubURL: "https://a.com/unsubscribe?t=x"})
+	vars := map[string]string{"cta_url": "https://a.com/r/t", "unsubscribe_url": "https://a.com/unsubscribe?t=x"}
+	for _, d := range DefaultLayouts().All() {
+		_, h := renderMail(MailInput{Policy: recall.Policy(), Subject: "s", Content: testContent(d.Key), Vars: vars, SiteName: "S"})
 		if !strings.Contains(h, `href="https://a.com/unsubscribe?t=x"`) || !strings.Contains(h, "点此退订") {
-			t.Fatal("marketing mail must always carry the unsubscribe link")
+			t.Fatalf("%s: marketing mail must always carry the unsubscribe link", d.Key)
 		}
-		_, h = renderMail(MailInput{Policy: verify.Policy(), Subject: "s", BodyMD: "b", Layout: lay, SiteName: "S", UnsubURL: "https://a.com/u"})
+		_, h = renderMail(MailInput{Policy: verify.Policy(), Subject: "s", Content: testContent(d.Key), Vars: vars, SiteName: "S"})
 		if strings.Contains(h, "退订") {
-			t.Fatal("service mail must not offer unsubscribe")
+			t.Fatalf("%s: service mail must not offer unsubscribe", d.Key)
 		}
 	}
 }
 
-func TestRenderPipeline(t *testing.T) {
-	vars := map[string]string{"username": "<b>小明</b>", "cta_url": "https://a.com/r/t", "site_name": "站点"}
-	subj, h := renderMail(MailInput{
-		Policy: Policy{Category: CategoryMarketing}, Subject: "你好 {{username}}",
-		BodyMD: "# 标题\n\n[[去看看]]({{cta_url}})\n\n[坏链接](javascript:alert(1))",
-		Layout: LayoutConfig{ThemeColor: "#ff0000", FooterMD: "© {{site_name}}"}, Vars: vars, SiteName: "站点", UnsubURL: "https://a.com/u",
-	})
+func TestRenderEscapesContent(t *testing.T) {
+	vars := map[string]string{"username": "<b>小明</b>", "cta_url": "https://a.com/r/t", "site_name": "站点", "unsubscribe_url": "https://a.com/u"}
+	c := MailContent{Layout: "notice",
+		Text: map[string]string{"title": "你好 {{username}} <i>x</i>", "cta": "去看看"},
+		Rich: map[string]RichText{"body": {
+			{Type: BlockParagraph, Inlines: []Inline{{Text: "<script>1</script>"}, {Var: "username", Bold: true}, {Text: "官网", Href: "https://a.com/?a=1&b=\"2\""}}},
+			{Type: BlockImage, Src: "https://a.com/i.png", Alt: `图"片`},
+		}}}
+	subj, h := renderMail(MailInput{Policy: Policy{Category: CategoryMarketing}, Subject: "你好 {{username}}", Content: c, Vars: vars, SiteName: "站点"})
 	if subj != "你好 <b>小明</b>" {
 		t.Fatalf("subject: %s", subj)
 	}
-	if strings.Contains(h, "<b>小明</b>") {
-		t.Fatal("variables must be escaped in HTML")
+	for _, bad := range []string{"<b>小明</b>", "<script>", "<i>x</i>", `alt="图"片"`} {
+		if strings.Contains(h, bad) {
+			t.Fatalf("content must be escaped, found %q", bad)
+		}
 	}
-	if !strings.Contains(h, `href="https://a.com/r/t"`) || !strings.Contains(h, "background:#ff0000") {
-		t.Fatal("button must link to cta and use theme color")
-	}
-	if strings.Contains(h, "javascript:") {
-		t.Fatal("unsafe link must be dropped")
-	}
-	if !strings.Contains(h, "© 站点") {
-		t.Fatal("footer brand block missing")
+	for _, want := range []string{`href="https://a.com/r/t"`, `<strong style="font-weight:700;">&lt;b&gt;小明&lt;/b&gt;</strong>`, `href="https://a.com/?a=1&amp;b=&#34;2&#34;"`, `src="https://a.com/i.png"`} {
+		if !strings.Contains(h, want) {
+			t.Fatalf("missing %q", want)
+		}
 	}
 }
 
-func TestHeaderNameOverride(t *testing.T) {
-	vars := map[string]string{"cta_url": "https://a.com/r/t"}
-	mk := func(lay LayoutConfig) string {
-		_, h := renderMail(MailInput{Policy: Policy{Category: CategoryMarketing}, Subject: "s", BodyMD: "b",
-			Layout: lay, Vars: vars, SiteName: "站点", UnsubURL: "https://a.com/u"})
+func TestLayoutBenefitVisibility(t *testing.T) {
+	vars := map[string]string{"cta_url": "https://a.com/r/t", "username": "u"}
+	b := &BenefitView{Value: "500", Unit: "积分", Days: 30}
+	render := func(layout string, show bool, bv *BenefitView) string {
+		c := testContent(layout)
+		c.Show = map[string]bool{"benefit": show}
+		_, h := renderMail(MailInput{Policy: Policy{Category: CategoryMarketing}, Subject: "s", Content: c, Vars: vars, SiteName: "S", Benefit: bv})
 		return h
 	}
-	// header=text + 空 HeaderName → 用站点名
-	if h := mk(LayoutConfig{Header: HeaderText}); !strings.Contains(h, ">站点<") {
-		t.Fatal("text header falls back to site name when header_name empty")
+	if !strings.Contains(render("notice", false, b), "随信附赠") || strings.Contains(render("notice", false, nil), "随信附赠") {
+		t.Fatal("notice: benefit card follows whether the campaign has benefits")
 	}
-	// header=text + 自定义名称 → 用自定义名称
-	if h := mk(LayoutConfig{Header: HeaderText, HeaderName: "我的品牌"}); !strings.Contains(h, ">我的品牌<") || strings.Contains(h, ">站点<") {
-		t.Fatalf("text header must use custom header_name; got: %s", h)
+	if strings.Contains(render("letter", false, b), "30 天内有效") || !strings.Contains(render("letter", true, b), "30 天内有效") {
+		t.Fatal("letter: optional benefit line follows the show switch")
 	}
-	// header=logo + 空 HeaderName → logo alt 用站点名
-	if h := mk(LayoutConfig{Header: HeaderLogo, LogoURL: "https://a.com/l.png"}); !strings.Contains(h, `alt="站点"`) {
-		t.Fatal("logo alt falls back to site name")
-	}
-	// header=logo + 自定义名称 → logo alt 用自定义名称
-	if h := mk(LayoutConfig{Header: HeaderLogo, LogoURL: "https://a.com/l.png", HeaderName: "品牌X"}); !strings.Contains(h, `alt="品牌X"`) {
-		t.Fatal("logo alt must use header_name when set")
+	if !strings.Contains(render("reward", false, b), ">500<") {
+		t.Fatal("reward: headline number must be shown")
 	}
 }
 
-func TestLayoutValidation(t *testing.T) {
-	good := LayoutConfig{Header: HeaderText, ThemeColor: "#123456", Style: StyleCard, Width: 600, FooterMD: "© {{site_name}}"}
-	if err := good.validate(); err != nil {
+func TestLayoutNormalize(t *testing.T) {
+	reg := DefaultLayouts()
+	c := MailContent{Layout: "notice",
+		Text:  map[string]string{"title": "  标题 ", "cta": "去看看", "issue": "不属于这个版式"},
+		Rich:  map[string]RichText{"body": {{Type: BlockParagraph, Inlines: []Inline{{Text: "正文"}}}, {Type: BlockParagraph, Inlines: []Inline{{Text: "  "}}}}},
+		Lists: map[string][]map[string]string{"points": {{"title": "a"}, {"title": " ", "desc": ""}}}}
+	if err := reg.Normalize(&c, contentRules{NeedCTA: true}); err != nil {
 		t.Fatal(err)
 	}
-	bads := []LayoutConfig{
-		{Header: HeaderLogo, ThemeColor: "#123456", Style: StyleCard, Width: 600},
-		{Header: HeaderText, ThemeColor: "red;x", Style: StyleCard, Width: 600},
-		{Header: HeaderText, ThemeColor: "#123456", Style: StyleCard, Width: 600, FooterMD: "{{username}}"},
-		{Header: HeaderText, ThemeColor: "#123456", Style: StyleCard, Width: 600, HeaderLink: "javascript:x"},
+	if c.Text["title"] != "标题" || c.Text["issue"] != "" || len(c.Rich["body"]) != 1 || len(c.Lists["points"]) != 1 {
+		t.Fatalf("normalize: %+v", c)
 	}
-	for i, b := range bads {
-		if err := b.validate(); err == nil {
-			t.Fatalf("bad layout %d accepted", i)
+	bads := []struct {
+		name  string
+		c     MailContent
+		rules contentRules
+	}{
+		{"unknown layout", MailContent{Layout: "x"}, contentRules{}},
+		{"missing title", MailContent{Layout: "notice", Rich: map[string]RichText{"body": {{Type: BlockParagraph, Inlines: []Inline{{Text: "b"}}}}}}, contentRules{}},
+		{"cta required", MailContent{Layout: "letter", Rich: map[string]RichText{"body": {{Type: BlockParagraph, Inlines: []Inline{{Text: "b"}}}}}}, contentRules{NeedCTA: true}},
+		{"reward needs benefit", testContent("reward"), contentRules{CheckBenefits: true}},
+		{"http link", MailContent{Layout: "letter", Rich: map[string]RichText{"body": {{Type: BlockParagraph, Inlines: []Inline{{Text: "x", Href: "http://a.com"}}}}}}, contentRules{}},
+		{"js link", MailContent{Layout: "letter", Rich: map[string]RichText{"body": {{Type: BlockParagraph, Inlines: []Inline{{Text: "x", Href: "javascript:alert(1)"}}}}}}, contentRules{}},
+		{"image without alt", MailContent{Layout: "letter", Rich: map[string]RichText{"body": {{Type: BlockImage, Src: "https://a.com/i.png"}}}}, contentRules{}},
+		{"bad var", MailContent{Layout: "letter", Rich: map[string]RichText{"body": {{Type: BlockParagraph, Inlines: []Inline{{Var: "a b"}}}}}}, contentRules{}},
+		{"cta var in text", MailContent{Layout: "letter", Text: map[string]string{"signoff": "{{cta_url}}"}, Rich: map[string]RichText{"body": {{Type: BlockParagraph, Inlines: []Inline{{Text: "b"}}}}}}, contentRules{}},
+		{"digest needs items", MailContent{Layout: "digest", Text: map[string]string{"title": "t"}, Rich: map[string]RichText{"body": {{Type: BlockParagraph, Inlines: []Inline{{Text: "b"}}}}}}, contentRules{}},
+	}
+	for _, b := range bads {
+		c := b.c
+		if err := reg.Normalize(&c, b.rules); err == nil {
+			t.Fatalf("%s: should be rejected", b.name)
 		}
+	}
+	// 「权益为主」做模板时不要求权益（模板不带权益）
+	tc := testContent("reward")
+	if err := reg.Normalize(&tc, contentRules{CheckBenefits: false}); err != nil {
+		t.Fatalf("template with reward layout: %v", err)
 	}
 }
 
@@ -391,7 +417,7 @@ func TestMetricKeyConflictPanics(t *testing.T) {
 }
 
 func TestCampaignClaimDays(t *testing.T) {
-	base := CampaignInput{Name: "n", Subject: "s", BodyMD: "b"}
+	base := CampaignInput{Name: "n", Subject: "s"}
 	in := base
 	if err := in.normalize(); err != nil || in.ClaimDays != DefaultClaimDays {
 		t.Fatalf("no benefits → default claim days: %+v %v", in, err)

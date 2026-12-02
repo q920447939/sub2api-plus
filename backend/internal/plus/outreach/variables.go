@@ -122,16 +122,10 @@ func (siteVars) Resolve(_ context.Context, rc *RenderContext) map[string]string 
 	return map[string]string{"site_name": rc.SiteName}
 }
 
-// actionVars 主按钮与退订链接
+// actionVars 主按钮与退订链接：由版式自动放到按钮和合规区，运营内容里不能写，所以不出现在变量列表里
 type actionVars struct{}
 
-func (actionVars) Docs(p Purpose, _ []BenefitSpec) []VariableDoc {
-	out := []VariableDoc{{"cta_url", "主按钮链接：系统按目的自动决定去向（验证页 / 领取权益后到落地页 / 落地页）"}}
-	if p != nil && p.Policy().Marketing() {
-		out = append(out, VariableDoc{"unsubscribe_url", "退订链接（页脚已自动附带，一般不需要再写）"})
-	}
-	return out
-}
+func (actionVars) Docs(Purpose, []BenefitSpec) []VariableDoc { return nil }
 
 func (actionVars) Resolve(_ context.Context, rc *RenderContext) map[string]string {
 	return map[string]string{"cta_url": rc.CTAURL, "unsubscribe_url": rc.UnsubURL}

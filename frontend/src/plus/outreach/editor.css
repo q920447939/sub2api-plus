@@ -1,0 +1,36 @@
+/* [plus] 邮件内容编辑器的共用样式（contenteditable 里的内容不受 scoped 样式影响，所以放在全局 class 下） */
+.mail-ed .mail-area { outline: none; line-height: 1.75; overflow-wrap: anywhere; color: #111827; }
+.dark .mail-ed .mail-area { color: #e5e7eb; }
+.mail-ed .mail-area:empty::before { content: attr(data-placeholder); color: #9ca3af; pointer-events: none; }
+.mail-ed .mail-rich { position: relative; min-height: 7rem; }
+.mail-ed .mail-rich:empty::before,
+.mail-ed .mail-rich:has(> p:only-child > br:only-child)::before {
+  content: attr(data-placeholder); position: absolute; left: 0.75rem; top: 0.5rem; right: 0.75rem; color: #9ca3af; pointer-events: none;
+}
+.mail-ed .mail-rich p { margin: 0 0 0.6em; }
+.mail-ed .mail-area a { color: #0d9488; text-decoration: underline; }
+.mail-ed .mail-area b, .mail-ed .mail-area strong { font-weight: 700; }
+
+.mail-var {
+  display: inline-block; margin: 0 1px; padding: 0 6px; border-radius: 5px;
+  border: 1px solid #99f6e4; background: #f0fdfa; color: #0f766e;
+  font-size: 0.9em; font-weight: 600; line-height: 1.5; user-select: all; cursor: default; vertical-align: baseline;
+}
+.dark .mail-var { border-color: #115e59; background: rgba(20, 184, 166, 0.15); color: #5eead4; }
+
+.mail-tool {
+  border: 0; background: none; border-radius: 6px; padding: 2px 8px; font-size: 12px; color: #6b7280; cursor: pointer; white-space: nowrap;
+}
+.mail-tool:hover { background: #fff; color: #111827; }
+.dark .mail-tool { color: #9ca3af; }
+.dark .mail-tool:hover { background: #1f2937; color: #f3f4f6; }
+
+.mail-img {
+  margin: 0 0 0.6em; padding: 8px; border: 1px dashed #cbd5e1; border-radius: 8px; background: #f8fafc; user-select: none;
+}
+.dark .mail-img { border-color: #334155; background: #0f172a; }
+.mail-img img { display: block; max-width: 100%; max-height: 220px; border-radius: 4px; }
+.mail-img figcaption { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; font-size: 12px; color: #64748b; }
+.mail-img .mail-img-alt { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.mail-img button { border: 0; background: none; color: #0d9488; font-size: 12px; cursor: pointer; padding: 0 2px; }
+.mail-img button[data-act="del"] { color: #dc2626; }

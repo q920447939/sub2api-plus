@@ -17,7 +17,7 @@ func Register(
 	emailSvc *service.EmailService, settingSvc *service.SettingService,
 	verify Verification, // 邮箱验证模块（nil = 不可用）；本包不依赖它的任何类型
 ) *Service {
-	// 注册表是唯一的扩展点：新增目的 / 权益只在这里注册；指标由目的声明，自动收集。
+	// 注册表是唯一的扩展点：新增目的 / 权益只在这里注册；指标由目的声明，自动收集；版式见 layout.go。
 	benefits := NewBenefitRegistry()
 	if withPoints {
 		benefits.Register(NewPointsBenefit(NewPointsGranter()))
@@ -37,6 +37,7 @@ func Register(
 		Benefits: benefits,
 		Metrics:  NewMetricRegistry(purposes),
 		Vars:     NewVariables(benefits),
+		Layouts:  layouts,
 		Verify:   verify,
 	})
 	h := NewHandler(svc)

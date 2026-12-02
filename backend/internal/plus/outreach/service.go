@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/mail"
 	"strings"
 )
 
@@ -19,6 +20,7 @@ type Deps struct {
 	Benefits *BenefitRegistry
 	Metrics  *MetricRegistry
 	Vars     Variables
+	Layouts  *LayoutRegistry
 	Verify   Verification // 邮箱验证模块；nil 表示不可用（「验证邮箱」目的不能发送）
 }
 
@@ -62,7 +64,7 @@ func (s *Service) SaveSettings(ctx context.Context, cfg DeliveryConfig, ver int6
 }
 
 func (s *Service) Meta() MetaView {
-	m := MetaView{Purposes: []PurposeMeta{}, Benefits: []BenefitMeta{}}
+	m := MetaView{Purposes: []PurposeMeta{}, Benefits: []BenefitMeta{}, Layouts: []LayoutMeta{}}
 	for _, p := range s.deps.Purposes.All() {
 		m.Purposes = append(m.Purposes, PurposeMeta{
 			Key: p.Key(), Label: p.Label(), Description: p.Description(), Category: p.Policy().Category,
@@ -73,25 +75,29 @@ func (s *Service) Meta() MetaView {
 	for _, b := range s.deps.Benefits.All() {
 		m.Benefits = append(m.Benefits, BenefitMeta{Kind: b.Kind(), Label: b.Label(), Fields: b.Fields(), Variables: b.Variables()})
 	}
+	sample := map[string]string{"username": "张三", "site_name": "Sub2API", "last_active_days": "45", "cta_url": "https://example.com/", "unsubscribe_url": "https://example.com/unsubscribe"}
+	for _, d := range s.deps.Layouts.All() {
+		_, html := renderMail(MailInput{Policy: Policy{Category: CategoryMarketing}, Subject: "示例", Content: sampleContent(d.Key), Vars: sample,
+			SiteName: "Sub2API", Benefit: &BenefitView{Value: "500", Unit: "积分", Days: DefaultClaimDays}})
+		m.Layouts = append(m.Layouts, LayoutMeta{Key: d.Key, Name: d.Name, Desc: d.Desc, RequiresBenefit: d.RequiresBenefit, Slots: d.Slots, SampleHTML: html})
+	}
 	return m
 }
 
 // ─── 内容校验（活动 / 模板共用）────────────────────────────────────────────
 
-// checkContent 目的相关的校验：权益、按钮、落地页、未知变量
-func (s *Service) checkContent(ctx context.Context, p Purpose, subject, body string, benefits []BenefitSpec, landing *string) error {
+// checkContent 目的相关的校验：权益、版式与空位、按钮、落地页、未知变量。
+// landing 为 nil 表示模板（模板不带权益和落地页，不检查「权益为主」版式的权益要求）。
+func (s *Service) checkContent(ctx context.Context, p Purpose, subject string, content *MailContent, benefits []BenefitSpec, landing *string) error {
 	if len(benefits) > 0 && !p.AllowsBenefits() {
 		return badInput(fmt.Sprintf("「%s」不能附带权益", p.Label()))
 	}
 	if err := s.deps.Benefits.Validate(benefits); err != nil {
 		return err
 	}
-	needCTA := p.RequiresCTA() || len(benefits) > 0
-	if needCTA && !strings.Contains(body, "{{cta_url}}") {
-		if len(benefits) > 0 {
-			return badInput("附带权益时正文必须有按钮 {{cta_url}}，用户点它领取")
-		}
-		return badInput(fmt.Sprintf("「%s」的正文必须有按钮 {{cta_url}}", p.Label()))
+	rules := contentRules{NeedCTA: p.RequiresCTA() || len(benefits) > 0, HasBenefits: len(benefits) > 0, CheckBenefits: landing != nil}
+	if err := s.deps.Layouts.Normalize(content, rules); err != nil {
+		return err
 	}
 	if strings.Contains(subject, "{{cta_url}}") || strings.Contains(subject, "{{unsubscribe_url}}") {
 		return badInput("主题里不能放链接变量")
@@ -106,53 +112,10 @@ func (s *Service) checkContent(ctx context.Context, p Purpose, subject, body str
 		}
 		*landing = l
 	}
-	if unk := s.deps.Vars.Unknown(p, benefits, subject, body); len(unk) > 0 {
+	if unk := s.deps.Vars.Unknown(p, benefits, append(content.varTexts(), subject)...); len(unk) > 0 {
 		return badInput(fmt.Sprintf("「%s」不支持这些变量：%s", p.Label(), wrapVars(unk)))
 	}
 	return nil
-}
-
-func (s *Service) checkLayout(ctx context.Context, id *int64) error {
-	ok, err := s.deps.Repo.layoutExists(ctx, id)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return badInput("所选外壳不存在")
-	}
-	return nil
-}
-
-// ─── 外壳 ────────────────────────────────────────────────────────────────────
-
-func (s *Service) ListLayouts(ctx context.Context) ([]Layout, error) {
-	return s.deps.Repo.ListLayouts(ctx)
-}
-
-func (s *Service) GetLayout(ctx context.Context, id int64) (*Layout, error) {
-	return s.deps.Repo.GetLayout(ctx, id)
-}
-
-func (s *Service) CreateLayout(ctx context.Context, in LayoutInput) (*Layout, error) {
-	if err := in.normalize(); err != nil {
-		return nil, err
-	}
-	return s.deps.Repo.CreateLayout(ctx, in)
-}
-
-func (s *Service) UpdateLayout(ctx context.Context, id int64, in LayoutInput) (*Layout, error) {
-	if err := in.normalize(); err != nil {
-		return nil, err
-	}
-	return s.deps.Repo.UpdateLayout(ctx, id, in)
-}
-
-func (s *Service) DeleteLayout(ctx context.Context, id int64) error {
-	return s.deps.Repo.DeleteLayout(ctx, id)
-}
-
-func (s *Service) SetDefaultLayout(ctx context.Context, id int64) error {
-	return s.deps.Repo.SetDefaultLayout(ctx, id)
 }
 
 // ─── 模板 ────────────────────────────────────────────────────────────────────
@@ -174,10 +137,7 @@ func (s *Service) prepareTemplate(ctx context.Context, in *TemplateInput) error 
 		return err
 	}
 	// 模板不带权益；附带权益在活动里加，所以这里只要求目的本身要求的按钮
-	if err := s.checkContent(ctx, p, in.Subject, in.BodyMD, nil, nil); err != nil {
-		return err
-	}
-	return s.checkLayout(ctx, in.LayoutID)
+	return s.checkContent(ctx, p, in.Subject, &in.Content, nil, nil)
 }
 
 func (s *Service) CreateTemplate(ctx context.Context, in TemplateInput) (*Template, error) {
@@ -213,10 +173,7 @@ func (s *Service) prepareCampaign(ctx context.Context, in *CampaignInput) error 
 	if err != nil {
 		return err
 	}
-	if err := s.checkContent(ctx, p, in.Subject, in.BodyMD, in.Benefits, &in.LandingURL); err != nil {
-		return err
-	}
-	return s.checkLayout(ctx, in.LayoutID)
+	return s.checkContent(ctx, p, in.Subject, &in.Content, in.Benefits, &in.LandingURL)
 }
 
 func (s *Service) Create(ctx context.Context, in CampaignInput, adminID int64) (*Campaign, error) {
@@ -255,12 +212,12 @@ func (s *Service) Delete(ctx context.Context, id int64) error {
 }
 
 // primaryOf 一封邮件的核心指标
-func (s *Service) primaryOf(purpose, body string, benefits []BenefitSpec, st StatRow) *MetricView {
+func (s *Service) primaryOf(purpose string, content MailContent, benefits []BenefitSpec, st StatRow) *MetricView {
 	p, ok := s.deps.Purposes.Get(purpose)
 	if !ok {
 		return nil
 	}
-	keys := s.deps.Metrics.Applicable(p, strings.Contains(body, "{{cta_url}}"), len(benefits) > 0)
+	keys := s.deps.Metrics.Applicable(p, content.hasCTA(), len(benefits) > 0)
 	if len(keys) == 0 {
 		return nil
 	}
@@ -274,7 +231,7 @@ func (s *Service) List(ctx context.Context, page, size int) ([]CampaignRow, int6
 		return nil, 0, err
 	}
 	for i := range rows {
-		rows[i].Primary = s.primaryOf(rows[i].Purpose, rows[i].BodyMD, rows[i].Benefits, stats[i])
+		rows[i].Primary = s.primaryOf(rows[i].Purpose, rows[i].Content, rows[i].Benefits, stats[i])
 	}
 	return rows, total, nil
 }
@@ -300,20 +257,21 @@ func (s *Service) Preview(ctx context.Context, purpose string, sg Segment, campa
 
 // mailSpec 一封邮件的内容来源（活动、批次快照、模板）
 type mailSpec struct {
-	Purpose  Purpose
-	Subject  string
-	BodyMD   string
-	Layout   LayoutConfig
-	Benefits []BenefitSpec
+	Purpose   Purpose
+	Subject   string
+	Content   MailContent
+	Benefits  []BenefitSpec
+	ClaimDays int
 }
 
-// compose 渲染管线的唯一入口
-func (s *Service) compose(ctx context.Context, spec mailSpec, rc RenderContext) (subject, html string) {
+// compose 渲染管线的唯一入口；mark=true 时标出系统自动填写的部分（仅编辑器预览）
+func (s *Service) compose(ctx context.Context, spec mailSpec, rc RenderContext, mark bool) (subject, html string) {
 	rc.Purpose, rc.Benefits = spec.Purpose, spec.Benefits
 	rc.SiteName = s.deps.Site.SiteName(ctx)
 	return renderMail(MailInput{
-		Policy: spec.Purpose.Policy(), Subject: spec.Subject, BodyMD: spec.BodyMD, Layout: spec.Layout,
-		Vars: s.deps.Vars.Resolve(ctx, &rc), SiteName: rc.SiteName, UnsubURL: rc.UnsubURL,
+		Policy: spec.Purpose.Policy(), Subject: spec.Subject, Content: spec.Content,
+		Vars: s.deps.Vars.Resolve(ctx, &rc), SiteName: rc.SiteName,
+		Benefit: s.deps.Benefits.View(spec.Benefits, spec.ClaimDays), Mark: mark,
 	})
 }
 
@@ -322,7 +280,7 @@ func trackedLinks(base, token string) (cta, unsub string) {
 	return base + "/api/v1/plus/outreach/r/" + token, base + "/unsubscribe?t=" + token
 }
 
-// sampleContext 示例数据（编辑器 / 外壳 / 模板预览）
+// sampleContext 示例数据（编辑器 / 模板预览）
 func sampleContext() RenderContext {
 	return RenderContext{
 		Email: "demo@example.com", User: RecipientVars{Username: "小明", Balance: "12.50", LastActiveDays: 35},
@@ -330,14 +288,14 @@ func sampleContext() RenderContext {
 	}
 }
 
-// RenderRequest 编辑器预览入参：layout 优先于 layout_id（外壳编辑页直接传未保存的配置）
+// RenderRequest 编辑器预览入参（内容未保存，不做必填校验）
 type RenderRequest struct {
-	Purpose  string        `json:"purpose"`
-	Subject  string        `json:"subject"`
-	BodyMD   string        `json:"body_md"`
-	LayoutID *int64        `json:"layout_id"`
-	Layout   *LayoutConfig `json:"layout"`
-	Benefits []BenefitSpec `json:"benefits"`
+	Purpose   string        `json:"purpose"`
+	Subject   string        `json:"subject"`
+	Content   MailContent   `json:"content"`
+	Benefits  []BenefitSpec `json:"benefits"`
+	ClaimDays int           `json:"claim_days"`
+	Mark      bool          `json:"mark"` // 标出系统自动填写的部分
 }
 
 func (s *Service) RenderPreview(ctx context.Context, req RenderRequest) (string, string, error) {
@@ -345,76 +303,79 @@ func (s *Service) RenderPreview(ctx context.Context, req RenderRequest) (string,
 	if err != nil {
 		return "", "", err
 	}
-	_ = s.deps.Benefits.Validate(req.Benefits) // 预览时配置不完整也尽量渲染
-	var lay LayoutConfig
-	if req.Layout != nil {
-		lay = *req.Layout
-	} else if lay, err = s.deps.Repo.ResolveLayout(ctx, req.LayoutID); err != nil {
-		return "", "", err
+	if s.deps.Benefits.Validate(req.Benefits) != nil { // 预览时权益配置不完整也照常渲染，只是不显示权益
+		req.Benefits = nil
 	}
-	subject, html := s.compose(ctx, mailSpec{p, req.Subject, req.BodyMD, lay, req.Benefits}, sampleContext())
+	if req.ClaimDays <= 0 {
+		req.ClaimDays = DefaultClaimDays
+	}
+	subject, html := s.compose(ctx, mailSpec{p, req.Subject, req.Content, req.Benefits, req.ClaimDays}, sampleContext(), req.Mark)
 	return subject, html, nil
 }
 
-// campaignSpec 活动当前内容（外壳按当前设置解析）
-func (s *Service) campaignSpec(ctx context.Context, c *Campaign) (mailSpec, error) {
+// campaignSpec 活动当前内容
+func (s *Service) campaignSpec(c *Campaign) (mailSpec, error) {
 	p, err := s.deps.Purposes.Lookup(c.Purpose)
 	if err != nil {
 		return mailSpec{}, err
 	}
-	lay, err := s.deps.Repo.ResolveLayout(ctx, c.LayoutID)
-	if err != nil {
-		return mailSpec{}, err
-	}
-	return mailSpec{p, c.Subject, c.BodyMD, lay, c.Benefits}, nil
+	return mailSpec{p, c.Subject, c.Content, c.Benefits, c.ClaimDays}, nil
 }
 
-// SendTest 只发给操作者自己；sampleEmail 非空时用该用户的真实数据渲染（看某个人实际会收到什么）。
-// 不产生收件人记录、不写台账；按钮直接指向最终去向（验证邮箱目的没有真实 token，指向首页）。
-func (s *Service) SendTest(ctx context.Context, id, adminID int64, sampleEmail string) (string, error) {
+// TestResult 测试邮件的结果
+type TestResult struct {
+	SentTo   string `json:"sent_to"`
+	RealData bool   `json:"real_data"` // 收件邮箱是站内用户：用户名、余额等用了他的真实数据
+}
+
+// SendTest 发一封测试邮件到 to（空 = 操作者自己的邮箱）。to 是站内用户时用他的真实数据渲染，否则用示例数据。
+// 不产生收件人记录、不写台账、不受频控；按钮直接指向最终去向（验证邮箱目的没有真实 token，指向首页）。
+func (s *Service) SendTest(ctx context.Context, id, adminID int64, to string) (*TestResult, error) {
 	c, err := s.deps.Repo.GetCampaign(ctx, id)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	spec, err := s.campaignSpec(ctx, c)
+	spec, err := s.campaignSpec(c)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	to, err := s.deps.Repo.AdminEmail(ctx, adminID)
-	if err != nil || to == "" {
-		return "", fmt.Errorf("outreach: load admin email: %w", err)
+	to = strings.TrimSpace(to)
+	if to == "" {
+		if to, err = s.deps.Repo.AdminEmail(ctx, adminID); err != nil || to == "" {
+			return nil, fmt.Errorf("outreach: load admin email: %w", err)
+		}
+	}
+	if a, err := mail.ParseAddress(to); err != nil || a.Address != to {
+		return nil, badInput("收件邮箱格式不正确：" + to)
 	}
 	base := s.linkBase(ctx)
 	if base == "" {
-		return "", ErrFrontendURLMissing
+		return nil, ErrFrontendURLMissing
 	}
 	rc := RenderContext{Email: to, User: RecipientVars{Username: localPart(to), Balance: "12.50", LastActiveDays: 35}}
-	if e := strings.TrimSpace(sampleEmail); e != "" {
-		uid, err := s.deps.Repo.UserIDByEmail(ctx, e)
-		if err != nil {
-			return "", badInput("找不到这个邮箱对应的用户：" + e)
-		}
+	res := &TestResult{SentTo: to}
+	if uid, err := s.deps.Repo.UserIDByEmail(ctx, to); err == nil {
 		sc, err := s.deps.Repo.LoadSendContext(ctx, uid, spec.Purpose, s.cfg(ctx))
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		rc.Email, rc.User = sc.Email, sc.vars()
+		rc.User, res.RealData = sc.vars(), true
 	}
 	target, err := actionFor(spec.Purpose, false).Resolve(ActionTarget{Base: base, Landing: c.LandingURL})
 	if err != nil {
 		target = base + "/"
 	}
 	rc.CTAURL, rc.UnsubURL = target, base+"/unsubscribe?t=test"
-	subject, body := s.compose(ctx, spec, rc)
+	subject, body := s.compose(ctx, spec, rc, false)
 	if err := s.deps.Mailer.Send(ctx, to, "[测试] "+subject, body); err != nil {
-		return "", fmt.Errorf("发送测试邮件失败：%w", err)
+		return nil, badInput("发送测试邮件失败：" + smtpHint(err))
 	}
-	return to, nil
+	return res, nil
 }
 
 // ─── 批次 ────────────────────────────────────────────────────────────────────
 
-// CreateBatch 生成批次：冻结内容 / 外壳 / 落地页 / 权益快照和名单，状态为「待执行」，此时不发任何邮件
+// CreateBatch 生成批次：冻结主题 / 内容 / 落地页 / 权益快照和名单，状态为「待执行」，此时不发任何邮件
 func (s *Service) CreateBatch(ctx context.Context, campaignID int64, req BatchRequest, adminID int64) (*BatchCreated, error) {
 	if err := req.normalize(); err != nil {
 		return nil, err
@@ -423,14 +384,14 @@ func (s *Service) CreateBatch(ctx context.Context, campaignID int64, req BatchRe
 	if err != nil {
 		return nil, err
 	}
-	spec, err := s.campaignSpec(ctx, c)
+	spec, err := s.campaignSpec(c)
 	if err != nil {
 		return nil, err
 	}
 	if missing := s.deps.Benefits.MissingKinds(c.Benefits); len(missing) > 0 {
 		return nil, badInput("活动附带的权益当前不可用：" + strings.Join(missing, "、"))
 	}
-	res, err := s.deps.Repo.CreateBatch(ctx, c, spec.Layout, buildAudience(spec.Purpose, c.Segment, s.cfg(ctx), c.ID), req, adminID)
+	res, err := s.deps.Repo.CreateBatch(ctx, c, buildAudience(spec.Purpose, c.Segment, s.cfg(ctx), c.ID), req, adminID)
 	if err != nil {
 		return nil, err
 	}
@@ -531,7 +492,7 @@ func (s *Service) CampaignStats(ctx context.Context, id int64) (*StatsView, erro
 	if err != nil {
 		return nil, err
 	}
-	keys := s.deps.Metrics.Applicable(p, strings.Contains(c.BodyMD, "{{cta_url}}"), len(c.Benefits) > 0)
+	keys := s.deps.Metrics.Applicable(p, c.Content.hasCTA(), len(c.Benefits) > 0)
 	return &StatsView{DeliveryStats: st.DeliveryStats, Metrics: s.deps.Metrics.Views(keys, st.Values)}, nil
 }
 
@@ -551,7 +512,7 @@ type MailPreview struct {
 }
 
 func batchSpec(p Purpose, b *Batch) mailSpec {
-	return mailSpec{p, b.Subject, b.BodyMD, b.Layout, b.Benefits}
+	return mailSpec{p, b.Subject, b.Content, b.Benefits, b.ClaimDays}
 }
 
 // RecipientPreview 用批次快照 + 该收件人的变量快照渲染：未发送的按名单生成时的数据，已发送的按实际发出时的数据
@@ -573,7 +534,7 @@ func (s *Service) RecipientPreview(ctx context.Context, batchID, rid int64) (*Ma
 		return nil, ErrFrontendURLMissing
 	}
 	cta, unsub := trackedLinks(base, d.Token)
-	subject, html := s.compose(ctx, batchSpec(p, b), RenderContext{Email: d.Email, User: d.Vars, CTAURL: cta, UnsubURL: unsub})
+	subject, html := s.compose(ctx, batchSpec(p, b), RenderContext{Email: d.Email, User: d.Vars, CTAURL: cta, UnsubURL: unsub}, false)
 	return &MailPreview{Email: d.Email, Status: d.Status, Subject: subject, HTML: html}, nil
 }
 
@@ -620,7 +581,7 @@ func (s *Service) deliverOne(ctx context.Context, spec mailSpec, l Leased, check
 	}
 	cta, unsub := trackedLinks(base, l.Token)
 	rv := sc.vars()
-	subject, body := s.compose(ctx, spec, RenderContext{Email: l.Email, User: rv, CTAURL: cta, UnsubURL: unsub})
+	subject, body := s.compose(ctx, spec, RenderContext{Email: l.Email, User: rv, CTAURL: cta, UnsubURL: unsub}, false)
 	if err := s.deps.Mailer.Send(ctx, l.Email, subject, body); err != nil {
 		return sendOutcome{SendErr: err}
 	}
@@ -672,10 +633,6 @@ func (s *Service) DirectSend(ctx context.Context, purpose string, userID int64) 
 	if err != nil {
 		return fmt.Errorf("outreach: builtin template for %s: %w", purpose, err)
 	}
-	lay, err := s.deps.Repo.ResolveLayout(ctx, t.LayoutID)
-	if err != nil {
-		return err
-	}
 	sc, err := s.deps.Repo.LoadSendContext(ctx, userID, p, s.cfg(ctx))
 	if err != nil {
 		return err
@@ -690,7 +647,7 @@ func (s *Service) DirectSend(ctx context.Context, purpose string, userID int64) 
 	if err != nil {
 		return err
 	}
-	out := s.deliverOne(ctx, mailSpec{p, t.Subject, t.BodyMD, lay, nil}, Leased{ID: rid, UserID: userID, Email: sc.Email, Token: token, Attempts: 1}, false)
+	out := s.deliverOne(ctx, mailSpec{p, t.Subject, t.Content, nil, DefaultClaimDays}, Leased{ID: rid, UserID: userID, Email: sc.Email, Token: token, Attempts: 1}, false)
 	switch {
 	case out.SendErr != nil:
 		_ = s.deps.Repo.MarkFailed(ctx, rid, classify(out.SendErr) == errHardBounce, out.SendErr.Error())
@@ -778,6 +735,20 @@ func (s *Service) Unsubscribe(ctx context.Context, token string) (string, bool, 
 }
 
 // ─── 工具 ────────────────────────────────────────────────────────────────────
+
+// smtpHint 把 SMTP 错误翻译成管理员能直接处理的说明（测试邮件是管理员主动操作，错误原样给到页面）
+func smtpHint(err error) string {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "invalid SMTP from address"):
+		return "「系统设置 → 邮件」里还没有填发件人地址（From）。请填一个服务商已验证的发件邮箱，例如 Brevo 后台 Senders 里验证过的地址"
+	case strings.Contains(msg, "smtp auth"):
+		return "SMTP 登录失败，请检查「系统设置 → 邮件」里的用户名和密码：" + msg
+	case strings.Contains(msg, "smtp rcpt"), strings.Contains(msg, "smtp mail"):
+		return "邮件服务商拒绝了这封邮件（常见原因：发件人地址没有在服务商后台验证）：" + msg
+	}
+	return msg
+}
 
 func localPart(email string) string {
 	if i := strings.IndexByte(email, '@'); i > 0 {

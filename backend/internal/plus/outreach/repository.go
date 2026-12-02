@@ -29,12 +29,12 @@ type rowScanner interface{ Scan(dest ...any) error }
 
 // ─── 活动 ────────────────────────────────────────────────────────────────────
 
-const campaignCols = `c.id, c.name, c.purpose, c.template_id, c.layout_id, c.subject, c.body_md, c.segment, c.benefits,
+const campaignCols = `c.id, c.name, c.purpose, c.template_id, c.subject, c.content, c.segment, c.benefits,
 	c.landing_url, c.claim_days, c.created_by, c.created_at, c.updated_at`
 
 func scanCampaignInto(r rowScanner, c *Campaign, extra ...any) error {
-	var seg, ben []byte
-	dest := []any{&c.ID, &c.Name, &c.Purpose, &c.TemplateID, &c.LayoutID, &c.Subject, &c.BodyMD, &seg, &ben,
+	var seg, ben, content []byte
+	dest := []any{&c.ID, &c.Name, &c.Purpose, &c.TemplateID, &c.Subject, &content, &seg, &ben,
 		&c.LandingURL, &c.ClaimDays, &c.CreatedBy, &c.CreatedAt, &c.UpdatedAt}
 	if err := r.Scan(append(dest, extra...)...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -43,6 +43,7 @@ func scanCampaignInto(r rowScanner, c *Campaign, extra ...any) error {
 		return err
 	}
 	_ = json.Unmarshal(seg, &c.Segment)
+	c.Content = parseContent(content)
 	c.Benefits = parseBenefits(ben)
 	return nil
 }
@@ -57,9 +58,9 @@ func scanCampaign(r rowScanner) (*Campaign, error) {
 
 func (r *Repository) CreateCampaign(ctx context.Context, in CampaignInput, adminID int64) (*Campaign, error) {
 	return scanCampaign(r.db.QueryRowContext(ctx, `
-		INSERT INTO plus_outreach_campaigns AS c (name, purpose, template_id, layout_id, subject, body_md, segment, benefits, landing_url, claim_days, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING `+campaignCols,
-		in.Name, in.Purpose, in.TemplateID, in.LayoutID, in.Subject, in.BodyMD, marshalJSON(in.Segment), marshalBenefits(in.Benefits), in.LandingURL, in.ClaimDays, adminID))
+		INSERT INTO plus_outreach_campaigns AS c (name, purpose, template_id, subject, content, segment, benefits, landing_url, claim_days, created_by)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING `+campaignCols,
+		in.Name, in.Purpose, in.TemplateID, in.Subject, marshalJSON(in.Content), marshalJSON(in.Segment), marshalBenefits(in.Benefits), in.LandingURL, in.ClaimDays, adminID))
 }
 
 func (r *Repository) GetCampaign(ctx context.Context, id int64) (*Campaign, error) {
@@ -67,16 +68,15 @@ func (r *Repository) GetCampaign(ctx context.Context, id int64) (*Campaign, erro
 		`SELECT `+campaignCols+` FROM plus_outreach_campaigns c WHERE c.id = $1 AND c.deleted_at IS NULL`, id))
 }
 
-// GetCampaignDetail 活动 + 来源模板 / 外壳名称 + 批次数
+// GetCampaignDetail 活动 + 来源模板名称 + 批次数
 func (r *Repository) GetCampaignDetail(ctx context.Context, id int64) (*CampaignDetail, error) {
 	var d CampaignDetail
 	err := scanCampaignInto(r.db.QueryRowContext(ctx, `
-		SELECT `+campaignCols+`, COALESCE(t.name, ''), COALESCE(l.name, ''),
+		SELECT `+campaignCols+`, COALESCE(t.name, ''),
 		       (SELECT COUNT(*) FROM plus_outreach_batches b WHERE b.campaign_id = c.id AND b.deleted_at IS NULL)
 		FROM plus_outreach_campaigns c
 		LEFT JOIN plus_mail_templates t ON t.id = c.template_id
-		LEFT JOIN plus_mail_layouts l ON l.id = c.layout_id
-		WHERE c.id = $1 AND c.deleted_at IS NULL`, id), &d.Campaign, &d.TemplateName, &d.LayoutName, &d.BatchCount)
+		WHERE c.id = $1 AND c.deleted_at IS NULL`, id), &d.Campaign, &d.TemplateName, &d.BatchCount)
 	if err != nil {
 		return nil, err
 	}
@@ -87,15 +87,15 @@ func (r *Repository) GetCampaignDetail(ctx context.Context, id int64) (*Campaign
 func (r *Repository) UpdateCampaign(ctx context.Context, id int64, in CampaignInput) (*Campaign, error) {
 	return scanCampaign(r.db.QueryRowContext(ctx, `
 		UPDATE plus_outreach_campaigns AS c
-		SET name=$2, purpose=$3, template_id=$4, layout_id=$5, subject=$6, body_md=$7, segment=$8, benefits=$9, landing_url=$10, claim_days=$11, updated_at=NOW()
+		SET name=$2, purpose=$3, template_id=$4, subject=$5, content=$6, segment=$7, benefits=$8, landing_url=$9, claim_days=$10, updated_at=NOW()
 		WHERE c.id=$1 AND c.deleted_at IS NULL RETURNING `+campaignCols,
-		id, in.Name, in.Purpose, in.TemplateID, in.LayoutID, in.Subject, in.BodyMD, marshalJSON(in.Segment), marshalBenefits(in.Benefits), in.LandingURL, in.ClaimDays))
+		id, in.Name, in.Purpose, in.TemplateID, in.Subject, marshalJSON(in.Content), marshalJSON(in.Segment), marshalBenefits(in.Benefits), in.LandingURL, in.ClaimDays))
 }
 
 func (r *Repository) DuplicateCampaign(ctx context.Context, id, adminID int64) (*Campaign, error) {
 	return scanCampaign(r.db.QueryRowContext(ctx, `
-		INSERT INTO plus_outreach_campaigns AS c (name, purpose, template_id, layout_id, subject, body_md, segment, benefits, landing_url, claim_days, created_by)
-		SELECT left(name, 110) || ' (副本)', purpose, template_id, layout_id, subject, body_md, segment, benefits, landing_url, claim_days, $2
+		INSERT INTO plus_outreach_campaigns AS c (name, purpose, template_id, subject, content, segment, benefits, landing_url, claim_days, created_by)
+		SELECT left(name, 110) || ' (副本)', purpose, template_id, subject, content, segment, benefits, landing_url, claim_days, $2
 		FROM plus_outreach_campaigns WHERE id = $1 AND deleted_at IS NULL
 		RETURNING `+campaignCols, id, adminID))
 }
@@ -240,21 +240,21 @@ func (r *Repository) PreviewAudience(ctx context.Context, a audience) (*Audience
 // ─── 批次 ────────────────────────────────────────────────────────────────────
 
 const batchCols = `b.id, b.campaign_id, c.name, b.name, b.status, b.pause_reason, b.pick_mode, b.pick_count, b.scope,
-	b.purpose, b.subject, b.body_md, b.layout, b.landing_url, b.benefits, b.claim_days, b.segment, b.total, b.created_by, b.started_at, b.finished_at, b.created_at`
+	b.purpose, b.subject, b.content, b.landing_url, b.benefits, b.claim_days, b.segment, b.total, b.created_by, b.started_at, b.finished_at, b.created_at`
 
 const batchFrom = ` FROM plus_outreach_batches b JOIN plus_outreach_campaigns c ON c.id = b.campaign_id`
 
 const batchSelect = `SELECT ` + batchCols + batchFrom
 
 func scanBatchInto(r rowScanner, b *Batch, extra ...any) error {
-	var seg, ben, lay []byte
+	var seg, ben, content []byte
 	dest := []any{&b.ID, &b.CampaignID, &b.CampaignName, &b.Name, &b.Status, &b.PauseReason, &b.PickMode, &b.PickCount, &b.Scope,
-		&b.Purpose, &b.Subject, &b.BodyMD, &lay, &b.LandingURL, &ben, &b.ClaimDays, &seg, &b.Total, &b.CreatedBy, &b.StartedAt, &b.FinishedAt, &b.CreatedAt}
+		&b.Purpose, &b.Subject, &content, &b.LandingURL, &ben, &b.ClaimDays, &seg, &b.Total, &b.CreatedBy, &b.StartedAt, &b.FinishedAt, &b.CreatedAt}
 	if err := r.Scan(append(dest, extra...)...); err != nil {
 		return err
 	}
 	_ = json.Unmarshal(seg, &b.Segment)
-	_ = json.Unmarshal(lay, &b.Layout)
+	b.Content = parseContent(content)
 	b.Benefits = parseBenefits(ben)
 	return nil
 }
@@ -300,9 +300,9 @@ func (r *Repository) ListBatches(ctx context.Context, campaignID int64, page, si
 	return out, total, rows.Err()
 }
 
-// CreateBatch 在一个事务里：写入快照（内容 + 外壳 + 落地页 + 权益）、按选人方式冻结名单。
+// CreateBatch 在一个事务里：写入快照（主题 + 内容 + 落地页 + 权益）、按选人方式冻结名单。
 // 命中 0 人时回滚并返回 Matched=0 的结果（Batch 为 nil）。
-func (r *Repository) CreateBatch(ctx context.Context, c *Campaign, layout LayoutConfig, a audience, req BatchRequest, adminID int64) (*BatchCreated, error) {
+func (r *Repository) CreateBatch(ctx context.Context, c *Campaign, a audience, req BatchRequest, adminID int64) (*BatchCreated, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -326,9 +326,9 @@ func (r *Repository) CreateBatch(ctx context.Context, c *Campaign, layout Layout
 	}
 	var batchID int64
 	if err := tx.QueryRowContext(ctx, `
-		INSERT INTO plus_outreach_batches (campaign_id, name, pick_mode, pick_count, scope, purpose, subject, body_md, layout, landing_url, benefits, claim_days, segment, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
-		c.ID, name, req.Mode, pickCount, req.Scope, c.Purpose, c.Subject, c.BodyMD, marshalJSON(layout), c.LandingURL,
+		INSERT INTO plus_outreach_batches (campaign_id, name, pick_mode, pick_count, scope, purpose, subject, content, landing_url, benefits, claim_days, segment, created_by)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+		c.ID, name, req.Mode, pickCount, req.Scope, c.Purpose, c.Subject, marshalJSON(c.Content), c.LandingURL,
 		marshalBenefits(c.Benefits), c.ClaimDays, marshalJSON(c.Segment), adminID).Scan(&batchID); err != nil {
 		return nil, err
 	}

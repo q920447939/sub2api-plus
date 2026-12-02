@@ -58,50 +58,93 @@ export interface PurposeMeta {
   variables: VariableDoc[]
 }
 
+// ─── 版式 / 内容 ────────────────────────────────────────────────────────────
+// 版式由后端注册表声明（/meta 的 layouts），表单按空位清单通用渲染，不写死任何版式。
+
+/** 富文本里的一段：文字或变量，可加粗、可带链接（仅 https） */
+export interface RichInline {
+  text?: string
+  var?: string
+  bold?: boolean
+  href?: string
+}
+
+/** 段落或图片 */
+export interface RichBlock {
+  type: 'p' | 'img'
+  inlines?: RichInline[]
+  src?: string
+  alt?: string
+  href?: string
+}
+
+export type RichText = RichBlock[]
+
+export interface SlotField {
+  key: string
+  label: string
+  max: number
+  width?: 'wide' | 'narrow'
+}
+
+export type SlotType = 'text' | 'rich' | 'list' | 'benefit'
+
+export interface Slot {
+  key: string
+  label: string
+  type: SlotType
+  /** 建议字数：超过只提示，不拦截 */
+  max?: number
+  /** 选填：留空就不显示；权益空位表示「可以选择不显示」 */
+  optional?: boolean
+  /** 主按钮文字：链接由系统决定 */
+  cta?: boolean
+  placeholder?: string
+  note?: string
+  fields?: SlotField[]
+  min_items?: number
+  max_items?: number
+}
+
+export interface LayoutMeta {
+  key: string
+  name: string
+  desc: string
+  requires_benefit: boolean
+  slots: Slot[]
+  sample_html: string
+}
+
+/** 一封邮件的内容：版式 + 各空位的值 */
+export interface MailContent {
+  layout: string
+  text: Record<string, string>
+  rich: Record<string, RichText>
+  lists: Record<string, Record<string, string>[]>
+  show: Record<string, boolean>
+}
+
+export const emptyContent = (layout = 'notice'): MailContent => ({ layout, text: {}, rich: {}, lists: {}, show: {} })
+
 export interface Meta {
   purposes: PurposeMeta[]
   benefits: BenefitMeta[]
+  layouts: LayoutMeta[]
 }
 
-// ─── 外壳 / 模板 ────────────────────────────────────────────────────────────
-
-export interface LayoutConfig {
-  header: 'none' | 'text' | 'logo'
-  header_name: string   // header=text 时显示的文字；空 = 用站点名
-  logo_url: string
-  header_link: string
-  theme_color: string
-  style: 'card' | 'plain'
-  width: number
-  footer_md: string
-}
-
-export interface Layout {
-  id: number
-  name: string
-  is_default: boolean
-  config: LayoutConfig
-  used_by: number
-  updated_at: string
-}
-
-export interface LayoutInput {
-  name: string
-  config: LayoutConfig
-}
+// ─── 模板 ──────────────────────────────────────────────────────────────────
 
 export interface Template {
   id: number
   name: string
   purpose: string
   subject: string
-  body_md: string
-  layout_id: number | null
+  content: MailContent
   builtin: boolean
   updated_at: string
 }
 
-export type TemplateInput = Pick<Template, 'name' | 'purpose' | 'subject' | 'body_md' | 'layout_id'>
+export type TemplateInput = Pick<Template, 'name' | 'purpose' | 'subject' | 'content'>
 
 // ─── 活动 / 批次 ────────────────────────────────────────────────────────────
 
@@ -110,9 +153,8 @@ export interface Campaign {
   name: string
   purpose: string
   template_id: number | null
-  layout_id: number | null
   subject: string
-  body_md: string
+  content: MailContent
   segment: Segment
   benefits: BenefitSpec[]
   landing_url: string
@@ -125,7 +167,6 @@ export interface Campaign {
 export interface CampaignDetail extends Campaign {
   rules: string[]
   template_name: string
-  layout_name: string
   batch_count: number
 }
 
@@ -146,7 +187,7 @@ export interface CampaignRow extends Campaign {
 
 export type CampaignInput = Pick<
   Campaign,
-  'name' | 'purpose' | 'template_id' | 'layout_id' | 'subject' | 'body_md' | 'segment' | 'benefits' | 'landing_url' | 'claim_days'
+  'name' | 'purpose' | 'template_id' | 'subject' | 'content' | 'segment' | 'benefits' | 'landing_url' | 'claim_days'
 >
 
 export interface Batch {
@@ -161,7 +202,7 @@ export interface Batch {
   scope: BatchScope
   purpose: string
   subject: string
-  body_md: string
+  content: MailContent
   landing_url: string
   benefits: BenefitSpec[]
   claim_days: number
@@ -245,10 +286,11 @@ export interface MailSettings {
 export interface RenderRequest {
   purpose: string
   subject: string
-  body_md: string
-  layout_id?: number | null
-  layout?: LayoutConfig
+  content: MailContent
   benefits?: BenefitSpec[]
+  claim_days?: number
+  /** 预览时用虚线框标出系统自动填写的部分 */
+  mark?: boolean
 }
 
 export interface Page<T> {
@@ -270,13 +312,6 @@ export const adminApi = {
     (await apiClient.post<AudiencePreview>(`${A}/audience/preview`, { purpose, segment, campaign_id: campaignId })).data,
   render: async (req: RenderRequest) => (await apiClient.post<{ subject: string; html: string }>(`${A}/render`, req)).data,
 
-  layouts: async () => (await apiClient.get<Layout[]>(`${A}/layouts`)).data,
-  getLayout: async (id: number) => (await apiClient.get<Layout>(`${A}/layouts/${id}`)).data,
-  createLayout: async (input: LayoutInput) => (await apiClient.post<Layout>(`${A}/layouts`, input)).data,
-  updateLayout: async (id: number, input: LayoutInput) => (await apiClient.put<Layout>(`${A}/layouts/${id}`, input)).data,
-  removeLayout: async (id: number) => { await apiClient.delete(`${A}/layouts/${id}`) },
-  setDefaultLayout: async (id: number) => { await apiClient.post(`${A}/layouts/${id}/default`) },
-
   templates: async (purpose = '') => (await apiClient.get<Template[]>(`${A}/templates`, { params: { purpose } })).data,
   getTemplate: async (id: number) => (await apiClient.get<Template>(`${A}/templates/${id}`)).data,
   createTemplate: async (input: TemplateInput) => (await apiClient.post<Template>(`${A}/templates`, input)).data,
@@ -290,8 +325,9 @@ export const adminApi = {
   update: async (id: number, input: CampaignInput) => (await apiClient.put<Campaign>(`${A}/campaigns/${id}`, input)).data,
   duplicate: async (id: number) => (await apiClient.post<Campaign>(`${A}/campaigns/${id}/duplicate`)).data,
   remove: async (id: number) => { await apiClient.delete(`${A}/campaigns/${id}`) },
-  test: async (id: number, sampleEmail = '') =>
-    (await apiClient.post<{ sent_to: string }>(`${A}/campaigns/${id}/test`, { sample_email: sampleEmail })).data,
+  /** 测试邮件：to 为空时发到自己的邮箱；to 是站内用户时用他的真实数据渲染（real_data=true） */
+  test: async (id: number, to = '') =>
+    (await apiClient.post<{ sent_to: string; real_data: boolean }>(`${A}/campaigns/${id}/test`, { to })).data,
   campaignStats: async (id: number) => (await apiClient.get<Stats>(`${A}/campaigns/${id}/stats`)).data,
 
   listBatches: async (campaignId: number, params: PageParams) =>
@@ -349,7 +385,8 @@ export function useOutreachMeta() {
     if (!m) return b.kind
     return `${m.label} ${m.fields.map((f) => b.config?.[f.key] ?? '').join('/')}`.trim()
   }
-  return { meta: metaCache, purposeOf, purposeLabel, benefitOf, benefitText }
+  const layoutOf = (key: string) => metaCache.value?.layouts.find((l) => l.key === key)
+  return { meta: metaCache, purposeOf, purposeLabel, benefitOf, benefitText, layoutOf }
 }
 
 // ─── 展示用常量 ────────────────────────────────────────────────────────────
@@ -376,17 +413,6 @@ export const PICK_LABEL: Record<PickMode, string> = { all: '全部可选的人',
 
 export const emptySegment = (): Segment => ({ recharged: '', inactive_days: 0, min_balance: 0, registered_days: 0 })
 
-export const defaultLayoutConfig = (): LayoutConfig => ({
-  header: 'text',
-  header_name: '',
-  logo_url: '',
-  header_link: '',
-  theme_color: '#2563eb',
-  style: 'card',
-  width: 580,
-  footer_md: '© {{site_name}}'
-})
-
 /** 常用人群：点一下填好目的和条件 */
 export const PRESETS: { key: string; label: string; purpose: string; segment: Segment; hint: string }[] = [
   { key: 'pending_paid', label: '待验证老客', purpose: 'verify_email', segment: { ...emptySegment(), recharged: 'yes' }, hint: '充值过但还没验证邮箱：验证后有奖励，等于第一波召回' },
@@ -398,7 +424,6 @@ export const PRESETS: { key: string; label: string; purpose: string; segment: Se
 
 /** 模板里不能直接写 '}}'（Vue 会当成插值结束），统一在脚本里拼 */
 export const varToken = (name: string) => `{{${name}}}`
-export const CTA = varToken('cta_url')
 
 export function fmtTime(v: string | null | undefined): string {
   return v ? formatDateTimeToMinute(v) : '—'

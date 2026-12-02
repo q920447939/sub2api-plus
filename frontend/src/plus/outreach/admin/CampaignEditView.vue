@@ -85,44 +85,36 @@
           <!-- 3. 内容 -->
           <section class="card space-y-4 p-6">
             <h2 class="text-sm font-medium text-gray-900 dark:text-white">3. 内容</h2>
-            <div class="grid gap-4 sm:grid-cols-2">
-              <div>
-                <label class="input-label">从模板开始</label>
-                <div class="flex gap-2">
-                  <Select v-model="pickTemplate" :options="templateOptions" class="flex-1" />
-                  <button type="button" class="btn btn-secondary" :disabled="!pickTemplate" @click="applyTemplate">套用</button>
-                </div>
-                <p class="input-hint">
-                  套用会覆盖下面的主题、正文和外壳；之后改模板不影响本活动。
-                  <router-link to="/admin/outreach/templates" class="text-primary-600 hover:underline">管理模板</router-link>
-                </p>
+            <div>
+              <label class="input-label">从模板开始</label>
+              <div class="flex gap-2">
+                <Select v-model="pickTemplate" :options="templateOptions" class="flex-1" />
+                <button type="button" class="btn btn-secondary" :disabled="!pickTemplate" @click="applyTemplate">套用</button>
               </div>
-              <div>
-                <label class="input-label">外壳</label>
-                <Select v-model="layoutValue" :options="layoutOptions" />
-                <p class="input-hint">页头、版式、页脚品牌区。<router-link to="/admin/outreach/layouts" class="text-primary-600 hover:underline">管理外壳</router-link></p>
-              </div>
+              <p class="input-hint">
+                套用会覆盖下面的主题、版式和内容；之后改模板不影响本活动。
+                <router-link to="/admin/outreach/templates" class="text-primary-600 hover:underline">管理模板</router-link>
+              </p>
             </div>
             <div>
-              <label class="input-label">邮件主题</label>
-              <input v-model="form.subject" class="input" maxlength="200" />
+              <label class="input-label">邮件主题 <span class="text-red-500">*</span></label>
+              <TokenField v-model="form.subject" :variables="variables" :max="30" placeholder="收件箱里看到的标题，重点放前面" />
             </div>
-            <div>
-              <label class="input-label">正文（Markdown）</label>
-              <textarea v-model="form.body_md" rows="14" class="input font-mono text-sm" />
-              <p class="input-hint">支持：# 标题、- 列表、**粗体**、[文字](链接)、&gt; 引用。</p>
-            </div>
-            <VariableChips :variables="variables" />
+            <MailContentEditor
+              v-model="form.content"
+              :variables="variables"
+              :need-cta="needsCTA"
+              :has-benefits="form.benefits.length > 0"
+              :benefits-allowed="!!purpose?.allows_benefits"
+              :benefit-lines="benefitLines"
+              :claim-days="form.claim_days"
+            />
           </section>
 
           <!-- 4. 按钮与权益 -->
           <section class="card space-y-4 p-6">
             <h2 class="text-sm font-medium text-gray-900 dark:text-white">4. 按钮与权益</h2>
             <p class="text-xs text-gray-500 dark:text-dark-400">{{ actionText }}</p>
-            <div v-if="needsCTA && !hasCTA" class="flex items-center gap-3 rounded-lg bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-900/20 dark:text-amber-200">
-              <span class="flex-1">正文里还没有按钮，保存会被拒绝。</span>
-              <button type="button" class="btn btn-secondary btn-sm" @click="insertCTA">插入按钮</button>
-            </div>
             <div v-if="purpose?.allows_landing">
               <label class="input-label">落地页（可选）</label>
               <input v-model="form.landing_url" class="input" maxlength="500" placeholder="/pricing 或 https://本站域名/..." />
@@ -158,23 +150,26 @@
           </section>
         </div>
 
-        <MailFrame class="xl:sticky xl:top-4" :subject="rendered.subject" :html="rendered.html" />
+        <MailFrame v-model:mark="mark" class="xl:sticky xl:top-4" :subject="rendered.subject" :html="rendered.html" markable />
       </div>
     </div>
 
     <BaseDialog :show="testDialog" title="发送测试邮件" @close="testDialog = false">
       <div class="space-y-3">
-        <p class="text-sm text-gray-600 dark:text-dark-300">测试邮件只发到你自己的邮箱，不建名单、不计入统计。会先自动保存活动。</p>
+        <p class="text-sm text-gray-600 dark:text-dark-300">测试邮件只发给下面这一个邮箱，不建名单、不计入统计、不受频控。会先自动保存活动。</p>
         <div>
-          <label class="input-label">用某个用户的真实数据渲染（可选）</label>
-          <input v-model="sampleEmail" class="input" placeholder="留空则用你自己的邮箱和示例余额" />
-          <p class="input-hint">填一个用户邮箱，可以看到他实际会收到的内容（用户名、余额等）。</p>
+          <label class="input-label">收件邮箱</label>
+          <input v-model="testTo" type="email" class="input" placeholder="例如：yourname@qq.com" @keydown.enter.prevent="sendTest" />
+          <p class="input-hint">
+            这个邮箱是站内用户时，邮件里的用户名、余额等用他的真实数据；不是站内用户时用示例数据（用户名取邮箱 @ 前面的部分，余额 12.50）。
+            想看不同邮箱的显示效果，可以分别发到 QQ、163、Gmail、Outlook 测试。
+          </p>
         </div>
       </div>
       <template #footer>
         <div class="flex justify-end gap-3">
           <button type="button" class="btn btn-secondary" @click="testDialog = false">取消</button>
-          <button type="button" class="btn btn-primary" :disabled="busy" @click="sendTest">{{ busy ? '发送中…' : '发送' }}</button>
+          <button type="button" class="btn btn-primary" :disabled="busy || !testTo.trim()" @click="sendTest">{{ busy ? '发送中…' : '发送' }}</button>
         </div>
       </template>
     </BaseDialog>
@@ -188,26 +183,29 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import Select from '@/components/common/Select.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import MailFrame from '../components/MailFrame.vue'
-import VariableChips from '../components/VariableChips.vue'
+import MailContentEditor from '../components/MailContentEditor.vue'
+import TokenField from '../components/TokenField.vue'
 import { useMailRender } from '../useMailRender'
 import {
-  adminApi, emptySegment, useOutreachMeta, CTA, PRESETS,
-  type AudiencePreview, type CampaignInput, type Layout, type Template
+  adminApi, emptyContent, emptySegment, useOutreachMeta, PRESETS,
+  type AudiencePreview, type CampaignInput, type Template
 } from '../api'
 
 const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
-const { meta, purposeOf, benefitOf } = useOutreachMeta()
+const authStore = useAuthStore()
+const { meta, purposeOf, benefitOf, benefitText } = useOutreachMeta()
 
 const id = ref<number | null>(route.params.id ? Number(route.params.id) : null)
 const isNew = computed(() => id.value === null)
 
 const form = reactive<CampaignInput>({
-  name: '', purpose: 'recall', template_id: null, layout_id: null,
-  subject: '', body_md: '', segment: emptySegment(), benefits: [], landing_url: '', claim_days: 30
+  name: '', purpose: 'recall', template_id: null,
+  subject: '', content: emptyContent(), segment: emptySegment(), benefits: [], landing_url: '', claim_days: 30
 })
 const loadError = ref('')
 const busy = ref(false)
@@ -239,24 +237,13 @@ function applyPreset(p: (typeof PRESETS)[number]) {
   audience.value = null
 }
 
-// ─── 模板 / 外壳 ─────────────────────────────────────────────────────────
+// ─── 模板 ────────────────────────────────────────────────────────────────
 const templates = ref<Template[]>([])
-const layouts = ref<Layout[]>([])
 const pickTemplate = ref<number | null>(null)
 const templateOptions = computed(() => [
   { value: null, label: templates.value.length ? '选择模板…' : '这个目的还没有模板' },
   ...templates.value.map((t) => ({ value: t.id, label: t.builtin ? `${t.name}` : t.name }))
 ])
-const layoutValue = computed({
-  get: () => form.layout_id ?? 0,
-  set: (v: number) => (form.layout_id = v || null)
-})
-const layoutOptions = computed(() => [
-  { value: 0, label: `默认外壳${defaultLayoutName.value ? `（${defaultLayoutName.value}）` : ''}` },
-  ...layouts.value.filter((l) => !l.is_default).map((l) => ({ value: l.id, label: l.name }))
-])
-const defaultLayoutName = computed(() => layouts.value.find((l) => l.is_default)?.name ?? '')
-
 /** autoApply：新建活动、正文还空着时，直接套用该目的的内置模板 */
 async function loadTemplates(autoApply = false) {
   try {
@@ -273,24 +260,19 @@ function applyTemplate() {
   if (!t) return
   form.template_id = t.id
   form.subject = t.subject
-  form.body_md = t.body_md
-  form.layout_id = t.layout_id
+  form.content = JSON.parse(JSON.stringify(t.content))
 }
 
 // ─── 按钮 / 权益 ─────────────────────────────────────────────────────────
-const hasCTA = computed(() => form.body_md.includes(CTA))
 const needsCTA = computed(() => !!purpose.value?.requires_cta || form.benefits.length > 0)
 const actionText = computed(() => {
   const p = purpose.value
   if (!p) return ''
   if (!p.allows_landing) return `「${p.label}」的按钮固定去一次性验证页，不需要配置去向。`
   const tail = form.benefits.length ? '先领取下面的权益，再去落地页。' : '直接去落地页。'
-  return `正文里的按钮（${CTA}）点击后${tail}${p.requires_cta ? '' : '这个目的可以不放按钮。'}`
+  return `邮件里的主按钮点击后${tail}${p.requires_cta || form.benefits.length ? '' : '这个目的可以不放按钮：「按钮文字」留空即可。'}`
 })
-
-function insertCTA() {
-  form.body_md = `${form.body_md.trimEnd()}\n\n[[${form.benefits.length ? '领取并查看' : '去看看'}]](${CTA})`
-}
+const benefitLines = computed(() => form.benefits.map(benefitText))
 
 const addKind = ref<string | null>('')
 const addable = computed(() => (meta.value?.benefits ?? []).filter((b) => !form.benefits.some((x) => x.kind === b.kind)))
@@ -345,8 +327,9 @@ async function loadAudience() {
 }
 
 // ─── 预览（后端渲染，与实际发出同一条管线）──────────────────────────────
+const mark = ref(false)
 const rendered = useMailRender(() => ({
-  purpose: form.purpose, subject: form.subject, body_md: form.body_md, layout_id: form.layout_id, benefits: form.benefits
+  purpose: form.purpose, subject: form.subject, content: form.content, benefits: form.benefits, claim_days: form.claim_days, mark: mark.value
 }))
 
 // ─── 保存 / 测试 ─────────────────────────────────────────────────────────
@@ -378,16 +361,26 @@ async function save() {
 }
 
 const testDialog = ref(false)
-const sampleEmail = ref('')
-const openTest = () => (testDialog.value = true)
+const TEST_TO_KEY = 'plus_outreach_test_to'
+const testTo = ref('')
+function openTest() {
+  // 默认上次用过的收件邮箱，没有就用自己账号的邮箱
+  let lastTo = ''
+  try { lastTo = localStorage.getItem(TEST_TO_KEY) ?? '' } catch { /* 浏览器禁用存储时忽略 */ }
+  testTo.value = lastTo || authStore.user?.email || ''
+  testDialog.value = true
+}
 
 async function sendTest() {
+  const to = testTo.value.trim()
+  if (!to || busy.value) return
   if ((await persist()) === null || id.value === null) return
   busy.value = true
   try {
-    const r = await adminApi.test(id.value, sampleEmail.value)
+    const r = await adminApi.test(id.value, to)
+    try { localStorage.setItem(TEST_TO_KEY, to) } catch { /* 忽略 */ }
     testDialog.value = false
-    appStore.showSuccess(`测试邮件已发到 ${r.sent_to}，请到邮箱确认效果（也看一下是否进了垃圾箱）`)
+    appStore.showSuccess(`测试邮件已发到 ${r.sent_to}（${r.real_data ? '用了这个用户的真实数据' : '不是站内用户，用了示例数据'}）。请到邮箱确认效果，也看一下是否进了垃圾箱`)
   } catch (e) {
     appStore.showError(extractApiErrorMessage(e, '发送测试邮件失败'))
   } finally {
@@ -400,13 +393,12 @@ function back() {
 }
 
 onMounted(async () => {
-  adminApi.layouts().then((l) => (layouts.value = l)).catch(() => {})
   if (id.value !== null) {
     try {
       const c = await adminApi.get(id.value)
       Object.assign(form, {
-        name: c.name, purpose: c.purpose, template_id: c.template_id, layout_id: c.layout_id, subject: c.subject,
-        body_md: c.body_md, segment: c.segment, benefits: c.benefits ?? [], landing_url: c.landing_url, claim_days: c.claim_days || 30
+        name: c.name, purpose: c.purpose, template_id: c.template_id, subject: c.subject,
+        content: c.content?.layout ? c.content : emptyContent(), segment: c.segment, benefits: c.benefits ?? [], landing_url: c.landing_url, claim_days: c.claim_days || 30
       })
       batchCount.value = c.batch_count
       loadTemplates()

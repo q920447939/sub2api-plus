@@ -23,7 +23,7 @@
         </div>
         <div class="space-y-1 text-gray-600 dark:text-dark-300">
           <h2 class="mb-2 text-sm font-medium text-gray-900 dark:text-white">内容与去向</h2>
-          <p>内容来源：{{ camp.template_name || '手写' }}；外壳：{{ camp.layout_name || '默认外壳' }}</p>
+          <p>内容来源：{{ camp.template_name || '手写' }}；版式：{{ layoutOf(camp.content?.layout)?.name ?? '—' }}</p>
           <p>按钮去向：{{ actionText }}</p>
           <p>附带权益：{{ camp.benefits.length ? `${camp.benefits.map(benefitText).join('、')}（发出后 ${camp.claim_days} 天内可领）` : '无' }}</p>
         </div>
@@ -143,7 +143,7 @@ import {
 const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
-const { purposeOf, purposeLabel, benefitText } = useOutreachMeta()
+const { purposeOf, purposeLabel, benefitText, layoutOf } = useOutreachMeta()
 const id = Number(route.params.id)
 
 const camp = ref<CampaignDetail | null>(null)

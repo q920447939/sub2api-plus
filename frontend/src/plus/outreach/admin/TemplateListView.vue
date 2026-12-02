@@ -19,7 +19,7 @@
             <p class="max-w-md truncate text-xs text-gray-500">{{ row.subject }}</p>
           </template>
           <template #cell-purpose="{ row }"><span class="text-sm text-gray-600 dark:text-dark-300">{{ purposeLabel(row.purpose) }}</span></template>
-          <template #cell-layout="{ row }"><span class="text-sm text-gray-500">{{ layoutName(row.layout_id) }}</span></template>
+          <template #cell-layout="{ row }"><span class="text-sm text-gray-500">{{ layoutOf(row.content?.layout)?.name ?? '—' }}</span></template>
           <template #cell-updated_at="{ value }"><span class="text-sm text-gray-500">{{ fmtTime(value) }}</span></template>
           <template #cell-actions="{ row }">
             <div class="flex items-center gap-3" @click.stop>
@@ -49,26 +49,24 @@ import Icon from '@/components/icons/Icon.vue'
 import type { Column } from '@/components/common/types'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
-import { adminApi, fmtTime, useOutreachMeta, type Layout, type Template } from '../api'
+import { adminApi, fmtTime, useOutreachMeta, type Template } from '../api'
 
 const router = useRouter()
 const appStore = useAppStore()
-const { meta, purposeLabel } = useOutreachMeta()
+const { meta, purposeLabel, layoutOf } = useOutreachMeta()
 
 const columns: Column[] = [
   { key: 'name', label: '模板' },
   { key: 'purpose', label: '目的' },
-  { key: 'layout', label: '外壳' },
+  { key: 'layout', label: '版式' },
   { key: 'updated_at', label: '更新时间' },
   { key: 'actions', label: '操作' }
 ]
 const purpose = ref('')
 const purposeOptions = computed(() => [{ value: '', label: '全部目的' }, ...(meta.value?.purposes ?? []).map((p) => ({ value: p.key, label: p.label }))])
 const items = ref<Template[]>([])
-const layouts = ref<Layout[]>([])
 const loading = ref(false)
 const target = ref<Template | null>(null)
-const layoutName = (id: number | null) => (id ? layouts.value.find((l) => l.id === id)?.name ?? '—' : '默认外壳')
 
 async function load() {
   loading.value = true
@@ -95,8 +93,5 @@ async function doDelete() {
 }
 
 watch(purpose, load)
-onMounted(() => {
-  load()
-  adminApi.layouts().then((l) => (layouts.value = l)).catch(() => {})
-})
+onMounted(load)
 </script>

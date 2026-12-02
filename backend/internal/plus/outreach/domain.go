@@ -3,7 +3,7 @@
 // 概念（每个只回答一个问题）：
 //   - 目的 Purpose（purpose.go）：为什么发、发给什么状态的人、按钮去哪、看什么指标
 //   - 人群 Audience（segment.go）：发给谁，规约组合
-//   - 内容（content.go / variables.go / render.go）：外壳 + 模板 + 变量 + 渲染管线 + 合规区
+//   - 内容（layout.go / richtext.go / content.go / variables.go / render.go）：版式 + 空位内容 + 模板 + 变量 + 渲染管线
 //   - 行动 Action（action.go）：唯一的按钮 {{cta_url}} 的去向
 //   - 权益 Benefit（benefit.go）：附带福利，领取时发放
 //   - 投递：活动 → 批次（快照）→ 收件人 → 台账（repository.go / repo_send.go / worker.go）
@@ -12,7 +12,7 @@
 // 设计原则：
 //   - 全部数据在独立表，不改动上游表；只通过 ports.go 的接口依赖外部能力
 //   - 管理员永远不会进入任何人群
-//   - 活动本身不发信；只有「开始执行」批次才发；批次持有快照，改活动 / 模板 / 外壳不影响已有批次
+//   - 活动本身不发信；只有「开始执行」批次才发；批次持有快照，改活动 / 模板不影响已有批次
 package outreach
 
 import (
@@ -87,9 +87,8 @@ type Campaign struct {
 	Name       string        `json:"name"`
 	Purpose    string        `json:"purpose"`
 	TemplateID *int64        `json:"template_id"`
-	LayoutID   *int64        `json:"layout_id"`
 	Subject    string        `json:"subject"`
-	BodyMD     string        `json:"body_md"`
+	Content    MailContent   `json:"content"`
 	Segment    Segment       `json:"segment"`
 	Benefits   []BenefitSpec `json:"benefits"`
 	LandingURL string        `json:"landing_url"`
@@ -104,9 +103,8 @@ type CampaignInput struct {
 	Name       string        `json:"name"`
 	Purpose    string        `json:"purpose"`
 	TemplateID *int64        `json:"template_id"`
-	LayoutID   *int64        `json:"layout_id"`
 	Subject    string        `json:"subject"`
-	BodyMD     string        `json:"body_md"`
+	Content    MailContent   `json:"content"`
 	Segment    Segment       `json:"segment"`
 	Benefits   []BenefitSpec `json:"benefits"`
 	LandingURL string        `json:"landing_url"`
@@ -124,12 +122,8 @@ func badInput(msg string) error { return &InputError{Msg: msg} }
 func (in *CampaignInput) normalize() error {
 	in.Name = strings.TrimSpace(in.Name)
 	in.Subject = strings.TrimSpace(in.Subject)
-	in.BodyMD = strings.TrimSpace(in.BodyMD)
 	if in.Benefits == nil {
 		in.Benefits = []BenefitSpec{}
-	}
-	if in.LayoutID != nil && *in.LayoutID <= 0 {
-		in.LayoutID = nil
 	}
 	if in.TemplateID != nil && *in.TemplateID <= 0 {
 		in.TemplateID = nil
@@ -139,8 +133,6 @@ func (in *CampaignInput) normalize() error {
 		return badInput("活动名称不能为空，且不超过 120 字")
 	case in.Subject == "" || len([]rune(in.Subject)) > 200:
 		return badInput("邮件主题不能为空，且不超过 200 字")
-	case in.BodyMD == "" || len(in.BodyMD) > 50_000:
-		return badInput("邮件正文不能为空，且不超过 5 万字符")
 	case len(in.Benefits) > 10:
 		return badInput("附带权益最多 10 项")
 	}
@@ -162,7 +154,6 @@ type CampaignDetail struct {
 	Campaign
 	Rules        []string `json:"rules"`
 	TemplateName string   `json:"template_name"`
-	LayoutName   string   `json:"layout_name"`
 	BatchCount   int      `json:"batch_count"`
 }
 
@@ -239,8 +230,7 @@ type Batch struct {
 	Scope        string        `json:"scope"`
 	Purpose      string        `json:"purpose"`
 	Subject      string        `json:"subject"`
-	BodyMD       string        `json:"body_md"`
-	Layout       LayoutConfig  `json:"layout"`
+	Content      MailContent   `json:"content"`
 	LandingURL   string        `json:"landing_url"`
 	Benefits     []BenefitSpec `json:"benefits"`
 	ClaimDays    int           `json:"claim_days"`
@@ -342,4 +332,5 @@ type BenefitMeta struct {
 type MetaView struct {
 	Purposes []PurposeMeta `json:"purposes"`
 	Benefits []BenefitMeta `json:"benefits"`
+	Layouts  []LayoutMeta  `json:"layouts"`
 }
