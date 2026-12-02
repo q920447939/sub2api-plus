@@ -189,6 +189,11 @@ type TrafficStore interface {
 	SaveHourly(ctx context.Context, from, to time.Time, rows map[TKey]map[int64]Agg) error
 	LoadHourly(ctx context.Context, from time.Time, groupID int64) (map[TKey]map[int64]Agg, error)
 	PruneHourly(ctx context.Context, before time.Time) error
+	// LoadBasis / SaveBasis 小时桶是按哪套口径算的（存在库里，重启后不用为了保险重算）
+	LoadBasis(ctx context.Context) (string, bool, error)
+	SaveBasis(ctx context.Context, basis string) error
+	// SourceSince 原始日志（成功明细和失败记录）都还在的最早时间；零值表示没有数据
+	SourceSince(ctx context.Context) (time.Time, error)
 }
 
 // SQLTraffic 原生 SQL 实现
@@ -381,40 +386,78 @@ func (t SQLTraffic) PruneHourly(ctx context.Context, before time.Time) error {
 	return err
 }
 
-// TrafficLoader 汇总 + 读取（带首次回填）
+// TrafficLoader 汇总 + 读取（口径变了时回填）
 type TrafficLoader struct {
 	Store TrafficStore
-	// Ignored 当前「不算失败」的错误类别（和健康分同一套规则）。变了以后按新口径重新回填 8 天
-	Ignored  func(ctx context.Context) []string
-	backfill bool
-	applied  string
-	ready    atomic.Bool // 启动后的第一次回填做完了（自动权重要等它：回填前小时桶里还没有救回 / 中途断开的次数）
+	// Ignored 当前「不算失败」的错误类别（和健康分同一套规则）。变了以后按新口径回填
+	Ignored func(ctx context.Context) []string
+	started bool        // 进程里第一次 Refresh 做完了
+	applied string      // 小时桶现在是按哪套口径算的（启动时从库里读）
+	known   bool        // applied 有没有读到
+	ready   atomic.Bool // 启动后的第一次刷新做完了（自动权重要等它）
 }
 
-// Ready 启动后的第一次回填做完了没有
+// Ready 启动后的第一次刷新做完了没有
 func (l *TrafficLoader) Ready() bool { return l.ready.Load() }
 
 const (
-	trafficBackfill  = 8 * 24 * time.Hour  // 启动时按当前口径重算多久
+	trafficBackfill  = 8 * 24 * time.Hour  // 口径变了时最多重算多久
 	trafficWindow    = 31 * 24 * time.Hour // 页面最多看多久（按天的状态条 30 天）
 	trafficRetention = 35 * 24 * time.Hour
+	// trafficBasisVersion 汇总方式的版本：改了 Aggregate 的口径或加了列，就把它加一，下次启动按新口径回填
+	trafficBasisVersion = "2"
 )
 
-// Refresh 重算最近两个小时的小时桶（含当前小时）；第一次运行时回填 8 天
+// trafficBasis 口径 = 汇总方式版本 + 不算失败的错误类别
+func trafficBasis(ignored []string) string {
+	sorted := append([]string(nil), ignored...)
+	sort.Strings(sorted)
+	return trafficBasisVersion + "|" + strings.Join(sorted, ",")
+}
+
+// backfillFrom 回填从哪个小时开始：最多往前 trafficBackfill，但不早于原始日志都还在的第一个完整小时。
+// 原始日志（请求明细保留天数可以设得很短）已经删掉的小时不重算：重算会把成功数算成 0、页面上那几天变成全失败，
+// 不如保留当时算好的值。
+func backfillFrom(now, since time.Time) time.Time {
+	from := now.Truncate(time.Hour).Add(-trafficBackfill)
+	if since.IsZero() {
+		return from
+	}
+	first := since.Truncate(time.Hour)
+	if first.Before(since) {
+		first = first.Add(time.Hour) // since 所在的小时可能只剩一部分
+	}
+	if first.After(from) {
+		from = first
+	}
+	if latest := now.Truncate(time.Hour).Add(-time.Hour); from.After(latest) {
+		from = latest
+	}
+	return from
+}
+
+// Refresh 重算最近两个小时的小时桶（含当前小时）；口径变了（或库里没记过口径）时回填，范围见 backfillFrom
 func (l *TrafficLoader) Refresh(ctx context.Context, now time.Time) error {
 	var ignored []string
 	if l.Ignored != nil {
 		ignored = l.Ignored(ctx)
 	}
-	sorted := append([]string(nil), ignored...)
-	sort.Strings(sorted)
-	key := strings.Join(sorted, ",")
-	if l.backfill && key != l.applied {
-		log.Printf("[plus.dispatch] 不算失败的错误类别变了，按新口径重算 %d 天流量", int(trafficBackfill.Hours()/24))
+	basis := trafficBasis(ignored)
+	if !l.started && !l.known {
+		stored, ok, err := l.Store.LoadBasis(ctx)
+		if err != nil {
+			log.Printf("[plus.dispatch] 读取流量口径失败，按口径未知处理: %v", err)
+		}
+		l.applied, l.known = stored, ok && err == nil
 	}
 	from := now.Truncate(time.Hour).Add(-time.Hour)
-	if !l.backfill || key != l.applied {
-		from = now.Truncate(time.Hour).Add(-trafficBackfill)
+	if !l.known || basis != l.applied {
+		since, err := l.Store.SourceSince(ctx)
+		if err != nil {
+			return err
+		}
+		from = backfillFrom(now, since)
+		log.Printf("[plus.dispatch] 流量口径变了（或第一次记录），从 %s 起按新口径重算", from.Format("2006-01-02 15:04"))
 	}
 	to := now.Truncate(time.Hour).Add(time.Hour)
 	// 回填按天分段，避免一次扫太多
@@ -431,10 +474,16 @@ func (l *TrafficLoader) Refresh(ctx context.Context, now time.Time) error {
 			return err
 		}
 	}
-	l.applied = key
+	if !l.known || basis != l.applied {
+		if err := l.Store.SaveBasis(ctx, basis); err != nil {
+			log.Printf("[plus.dispatch] 保存流量口径失败（下次启动会再回填一次）: %v", err)
+		} else {
+			l.applied, l.known = basis, true
+		}
+	}
 	l.ready.Store(true)
-	if !l.backfill {
-		l.backfill = true
+	if !l.started {
+		l.started = true
 		if err := l.Store.PruneHourly(ctx, now.Add(-trafficRetention)); err != nil {
 			log.Printf("[plus.dispatch] prune traffic: %v", err)
 		}
