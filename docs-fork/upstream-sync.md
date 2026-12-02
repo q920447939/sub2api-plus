@@ -50,6 +50,7 @@ git grep '\[plus\]'
 合并记录：
 
 - 2026-12-01 合并上游 0.2.23 → 0.2.26（277 个提交）：只有 `frontend/src/views/admin/AccountsView.vue` 一处冲突（上游给账号名加了「同步上游分组」按钮），取上游写法后把 `DispatchAccountBadge` 那一行 `[plus]` 放回去；没有新增迁移，Go 版本仍是 1.27.4。
+- 2026-12-02 合并上游 0.2.26 → 0.2.27（88 个提交）：两处冲突都在 `[plus]` 改名点。`gateway_scheduling.go` 的 `isAccountInGroupUpstream` 保留改名、函数体取上游 `account.matchesSchedulingGroup`（简易模式分组隔离）；`gemini_messages_compat_service.go` 上游把 `hydrateSelectedAccount` 移进 `SchedulerSnapshotService`，删掉我们这边的旧方法、保留 `listSchedulableAccountsOnceUpstream` 改名。没有新增迁移，Go 版本仍是 1.27.4。
 
 ## 发版
 
