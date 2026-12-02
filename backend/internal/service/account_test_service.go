@@ -515,7 +515,7 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 
 	// API Key 账号测试连接时也需要应用通配符模型映射。
 	if account.Type == "apikey" {
-		testModelID = account.GetMappedModel(testModelID)
+		testModelID = plusEffortTierModel(account, testModelID, nil, account.GetMappedModel(testModelID)) // [plus] 按思考等级选档
 	}
 
 	// Bedrock accounts use a separate test path

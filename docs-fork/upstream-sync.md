@@ -101,7 +101,7 @@ git push origin --delete plus/v0.2.15-plus.1      # 删远端（不会触发 CI�
 | `internal/service/openai_ws_forwarder_support.go` | 同上：`resolveAccountByPreviousResponseIDForCapability` 改名为 `xxxUpstream`（previous_response 续链按模型认暂停） |
 | `internal/service/concurrency_service.go` | 故障保护采集（原名「秒级避让」）：`ConcurrencyService.AcquireAccountSlot` 改名为 `acquireAccountSlotUpstream`（原名在 `plus_runtime_hook.go` 里包一层：抢到槽位登记一次尝试，释放时结算）。冲突时取上游版本，再把这一行声明改回 |
 | `internal/service/ops_upstream_context.go` | 同上：`appendOpsUpstreamError` 改名为 `appendOpsUpstreamErrorUpstream`（原名包一层：把「这个请求在这个账号上失败了」告诉故障保护） |
-| `internal/service/gateway_forward.go`、`gateway_forward_as_chat_completions.go`、`gateway_forward_as_responses.go` | 按思考等级选上游档位：账号映射之后各加一行 `plusEffortTierModel(...)`（`gateway_forward.go` 两处：API Key 透传、主路径），实现在 `plus_effort_tier.go` → `plus/efforttier`。冲突时取上游版本，再在映射之后补回这一行 |
+| `internal/service/gateway_forward.go`、`gateway_forward_as_chat_completions.go`、`gateway_forward_as_responses.go`、`account_test_service.go` | 按思考等级选上游档位：账号映射之后各加一行 `plusEffortTierModel(...)`（`gateway_forward.go` 两处：API Key 透传、主路径；`account_test_service.go` 是后台「测试账号」的 Claude 路径），实现在 `plus_effort_tier.go` → `plus/efforttier`。冲突时取上游版本，再在映射之后补回这一行 |
 | `go.mod` / `go.sum` | 新增依赖 `github.com/Ikaleio/lm-detector/sdk/go`（数字指纹，MIT），连带 `klauspost/compress` 1.18.2 → 1.18.4 |
 
 **前端**
