@@ -5,7 +5,8 @@ import (
 	"strings"
 )
 
-var upstreamModelNotFoundKeywords = []string{"model not found", "unknown model", "not found"}
+// [plus] 追加中转实测原话（xgapi.lol / okai.la）："Model "x" is not supported by any configured account in this group"
+var upstreamModelNotFoundKeywords = []string{"model not found", "unknown model", "not found", "is not supported by any configured account"}
 
 func isUpstreamModelNotFoundError(statusCode int, body []byte) bool {
 	if statusCode != http.StatusNotFound {

@@ -380,6 +380,10 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 	upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
 	upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 
+	if err := plusLaneLevelFailoverErr(ctx, s.rateLimitService, c, account, resp.StatusCode, upstreamMsg, body, firstRequestedModel(requestedModel)); err != nil { // [plus] 线路级错误换号
+		return nil, err
+	}
+
 	// Print a compact upstream request fingerprint when we hit the Claude Code OAuth
 	// credential scope error. This avoids requiring env-var tweaks in a fixed deploy.
 	if isClaudeCodeCredentialScopeError(upstreamMsg) && c != nil {

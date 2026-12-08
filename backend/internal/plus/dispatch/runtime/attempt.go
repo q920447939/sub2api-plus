@@ -31,6 +31,7 @@ type Attempt struct {
 	mu     sync.Mutex
 	cause  string // 非空 = 期间失败过
 	failed bool
+	lane   bool // 期间有过线路级失败（这个账号接不了这个模型）：不算账号的成败，也不能当成功
 	ended  bool
 }
 
@@ -62,8 +63,8 @@ func (g *Guard) Fail(request string, accountID int64, u Upstream) {
 	if g == nil || request == "" || accountID <= 0 {
 		return
 	}
-	cause, counts := g.Config().Attribution.Classify(u)
-	if !counts {
+	v := g.Config().Attribution.Judge(u)
+	if !v.Account && !v.Lane {
 		return
 	}
 	g.attempts.mu.Lock()
@@ -72,8 +73,16 @@ func (g *Guard) Fail(request string, accountID int64, u Upstream) {
 	if a == nil {
 		return // 已经结算过（例如请求结束时汇总记的那条），不重复计
 	}
+	if v.Lane {
+		// 线路级：账号没问题，这个组合此刻不成立。这不是账号的失败，也不能当成成功——
+		// 由上游按模型冷却（带到期时间）决定什么时候再试，这里只保证不污染账号的成绩单。
+		a.mu.Lock()
+		a.lane = true
+		a.mu.Unlock()
+		return
+	}
 	a.mu.Lock()
-	a.failed, a.cause = true, cause
+	a.failed, a.cause = true, v.Cause
 	a.mu.Unlock()
 }
 
@@ -88,7 +97,7 @@ func (a *Attempt) End(canceled bool) {
 		return
 	}
 	a.ended = true
-	failed, cause := a.failed, a.cause
+	failed, cause, lane := a.failed, a.cause, a.lane
 	a.mu.Unlock()
 
 	g := a.g
@@ -102,8 +111,8 @@ func (a *Attempt) End(canceled bool) {
 	switch {
 	case failed:
 		g.Record(a.key.account, a.model, true, cause)
-	case canceled:
-		// 不计
+	case canceled, lane:
+		// 不计：客户端走了；或者是线路级失败（以前这里会被当成一次成功，把 404 记成了账号的成功）
 	default:
 		g.Record(a.key.account, a.model, false, "")
 	}

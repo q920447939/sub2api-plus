@@ -28,7 +28,7 @@
             </td>
             <td>
               <span class="mr-2 inline-block h-1.5 w-14 overflow-hidden rounded-full bg-gray-100 align-middle dark:bg-dark-700"><i class="block h-full rounded-full bg-gray-400" :style="{ width: `${Math.min(100, r.actual)}%` }" /></span>
-              <span class="tabular-nums">{{ shareText(r.actual) }}</span>
+              <span class="tabular-nums">{{ lane.no_recent ? '—' : shareText(r.actual) }}</span>
               <div class="text-xs tabular-nums text-gray-400">24 小时 {{ shareText(r.actual_24h) }}</div>
             </td>
             <td class="font-semibold tabular-nums" :class="r.recent ? 'text-gray-400' : devTone(r.dev)" :title="r.recent ? '权重刚调整过（不到 2 小时），实际份额还含调整前的流量，偏差先不判断' : DEV_TIP">{{ r.recent ? '刚调整' : devText(r.dev) }}</td>

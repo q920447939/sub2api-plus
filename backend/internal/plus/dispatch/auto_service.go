@@ -46,10 +46,10 @@ type AutoService struct {
 	Config  func(ctx context.Context) Config
 	Wake    func() // 自动权重写好以后立即刷新执行层
 
-	mu       sync.Mutex
-	written  map[[2]any]string // 上次写进库的故障保护状态（账号, 模型 → JSON）
-	lastAuto time.Time
-	lanes    []autoLane // 上次算过的线路（快照用）
+	mu           sync.Mutex
+	written      map[[2]any]string // 上次写进库的故障保护状态（账号, 模型 → JSON）
+	lastAuto     time.Time
+	lanes        []autoLane // 上次算过的线路（快照用）
 }
 
 // Restore 启动时装回故障保护状态。返回装回了几个。
@@ -158,6 +158,9 @@ func (a *AutoService) syncProven(ctx context.Context) {
 		a.Guard.ResetAccount(id)
 		log.Printf("[plus.dispatch] 账号 %d 的地址或 Key 变了：清掉它的故障保护状态，重新验证", id)
 	}
+	// 目录驱动清理：模型从映射里删了、账号删了，对应的故障保护状态立即消失（页面不再有僵尸标签）。
+	// 内存删掉以后，下一次 FlushGuard 会发现 written 里有、当前导出没有，数据库的行随之删除。
+	a.purgeGuardStates(snap.Catalog)
 	cfg := a.Config(ctx)
 	pairs, err := a.Repo.ListProven(ctx, cfg.Runtime.ProvenHours)
 	if err != nil {
@@ -165,6 +168,21 @@ func (a *AutoService) syncProven(ctx context.Context) {
 		return
 	}
 	a.Guard.SetProven(pairs)
+}
+
+// purgeGuardStates 按目录清理故障保护状态：账号还在、模型还被这个账号支持就留，其余删。
+// 判断委托 laneExistsInCatalog —— 和网关选号同一套规则（通配符映射、[1m] 归一化、透传账号），
+// 不在这里另写一套字面比较：模型映射写成 claude-* 的账号会被每 60 秒清空一次状态。
+// 注意不动 a.written：内存状态删掉后，下一次 FlushGuard 发现 written 里有、当前导出没有，
+// 数据库的行才会被带走。这里若把 written 也删了，库里的僵尸行就永远留下来了。
+func (a *AutoService) purgeGuardStates(cat *Catalog) {
+	if cat == nil {
+		return
+	}
+	keep := func(accountID int64, model string) bool { return laneExistsInCatalog(cat, accountID, model) }
+	if n := a.Guard.ForgetKeep(keep); n > 0 {
+		log.Printf("[plus.dispatch] 目录清理：删掉 %d 条已不存在的「账号×模型」故障保护状态", n)
+	}
 }
 
 // ---------- 自动权重 ----------

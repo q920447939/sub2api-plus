@@ -337,6 +337,11 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 	s.maybeHandleOpenAITeamLinkedError(ctx, account, statusCode, responseBody)
 	customErrorCodesEnabled := account.IsCustomErrorCodesEnabled()
 
+	// [plus] 「模型无权限」的 403：写这条线路的按模型冷却，不惩罚整号（必须在下面的 403 分支之前）
+	if s.plusLaneLevel403SkipsPenalty(ctx, account, statusCode, responseBody, firstRequestedModel(requestedModel)) {
+		return false
+	}
+
 	// 池模式默认不标记本地账号状态；但管理员显式配置的临时不可调度规则优先。
 	// 401 只在非凭据级且命中显式模型级规则时由规则处理，其余保留池模式现有的认证处理。
 	if account.IsPoolMode() && !customErrorCodesEnabled {
@@ -2622,7 +2627,7 @@ func parseOpenAIImageTryAgainCooldown(body []byte) time.Duration {
 	}
 }
 
-const upstreamModelNotFoundCooldown = 30 * time.Minute
+const upstreamModelNotFoundCooldown = 10 * time.Minute // [plus] 原来 30 分钟：模型目录随时会变，到期让真实流量先试一次
 const upstreamModelNotFoundReason = "upstream_404_model_not_found"
 const upstreamModelNotFound401Reason = "upstream_401_model_not_found"
 const upstreamCodexPlanGatedModelCooldown = 30 * time.Minute
@@ -2650,6 +2655,8 @@ func (s *RateLimitService) HandleUpstreamModelNotFound(ctx context.Context, acco
 	switch {
 	case isUpstreamModelNotFoundError(statusCode, responseBody):
 		cooldown, reason = upstreamModelNotFoundCooldown, upstreamModelNotFoundReason
+	case plusIsModelDeniedError(statusCode, responseBody): // [plus] 403 模型无权限：按模型冷却，不惩罚整号
+		cooldown, reason = upstreamModelNotFoundCooldown, plusLaneModelDeniedReason
 	case statusCode == http.StatusUnauthorized && account.Type == AccountTypeAPIKey && account.IsOpenAICompatible() && isOpenAICompatibleModelNotFoundBody(responseBody):
 		cooldown, reason = upstreamModelNotFoundCooldown, upstreamModelNotFound401Reason
 	case isOpenAIOAuthAccount(account) && isOpenAICodexPlanGatedModelError(statusCode, responseBody):

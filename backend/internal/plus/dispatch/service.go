@@ -80,7 +80,7 @@ func (s *Service) load(ctx context.Context) (*state, error) {
 	}
 	return &state{now: snap.Traffic.NowAt, cfg: cfg, health: Health{Rules: s.healthRules(ctx, cfg)}, cat: snap.Catalog, tr: snap.Traffic,
 		det: det, rules: rules,
-		guard: s.guardTags(), snooze: s.snoozedUntil(ctx), locks: s.lockedUntil(ctx)}, nil
+		guard: s.guardTags(snap.Catalog), snooze: s.snoozedUntil(ctx), locks: s.lockedUntil(ctx)}, nil
 }
 
 // healthRules 健康分规则：默认和渠道状态同一套

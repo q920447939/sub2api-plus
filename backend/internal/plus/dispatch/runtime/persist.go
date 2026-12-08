@@ -101,3 +101,20 @@ func (g *Guard) ResetAccount(accountID int64) {
 		return true
 	})
 }
+
+// ForgetKeep 目录驱动的状态清理：只保留 keep 说还存在的（账号×模型）状态，返回删除数。
+// 目录的判断（模型映射、通配符、透传、账号是否还在）由调用方提供，这里不重复实现——
+// 否则两套规则迟早不一致，状态会被定时清掉。
+func (g *Guard) ForgetKeep(keep func(accountID int64, model string) bool) int {
+	n := 0
+	g.states.Range(func(k, _ any) bool {
+		kk, _ := k.(key)
+		if keep(kk.account, kk.model) {
+			return true
+		}
+		g.states.Delete(k)
+		n++
+		return true
+	})
+	return n
+}

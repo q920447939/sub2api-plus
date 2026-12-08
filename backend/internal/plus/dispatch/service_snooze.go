@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"time"
+
 )
 
 // 「已知，24 小时内不提醒」：运营看过了（额度用完、等充值之类），到期之前这个账号不再亮「需要处理」，到期后问题还在就再亮。
@@ -50,13 +51,17 @@ type GuardTag struct {
 	TierCap float64    `json:"tier_cap,omitempty"`
 }
 
-// guardTags 故障保护现在的状态，按账号归拢。故障保护关着时没有
-func (s *Service) guardTags() map[int64][]GuardTag {
+// guardTags 故障保护现在的状态，按账号归拢。故障保护关着时没有。
+// cat 非 nil 时过滤掉目录里已不存在的（账号×模型），僵尸状态不再上页面。
+func (s *Service) guardTags(cat *Catalog) map[int64][]GuardTag {
 	out := map[int64][]GuardTag{}
-	if s.Guard == nil || !s.Guard.Config().Enabled {
+	if s.Guard == nil {
 		return out
 	}
-	return guardTagsOf(s.Guard.Snapshot(), out)
+	if s.Guard.Config().Enabled {
+		out = guardTagsOf(s.Guard.Snapshot(), out, cat)
+	}
+	return out
 }
 
 // snoozedUntil 还没到期的「已知」：账号 → 到什么时候
@@ -84,7 +89,7 @@ func attend(r *AccountRow, tags []GuardTag, until time.Time) {
 		r.Guard = []GuardTag{}
 	}
 	for _, t := range tags {
-		if t.Kind != "avoid" {
+		if t.Kind != "avoid" { // 暂停分配几分钟就过去，不用人管
 			r.Needs = true
 		}
 	}

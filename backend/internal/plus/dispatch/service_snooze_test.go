@@ -14,7 +14,7 @@ func TestGuardTagsSkipNewcomerRampStall(t *testing.T) {
 	got := guardTagsOf([]runtime.Status{
 		{AccountID: 1, Model: "m", Ramping: true, Stalled: true, Fresh: true, Tier: 1, Tiers: 4, TierCap: 0.01},
 		{AccountID: 2, Model: "m", Ramping: true, Stalled: true, Tier: 2, Tiers: 4, TierCap: 0.05},
-	}, map[int64][]GuardTag{})
+	}, map[int64][]GuardTag{}, nil)
 	if len(got[1]) != 0 {
 		t.Fatalf("新接入放量不是故障，不该出久未升档的标签：%+v", got[1])
 	}

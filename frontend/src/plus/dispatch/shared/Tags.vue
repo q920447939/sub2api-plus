@@ -75,9 +75,9 @@ const failSub = computed(() => {
 const failTip = computed(() => fails.value.map((f) => `${props.model ? '' : f.model + '  '}${failText(f)}（已排除渠道状态里不算失败的错误）`).join('\n'))
 
 // 故障保护：账号行写出是哪个模型，模型行只看这个模型
-const guards = computed(() => (props.guard ?? []).filter((g) => !props.model || !g.model || g.model === props.model))
+const guards = computed(() => (props.guard ?? []).filter((g) => !props.model || !g.model || g.model.toLowerCase() === props.model.toLowerCase()))
 const clock = (iso?: string) => (iso ? new Date(iso).toLocaleTimeString('zh-CN', { hour12: false }) : '')
-function guardTag(g: GuardTag): { text: string; sub?: string; tone: 'amber' | 'red'; tip: string } {
+function guardTag(g: GuardTag): { text: string; sub?: string; tone: 'amber' | 'red' | 'gray'; tip: string } {
   const sub = props.model ? undefined : g.model
   switch (g.kind) {
     case 'escalate':

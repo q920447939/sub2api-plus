@@ -18,6 +18,9 @@ const (
 	CauseTimeout     = "超时"
 	CauseOverload    = "过载"
 	CauseStream      = "流中断"
+	// 线路级错误（账号×模型 组合不成立）
+	CauseModelUnavailable = "上游模型不可用"
+	CauseModelDenied      = "上游模型无权限"
 )
 
 // messageCause 按上游原话认原因；认不出返回空串，调用方继续按状态码判断

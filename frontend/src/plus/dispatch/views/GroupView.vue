@@ -29,7 +29,7 @@
                 <td class="whitespace-nowrap font-semibold"><router-link :to="`${DISPATCH_BASE}/account/${a.account_id}`" class="hover:underline">{{ aname(a.account_id) }}</router-link></td>
                 <td><div class="flex flex-wrap gap-1.5"><Tag v-for="s in a.states" :key="s" :text="STATE_META[s].label" :tone="STATE_META[s].tone" :tip="STATE_META[s].tip" /></div></td>
                 <td class="font-semibold tabular-nums">{{ shareText(a.target) }}</td>
-                <td class="tabular-nums"><div class="font-semibold">{{ shareText(a.actual) }}</div><div class="text-xs text-gray-400">24 小时 {{ shareText(a.actual_24h) }}</div></td>
+                <td class="tabular-nums"><div class="font-semibold">{{ a.no_recent ? '—' : shareText(a.actual) }}</div><div class="text-xs text-gray-400">24 小时 {{ shareText(a.actual_24h) }}</div></td>
                 <td class="font-semibold tabular-nums" :class="a.recent ? 'text-gray-400' : devTone(a.dev)" :title="a.recent ? '权重刚调整过（不到 2 小时），实际份额还含调整前的流量，偏差先不判断' : DEV_TIP">{{ a.recent ? '刚调整' : devText(a.dev) }}</td>
                 <td class="whitespace-nowrap tabular-nums">{{ num(a.ok) }} <span class="text-gray-400">/</span> <span :class="a.fail && !a.ok ? 'text-red-600' : ''">{{ num(a.fail) }}</span></td>
                 <td class="text-right"><button type="button" class="btn btn-secondary btn-sm whitespace-nowrap" data-testid="dispatch-group-adjust" @click="weight = { accountId: a.account_id, groupId: data.group.id }">调整权重</button></td>

@@ -786,6 +786,8 @@ export interface GroupLane {
   guarded: number
   max_dev: number
   bad: boolean
+  /** 最近窗口内没有请求：各账号 actual 是没有数据，不是 0%；显示「—」 */
+  no_recent?: boolean
 }
 
 export interface GroupAccount {
@@ -804,6 +806,8 @@ export interface GroupAccount {
   off_lanes: number
   /** 有线路的权重刚调整过，偏差先不判断 */
   recent?: boolean
+  /** 最近窗口内没有请求：actual 是没有数据，不是 0%；显示「—」 */
+  no_recent?: boolean
 }
 
 export interface GroupDetail {

@@ -630,6 +630,10 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 
 	upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
 	upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
+
+	if err := plusLaneLevelFailoverErr(ctx, s.rateLimitService, c, account, resp.StatusCode, upstreamMsg, body, firstRequestedModel(requestedModel)); err != nil { // [plus] 线路级错误换号
+		return nil, err
+	}
 	upstreamDetail := ""
 	if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
 		maxBytes := s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes

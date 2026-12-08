@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sort"
 	"time"
+
 )
 
 // FailureStore 账号近 24 小时最多的失败原因（调度总览的「待处理事项」用）
@@ -24,7 +25,7 @@ const (
 	StateNormal  = "normal"  // 常规调度
 )
 
-var stateRank = map[string]int{StatePaused: 5, StateReduced: 4, StateFailing: 3, StateZero: 2, StateFresh: 1, StateNormal: 0}
+var stateRank = map[string]int{StatePaused: 6, StateReduced: 5, StateFailing: 4, StateZero: 2, StateFresh: 1, StateNormal: 0}
 
 const (
 	failingMin   = 20 // 近 24 小时失败至少这么多次

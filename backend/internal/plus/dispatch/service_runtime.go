@@ -49,12 +49,16 @@ type RuntimeRow struct {
 	Fail24 int64 `json:"fail24"`
 }
 
-// runtimeRows 实时状态补上近 24 小时的成功 / 失败：实时窗口只有几分钟，请求少的账号常常是空的，不代表没被用过
+// runtimeRows 实时状态补上近 24 小时的成功 / 失败：实时窗口只有几分钟，请求少的账号常常是空的，不代表没被用过。
+// 目录里已经不存在的（账号×模型）（模型从映射里删了、账号删了）不再上页面——僵尸状态不显示。
 func (s *Service) runtimeRows(st *state) []RuntimeRow {
 	snap := s.Guard.Snapshot()
 	out := make([]RuntimeRow, 0, len(snap))
 	from := st.tr.NowBucket() - 23*3600
 	for _, x := range snap {
+		if !laneExistsInCatalog(st.cat, x.AccountID, x.Model) {
+			continue
+		}
 		d := st.tr.Sum(TFilter{Account: x.AccountID, Model: x.Model, From: from})
 		out = append(out, RuntimeRow{Status: x, OK24: d.Requests, Fail24: d.Failed()})
 	}

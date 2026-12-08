@@ -54,10 +54,7 @@ func (s *Service) Allocation(ctx context.Context) (*AllocationView, error) {
 
 // allocationOf 用已经加载好的状态算分配表（调度总览、分组页也要用，不用再加载一遍）
 func (s *Service) allocationOf(st *state) *AllocationView {
-	var sys []alloc.Layer
-	if s.Guard != nil {
-		sys = append(sys, s.Guard)
-	}
+	sys := s.systemLayers()
 	l := NewLanes(st.cat, st.tr, st.rules, sys...).WithLocks(st.locks)
 	v := &AllocationView{Apply: st.cfg.Apply, Lanes: []AllocLane{}, Names: st.names()}
 	for _, gid := range st.cat.GroupIDs {
@@ -118,4 +115,15 @@ func modeName(m alloc.Mode) string {
 		return "dead"
 	}
 	return "serving"
+}
+
+// systemLayers 页面算分配用的系统层，顺序必须和执行层（module.go 里 hook.New 的参数）一致。
+// 线路级故障（这个账号接不了这个模型）不在这里：它由上游已有的「按模型冷却」在选号时挡掉，
+// 冷却到期自动放开，不需要一个独立的状态机，也不需要人为干预。
+func (s *Service) systemLayers() []alloc.Layer {
+	var sys []alloc.Layer
+	if s.Guard != nil {
+		sys = append(sys, s.Guard)
+	}
+	return sys
 }

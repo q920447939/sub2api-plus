@@ -6,8 +6,6 @@ import (
 	"slices"
 	"sort"
 	"time"
-
-	"github.com/Wei-Shaw/sub2api/internal/plus/dispatch/alloc"
 )
 
 // 分组页：每个账号在这个分组承接多少（摘要），以及每条线路（分组 × 模型）上各账号的目标份额 / 实际份额 / 份额偏差。
@@ -47,14 +45,15 @@ type GroupLane struct {
 	OK       int64          `json:"ok"`
 	Fail     int64          `json:"fail"`
 	Rows     []GroupLaneRow `json:"rows"`
-	Idle     []int64        `json:"idle"`      // 零权重又没有流量的账号，不占一行
-	IdleRows []GroupLaneRow `json:"idle_rows"` // 这些账号的明细（权重来源、状态），页面用来写「为什么没流量」
-	OnlyZero bool           `json:"only_zero"` // 只有零权重的账号在接
-	Dead     bool           `json:"dead"`      // 整条线路没有成功请求
-	Failing  int            `json:"failing"`   // 调用失败多的账号数
-	Guarded  int            `json:"guarded"`   // 被故障保护暂停或压低的账号数
-	MaxDev   float64        `json:"max_dev"`   // 份额偏差最大的那个账号偏了多少（样本不够时为 0）
-	Bad      bool           `json:"bad"`       // 有问题的排前面
+	Idle     []int64        `json:"idle"`                // 零权重又没有流量的账号，不占一行
+	IdleRows []GroupLaneRow `json:"idle_rows"`           // 这些账号的明细（权重来源、状态），页面用来写「为什么没流量」
+	OnlyZero bool           `json:"only_zero"`           // 只有零权重的账号在接
+	Dead     bool           `json:"dead"`                // 整条线路没有成功请求
+	Failing  int            `json:"failing"`             // 调用失败多的账号数
+	Guarded  int            `json:"guarded"`             // 被故障保护暂停或压低的账号数
+	MaxDev   float64        `json:"max_dev"`             // 份额偏差最大的那个账号偏了多少（样本不够时为 0）
+	Bad      bool           `json:"bad"`                 // 有问题的排前面
+	NoRecent bool           `json:"no_recent,omitempty"` // 最近窗口内没有请求：各账号 Actual 是没有数据，不是 0%；前端显示「—」
 }
 
 // GroupAccount 一个账号在这个分组里承接多少（各线路的份额按线路请求量折算）
@@ -65,6 +64,7 @@ type GroupAccount struct {
 	Actual    float64  `json:"actual"`     // 最近（上一个整点到现在）
 	Actual24  float64  `json:"actual_24h"` // 近 24 小时
 	Dev       float64  `json:"dev"`
+	NoRecent  bool     `json:"no_recent,omitempty"` // 最近窗口内整条分组都没有请求：份额不是 0，是没有数据；前端显示「—」而不是「0%」
 	OK        int64    `json:"ok"`
 	Fail      int64    `json:"fail"`
 	Lanes     int      `json:"lanes"`            // 它在几条线路上
@@ -132,10 +132,7 @@ func (s *Service) groupDetailOf(st *state, groupID int64) (*GroupDetail, error) 
 	if g == nil {
 		return nil, ErrNotFound
 	}
-	var sys []alloc.Layer
-	if s.Guard != nil {
-		sys = append(sys, s.Guard)
-	}
+	sys := s.systemLayers()
 	l := NewLanes(st.cat, st.tr, st.rules, sys...).WithLocks(st.locks)
 	from := st.tr.NowBucket() - 23*3600
 	near := st.tr.NowBucket() - 3600 // 「最近」：上一个整点到现在（小时桶的粒度，60 到 120 分钟）
@@ -184,6 +181,7 @@ func (s *Service) groupDetailOf(st *state, groupID int64) (*GroupDetail, error) 
 			perNear[r.AccountID] = n
 			nearTotal += n
 		}
+		lane.NoRecent = nearTotal == 0
 		total := lane.OK + lane.Fail
 		// 线路上任何一个账号的人工设定刚调整过，整条线路各账号的份额都在重新分配，实际份额还含调整前的流量
 		recent := false
@@ -241,6 +239,8 @@ func (s *Service) groupDetailOf(st *state, groupID int64) (*GroupDetail, error) 
 			lane.Rows = append(lane.Rows, row)
 		}
 		lane.Dead = lane.OK == 0 && total >= deadMin
+		// 没有 Open 的账号：剩下的只有人工零权重的在接（OnlyZero，人有意为之）；整条线路都没有成功请求另算 Dead
+		lane.OnlyZero = al.Mode == "fallback"
 		lane.Bad = lane.Dead || lane.Failing > 0 || lane.MaxDev >= devWarn
 		out.Lanes = append(out.Lanes, lane)
 	}
@@ -264,6 +264,8 @@ func (s *Service) groupDetailOf(st *state, groupID int64) (*GroupDetail, error) 
 			ga.Target = round1(t.t * 100 / float64(sumNear))
 			ga.Actual = round1(float64(t.recentN) * 100 / float64(sumNear))
 			ga.Dev = round1(ga.Actual - ga.Target)
+		} else {
+			ga.NoRecent = true // 最近窗口无请求：Target/Actual 保持零，前端用「—」而不是「0%」
 		}
 		// 一个账号在分组里只亮最重的一个故障状态；零权重要多数线路都是 0 才算，个别线路为 0 只在那条线路里标
 		for _, k := range []string{StatePaused, StateReduced, StateFailing} {
