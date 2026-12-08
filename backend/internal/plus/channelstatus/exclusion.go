@@ -21,9 +21,23 @@ import (
 	"github.com/lib/pq"
 )
 
-// userSideErrorFilter 与运维监控 SLA 的排除口径一致，并只取用户侧；
-// 计数口径与 V2 错误统计一致（status>=400、排除 count_tokens、按 request_id 去重）
-const userSideErrorFilter = `o.is_business_limited AND o.error_owner = 'client'
+// userSideErrorFilter 按「原因」识别用户侧错误，而不是只看 is_business_limited 标记：
+//   - 归属客户端、且是业务限制或 4xx 的错误（余额/订阅不足、图片未开通、参数错误、
+//     上下文超限、客户端取消、鉴权失败等）；
+//   - 平台归属但原因明确是「模型不在本分组提供」（404 未配置 / 503 渠道定价限制）
+//     或内容安全拦截的错误。
+//
+// 平台侧的真故障仍然计入：账号全部冷却（Service temporarily unavailable）、
+// 上游 5xx/403、超时、流中断、限流。这些同样是 is_business_limited=true 的
+// 「无可用账号」类错误，只按标记排除会把真实宕机一起吞掉。
+const userSideErrorFilter = `(
+		(o.error_owner = 'client' AND (o.is_business_limited OR COALESCE(o.status_code, 0) BETWEEN 400 AND 499))
+		OR lower(COALESCE(o.error_message, '')) LIKE '%not supported by any configured account%'
+		OR lower(COALESCE(o.error_message, '')) LIKE '%pricing restriction%'
+		OR lower(COALESCE(o.error_message, '')) LIKE '%does not support the requested model%'
+		OR lower(COALESCE(o.error_message, '')) LIKE '%cyber_policy%'
+		OR lower(COALESCE(o.error_message, '')) LIKE '%content policy%'
+	)
 	AND COALESCE(o.status_code, 0) >= 400 AND NOT o.is_count_tokens`
 
 const userSideErrorCount = `COUNT(DISTINCT COALESCE(NULLIF(o.request_id, ''), 'error:' || o.id::text))`

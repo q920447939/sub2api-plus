@@ -39,13 +39,15 @@ type fakeSource struct {
 func (f *fakeSource) Fetch(_ context.Context, ids []int64, start, end time.Time, bucket time.Duration) (map[int64]map[int64]Signal, error) {
 	atomic.AddInt32(&f.calls, 1)
 	out := map[int64]map[int64]Signal{}
-	for _, id := range ids {
-		if bucket < time.Hour {
+	if end.Sub(start) <= 24*time.Hour { // 当前窗口（15m/1h/6h/24h）：只回 cur
+		for _, id := range ids {
 			if s, ok := f.cur[id]; ok {
 				out[id] = map[int64]Signal{start.Unix(): s}
 			}
-			continue
 		}
+		return out, nil
+	}
+	for _, id := range ids { // 历史条：只回最后一格
 		if s, ok := f.hist[id]; ok {
 			out[id] = map[int64]Signal{end.Add(-bucket).Unix(): s}
 		}
@@ -236,5 +238,194 @@ func TestHistPercentile(t *testing.T) {
 	}
 	if p, n := histPercentile(nil, 0.5); p != nil || n != 0 {
 		t.Fatal("空直方图应返回 nil")
+	}
+}
+
+// ─── 历史条三态 / 覆盖缺失 ───────────────────────────────────────────────
+
+type staticSource struct {
+	// map[groupID]map[桶起点 unix]Signal
+	sigs map[int64]map[int64]Signal
+}
+
+func (f *staticSource) Fetch(_ context.Context, ids []int64, start, end time.Time, bucket time.Duration) (map[int64]map[int64]Signal, error) {
+	out := map[int64]map[int64]Signal{}
+	for _, id := range ids {
+		if m, ok := f.sigs[id]; ok {
+			out[id] = m
+		}
+	}
+	return out, nil
+}
+
+type fakeCoverage struct {
+	t       *time.Time
+	covered map[int64]bool
+	trusted bool
+}
+
+func (f fakeCoverage) DataThrough(context.Context) (*time.Time, error) { return f.t, nil }
+
+func (f fakeCoverage) CoveredBuckets(context.Context, time.Time, time.Time, time.Duration) (map[int64]bool, error) {
+	if !f.trusted {
+		return nil, nil
+	}
+	return f.covered, nil
+}
+
+func TestSnapshot_BucketKindsAndCoverage(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.Layout = []PlatformLayout{{Platform: "anthropic", Visible: true, Groups: []GroupLayout{{GroupID: 1, Visible: true}}}}
+	tl := BuildTimeline(GranHour, testNow, time.UTC)
+	through := tl.BucketStart(5)
+	// 前 5 格有聚合数据，之后整段没有；最后一格是进行中的当前周期
+	covered := map[int64]bool{}
+	for i := 0; i < 5; i++ {
+		covered[tl.BucketStart(i).Unix()] = true
+	}
+	src := &staticSource{sigs: map[int64]map[int64]Signal{
+		1: {
+			tl.BucketStart(0).Unix(): {Requests: 100},
+			tl.BucketStart(1).Unix(): {Requests: 3}, // 低于 HistoryMinSample=10
+		},
+	}}
+	svc := NewService(Deps{
+		Config:   &fakeStore{cfg: cfg, ver: 1},
+		Catalog:  fakeCatalog{{ID: 1, Name: "Claude Max", Platform: "anthropic"}},
+		Source:   src,
+		Coverage: fakeCoverage{t: &through, covered: covered, trusted: true},
+		Location: time.UTC,
+		Now:      func() time.Time { return testNow },
+	})
+	snap, err := svc.Snapshot(context.Background(), "hour")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.DataThrough == nil || !snap.DataThrough.Equal(through) {
+		t.Fatalf("应带出数据覆盖时间: %v", snap.DataThrough)
+	}
+	hist := snap.Platforms[0].Groups[0].History
+	cases := []struct {
+		i    int
+		kind BucketKind
+		req  int64
+	}{
+		{0, BucketJudged, 100},
+		{1, BucketLowSample, 3},
+		{2, BucketNoTraffic, 0},
+		{4, BucketNoTraffic, 0},
+		{5, BucketMissing, 0},
+		{30, BucketMissing, 0},
+		{47, BucketNoTraffic, 0}, // 进行中的当前周期不判缺失
+	}
+	for _, c := range cases {
+		if hist[c.i].Kind != c.kind || hist[c.i].Requests != c.req {
+			t.Errorf("桶 %d 应为 %s/%d, got %s/%d", c.i, c.kind, c.req, hist[c.i].Kind, hist[c.i].Requests)
+		}
+	}
+	if hist[0].Status != StatusUp || hist[1].Score != nil {
+		t.Errorf("已评分/未评分状态不对: %+v %+v", hist[0], hist[1])
+	}
+}
+
+// 聚合器只补「最近 10 分钟」和向历史回填，中间断档不会向前追赶，水位却照样推进到当前。
+// 所以中间的空洞必须靠表内实际行数识别，不能信水位。
+func TestSnapshot_HoleInsideCoverageMarkedMissing(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.Layout = []PlatformLayout{{Platform: "anthropic", Visible: true, Groups: []GroupLayout{{GroupID: 1, Visible: true}}}}
+	tl := BuildTimeline(GranHour, testNow, time.UTC)
+	now := testNow.Truncate(time.Minute)
+	covered := map[int64]bool{}
+	for i := 0; i < tl.Count; i++ {
+		if i >= 10 && i <= 33 { // 中间 24 小时整段没有数据
+			continue
+		}
+		covered[tl.BucketStart(i).Unix()] = true
+	}
+	svc := NewService(Deps{
+		Config:   &fakeStore{cfg: cfg, ver: 1},
+		Catalog:  fakeCatalog{{ID: 1, Name: "Claude Max", Platform: "anthropic"}},
+		Source:   &staticSource{sigs: map[int64]map[int64]Signal{}},
+		Coverage: fakeCoverage{t: &now, covered: covered, trusted: true},
+		Location: time.UTC,
+		Now:      func() time.Time { return testNow },
+	})
+	snap, err := svc.Snapshot(context.Background(), "hour")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.DataThrough == nil || !snap.DataThrough.Equal(now) {
+		t.Fatalf("水位应是当前时间: %v", snap.DataThrough)
+	}
+	hist := snap.Platforms[0].Groups[0].History
+	if hist[9].Kind != BucketNoTraffic {
+		t.Errorf("空洞之前应是「无请求」, got %s", hist[9].Kind)
+	}
+	for _, i := range []int{10, 20, 33} {
+		if hist[i].Kind != BucketMissing {
+			t.Errorf("桶 %d 应标「数据缺失」, got %s", i, hist[i].Kind)
+		}
+	}
+	if hist[34].Kind != BucketNoTraffic {
+		t.Errorf("空洞之后应是「无请求」, got %s", hist[34].Kind)
+	}
+}
+
+// ─── 低流量自动放宽窗口 ─────────────────────────────────────────────────
+
+type windowSource struct {
+	byMinutes map[int]Signal
+	calls     []int
+}
+
+func (f *windowSource) Fetch(_ context.Context, ids []int64, start, end time.Time, bucket time.Duration) (map[int64]map[int64]Signal, error) {
+	out := map[int64]map[int64]Signal{}
+	m := int(bucket / time.Minute)
+	f.calls = append(f.calls, m)
+	sig, ok := f.byMinutes[m]
+	if !ok {
+		return out, nil
+	}
+	out[1] = map[int64]Signal{start.Unix(): sig}
+	return out, nil
+}
+
+func TestSnapshot_CurrentWindowExtendsForLowTraffic(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.JudgeWindowMinutes = 15
+	cfg.Rules.MinSample = 10 // 与生产配置一致
+	cfg.Layout = []PlatformLayout{{Platform: "anthropic", Visible: true, Groups: []GroupLayout{{GroupID: 1, Visible: true}}}}
+	// 15 分钟、1 小时样本都不够（低于 MinSample=10），6 小时窗口有 20 次请求
+	src := &windowSource{byMinutes: map[int]Signal{
+		15:  {Requests: 2},
+		60:  {Requests: 5},
+		360: {Requests: 20},
+	}}
+	svc := NewService(Deps{
+		Config:   &fakeStore{cfg: cfg, ver: 1},
+		Catalog:  fakeCatalog{{ID: 1, Name: "Claude Max", Platform: "anthropic"}},
+		Source:   src,
+		Location: time.UTC,
+		Now:      func() time.Time { return testNow },
+	})
+	snap, err := svc.Snapshot(context.Background(), "hour")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := snap.Platforms[0].Groups[0]
+	if g.WindowMinutes != 360 || g.Requests != 20 || g.Status != StatusUp {
+		t.Fatalf("应放宽到 6 小时窗口并判定正常: window=%d req=%d status=%s calls=%v", g.WindowMinutes, g.Requests, g.Status, src.calls)
+	}
+}
+
+func TestVerdictWindows(t *testing.T) {
+	if got := verdictWindows(15); len(got) != 4 || got[0] != 15 || got[3] != 1440 {
+		t.Fatalf("15 分钟起点: %v", got)
+	}
+	if got := verdictWindows(60); len(got) != 3 || got[0] != 60 {
+		t.Fatalf("1 小时起点应去重: %v", got)
 	}
 }

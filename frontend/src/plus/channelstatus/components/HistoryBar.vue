@@ -12,8 +12,9 @@
           v-for="(b, i) in buckets"
           :key="i"
           :data-i="i"
+          :data-kind="b.kind"
           class="min-w-[2px] flex-1 rounded-[2px] transition-opacity"
-          :class="[STATUS_META[b.status].bar, hover >= 0 && hover !== i ? 'opacity-50' : '']"
+          :class="[bucketBar(b), hover >= 0 && hover !== i ? 'opacity-50' : '']"
         />
       </div>
       <div
@@ -24,11 +25,14 @@
       >
         <div class="text-gray-300">{{ cur.when }}</div>
         <div class="mt-0.5 flex items-center gap-1.5">
-          <span class="h-2 w-2 rounded-full" :class="STATUS_META[cur.b.status].dot" />
-          <span>{{ STATUS_META[cur.b.status].label }}</span>
-          <span v-if="cur.b.score != null" class="text-gray-300">· 健康分 <b class="tabular-nums text-white">{{ cur.b.score }}</b></span>
+          <span v-if="cur.b.kind === 'judged'" class="h-2 w-2 rounded-full" :class="STATUS_META[cur.b.status].dot" />
+          <span>{{ label }}</span>
+          <span v-if="cur.b.kind === 'judged' && cur.b.score != null" class="text-gray-300">
+            · 健康分 <b class="tabular-nums text-white">{{ cur.b.score }}</b>
+          </span>
+          <span v-else-if="cur.b.kind === 'low_sample'" class="text-gray-400">{{ cur.b.requests }} 次请求</span>
         </div>
-        <div v-if="cur.b.score == null" class="mt-0.5 text-[11px] text-gray-400">该时段请求过少，不评分</div>
+        <div v-if="note" class="mt-0.5 text-[11px] text-gray-400">{{ note }}</div>
       </div>
     </div>
     <div class="mt-1 flex justify-between text-[11px] text-gray-400 dark:text-dark-400">
@@ -41,7 +45,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { Granularity, HistoryBucket } from '../api'
-import { STATUS_META, formatBucketRange } from '../status'
+import { KIND_META, STATUS_META, bucketBar, formatBucketRange } from '../status'
 
 const props = defineProps<{ buckets: HistoryBucket[]; granularity: Granularity; span: string }>()
 
@@ -57,6 +61,19 @@ const cur = computed(() => {
   if (!b) return null
   const last = hover.value === props.buckets.length - 1
   return { b, when: formatBucketRange(b.t, props.granularity) + (last ? '（进行中）' : '') }
+})
+
+const label = computed(() => {
+  const b = cur.value?.b
+  if (!b) return ''
+  return b.kind === 'judged' ? STATUS_META[b.status].label : KIND_META[b.kind].label
+})
+
+const note = computed(() => {
+  const b = cur.value?.b
+  if (!b) return ''
+  if (b.kind === 'judged') return ''
+  return KIND_META[b.kind].hint
 })
 
 // 浮层跟随所在格；靠两端时改为左/右对齐，避免超出卡片

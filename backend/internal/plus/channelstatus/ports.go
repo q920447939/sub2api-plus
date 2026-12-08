@@ -61,3 +61,13 @@ type ConfigStore interface {
 	Load(ctx context.Context) (Config, int64, error)
 	Save(ctx context.Context, cfg Config, expectVer int64) (int64, error)
 }
+
+// CoverageReader 聚合数据覆盖情况。
+//
+// DataThrough 是聚合器水位，只用于「数据更新至 X」提示；它不能用来判断历史条某格有没有数据——
+// 聚合器只做「最近 10 分钟重叠」和「向历史回填」，中间断档不会向前追赶，水位却照样推进。
+// 历史条要用 CoveredBuckets 看表里到底有没有行，才能把「没有请求」和「没有数据」分开。
+type CoverageReader interface {
+	DataThrough(ctx context.Context) (*time.Time, error)
+	CoveredBuckets(ctx context.Context, start, end time.Time, bucket time.Duration) (map[int64]bool, error)
+}

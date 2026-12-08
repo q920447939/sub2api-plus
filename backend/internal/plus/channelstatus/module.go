@@ -43,6 +43,7 @@ func Register(db *sql.DB, userGroup, adminGroup *gin.RouterGroup) *Service {
 		Config:   repo,
 		Catalog:  repo,
 		Source:   cached,
+		Coverage: repo,
 		Fallback: prober,
 		Location: timezone.Location(),
 		OnSaved:  cached.Invalidate,

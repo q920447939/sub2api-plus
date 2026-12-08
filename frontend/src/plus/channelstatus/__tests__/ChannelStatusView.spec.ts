@@ -10,26 +10,33 @@ vi.mock('../api', () => ({
   getSnapshot: (...a: unknown[]) => (failWith ? Promise.reject(failWith) : getSnapshot(...a))
 }))
 
-const bucket = (status: 'up' | 'unknown') => ({ t: '2026-11-04T10:00:00+08:00', score: status === 'up' ? 97 : null, status })
+const bucket = (status: 'up' | 'unknown', kind: 'judged' | 'no_traffic' | 'low_sample' | 'missing' = status === 'up' ? 'judged' : 'no_traffic', requests = status === 'up' ? 100 : 0) => ({
+  t: '2026-11-04T10:00:00+08:00',
+  score: status === 'up' ? 97 : null,
+  status,
+  kind,
+  requests
+})
 
 const LONG_NAME = 'cursor反代cc   备用 缓存有点炸，优先用另外一个分组，这里只是兜底使用'
 
 const snap: Snapshot = {
   granularity: 'hour',
   refresh_seconds: 60,
+  data_through: null,
   platforms: [
     {
       platform: 'anthropic',
       name: 'Claude',
       groups: [
-        { group_id: 1, name: 'Claude Max', subtitle: '官方直连', rate_multiplier: 1.4, status: 'up', score: 97, history: [bucket('up'), bucket('unknown')] },
-        { group_id: 2, name: LONG_NAME, subtitle: '', rate_multiplier: 1, status: 'unknown', score: null, history: [bucket('unknown'), bucket('unknown')] }
+        { group_id: 1, name: 'Claude Max', subtitle: '官方直连', rate_multiplier: 1.4, status: 'up', score: 97, window_minutes: 15, requests: 120, history: [bucket('up'), bucket('unknown', 'low_sample', 3)] },
+        { group_id: 2, name: LONG_NAME, subtitle: '', rate_multiplier: 1, status: 'unknown', score: null, window_minutes: 0, requests: 0, history: [bucket('unknown'), bucket('unknown')] }
       ]
     },
     {
       platform: 'openai',
       name: 'OpenAI',
-      groups: [{ group_id: 3, name: 'GPT', subtitle: '', rate_multiplier: 0.08, status: 'down', score: 12, history: [bucket('up'), bucket('up')] }]
+      groups: [{ group_id: 3, name: 'GPT', subtitle: '', rate_multiplier: 0.08, status: 'down', score: 12, window_minutes: 60, requests: 88, history: [bucket('up'), bucket('up')] }]
     }
   ]
 }
@@ -58,6 +65,29 @@ describe('ChannelStatusView', () => {
     // 不展示顶部汇总统计
     expect(w.text()).not.toContain('部分异常')
     expect(w.text()).not.toContain('平均健康分')
+    w.unmount()
+  })
+
+  it('显示判定的数据依据与三态图例', async () => {
+    getSnapshot.mockResolvedValue(snap)
+    const w = mountView()
+    await flushPromises()
+    const rows = w.findAll('[data-testid="cs-group-row"]')
+    expect(rows[0].find('[data-testid="cs-group-basis"]').text()).toBe('最近 15 分钟 · 120 次请求')
+    expect(rows[1].find('[data-testid="cs-group-basis"]').text()).toBe('暂无足够数据')
+    const legend = w.find('[data-testid="cs-legend"]').text()
+    for (const label of ['正常', '降级', '异常', '暂无数据', '无请求', '样本不足', '数据缺失']) {
+      expect(legend).toContain(label)
+    }
+    w.unmount()
+  })
+
+  it('聚合数据落后时提示更新时间', async () => {
+    const stale = { ...snap, data_through: new Date(Date.now() - 3600_000).toISOString() }
+    getSnapshot.mockResolvedValue(stale)
+    const w = mountView()
+    await flushPromises()
+    expect(w.find('[data-testid="cs-stale"]').text()).toContain('之后的时段暂无汇总数据')
     w.unmount()
   })
 
@@ -118,7 +148,8 @@ describe('ChannelStatusView', () => {
     expect(tip.text()).toContain('97')
     await row.findAll('[data-testid="cs-history"] > div')[1].trigger('pointerover')
     expect(row.find('[data-testid="cs-history-tip"]').text()).toContain('进行中')
-    expect(row.find('[data-testid="cs-history-tip"]').text()).toContain('请求过少')
+    expect(row.find('[data-testid="cs-history-tip"]').text()).toContain('样本不足')
+    expect(row.find('[data-testid="cs-history-tip"]').text()).toContain('3 次请求')
     await row.find('[data-testid="cs-history"]').element.parentElement!.dispatchEvent(new Event('pointerleave'))
     await w.vm.$nextTick()
     expect(row.find('[data-testid="cs-history-tip"]').exists()).toBe(false)

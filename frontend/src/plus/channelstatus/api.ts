@@ -5,11 +5,15 @@ import { apiClient } from '@/api/client'
 
 export type Status = 'up' | 'warn' | 'down' | 'unknown'
 export type Granularity = 'hour' | 'day' | 'week'
+// 历史条一格的数据状态：有判定 / 样本不足 / 无请求 / 聚合未覆盖
+export type BucketKind = 'judged' | 'low_sample' | 'no_traffic' | 'missing'
 
 export interface HistoryBucket {
   t: string
   score: number | null
   status: Status
+  kind: BucketKind
+  requests: number
 }
 
 export interface GroupView {
@@ -19,6 +23,10 @@ export interface GroupView {
   rate_multiplier: number // 分组基础倍率，不含高峰时段倍率与用户专属倍率
   status: Status
   score: number | null
+  // 当前判定实际使用的窗口（分钟）；样本不足时自动放宽，0 表示结果来自兜底探测
+  window_minutes: number
+  // 判定窗口内的真实请求数（探测结果为 0）
+  requests: number
   history: HistoryBucket[]
 }
 
@@ -31,6 +39,8 @@ export interface PlatformView {
 export interface Snapshot {
   granularity: Granularity
   refresh_seconds: number
+  // 聚合数据覆盖到的时间点；之后的时间条标记为「数据缺失」
+  data_through: string | null
   platforms: PlatformView[]
 }
 

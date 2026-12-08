@@ -43,9 +43,10 @@ type Rules struct {
 	ErrorWeight       float64  `json:"error_weight"`
 	TTFTWeight        float64  `json:"ttft_weight"`
 	IgnoredCategories []string `json:"ignored_error_categories"`
-	// ExcludeUserSideErrors 排除用户侧业务限制错误（余额/配额不足、Key 无效、用户并发超限等，
-	// 即运维监控 SLA 排除的 is_business_limited 且归属 client 的错误）。
-	// 平台侧失败（无可用账号、分组不支持模型等）仍计入错误。
+	// ExcludeUserSideErrors 排除用户侧原因的错误，按原因而不是按 is_business_limited 标记：
+	// 余额/订阅不足、图片未开通、参数错误、上下文超限、内容安全、客户端取消、鉴权失败，
+	// 以及「模型不在本分组提供」（404 未配置 / 503 渠道定价限制）。
+	// 平台侧失败（账号全部冷却、无可用账号、上游 5xx/403、超时、流中断）仍计入错误。
 	ExcludeUserSideErrors bool `json:"exclude_user_side_errors"`
 }
 

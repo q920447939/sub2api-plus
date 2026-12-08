@@ -1,5 +1,5 @@
 // [plus] 渠道状态的展示常量：状态文案/配色、平台默认名、错误分类中文名、时间格式
-import type { Granularity, Status } from './api'
+import type { BucketKind, Granularity, HistoryBucket, Status } from './api'
 
 export const STATUS_META: Record<Status, { label: string; bar: string; dot: string; badge: string }> = {
   up: {
@@ -29,6 +29,47 @@ export const STATUS_META: Record<Status, { label: string; bar: string; dot: stri
 }
 
 export const STATUS_ORDER: Status[] = ['up', 'warn', 'down', 'unknown']
+
+// 历史条的数据状态说明：无请求、样本不足、数据缺失要和「异常」区分开
+export const KIND_META: Record<Exclude<BucketKind, 'judged'>, { label: string; bar: string; hint: string }> = {
+  low_sample: {
+    label: '样本不足',
+    bar: 'bg-gray-300/60 dark:bg-dark-500/60',
+    hint: '有请求但样本不足，未评分'
+  },
+  no_traffic: {
+    label: '无请求',
+    bar: 'border border-gray-200 bg-transparent dark:border-dark-700',
+    hint: '该时段没有请求'
+  },
+  missing: {
+    label: '数据缺失',
+    bar: 'border border-dashed border-gray-300 bg-transparent dark:border-dark-500',
+    hint: '聚合数据未覆盖该时段'
+  }
+}
+
+// bucketBar 历史条一格的配色：有判定用健康状态色，其余用数据状态色
+export function bucketBar(b: Pick<HistoryBucket, 'kind' | 'status'>): string {
+  return b.kind === 'judged' ? STATUS_META[b.status].bar : KIND_META[b.kind]?.bar ?? STATUS_META.unknown.bar
+}
+
+// windowLabel 当前判定窗口的展示文案
+export function windowLabel(minutes: number): string {
+  if (minutes <= 0) return ''
+  if (minutes < 60) return `${minutes} 分钟`
+  const h = minutes / 60
+  return Number.isInteger(h) ? `${h} 小时` : `${h.toFixed(1)} 小时`
+}
+
+// clock 数据更新时间的展示：今天只显示时间，跨天带日期
+export function clock(iso: string): string {
+  const d = new Date(iso)
+  const now = new Date()
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`
+  if (d.toDateString() === now.toDateString()) return hm
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`
+}
 
 export const GRANULARITIES: { value: Granularity; label: string; span: string }[] = [
   { value: 'hour', label: '按小时', span: '最近 48 小时' },

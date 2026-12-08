@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"time"
 )
 
 var ErrVersionMismatch = errors.New("channelstatus: config version mismatch")
@@ -16,9 +18,56 @@ type Repository struct{ db *sql.DB }
 func NewRepository(db *sql.DB) *Repository { return &Repository{db: db} }
 
 var (
-	_ ConfigStore  = (*Repository)(nil)
-	_ GroupCatalog = (*Repository)(nil)
+	_ ConfigStore    = (*Repository)(nil)
+	_ GroupCatalog   = (*Repository)(nil)
+	_ CoverageReader = (*Repository)(nil)
 )
+
+// DataThrough 聚合数据覆盖到的时间点；没有水位记录时返回 nil（不标注缺失）
+func (r *Repository) DataThrough(ctx context.Context) (*time.Time, error) {
+	var t sql.NullTime
+	err := r.db.QueryRowContext(ctx, `SELECT data_through FROM channel_monitor_v2_watermarks WHERE id = 1`).Scan(&t)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !t.Valid {
+		return nil, nil
+	}
+	v := t.Time
+	return &v, nil
+}
+
+// CoveredBuckets 返回聚合表里确实存在数据的时间桶起点（unix 秒）。
+// 与 PassiveSource 选同一档表，用时间轴起点做 date_bin 原点，保证桶完全对齐。
+func (r *Repository) CoveredBuckets(ctx context.Context, start, end time.Time, bucket time.Duration) (map[int64]bool, error) {
+	out := map[int64]bool{}
+	if bucket <= 0 || !end.After(start) {
+		return out, nil
+	}
+	tier := tierFor(bucket)
+	q := `SELECT DISTINCT date_bin($1::interval, bucket_start, $2::timestamptz)
+		FROM ` + tier.metrics + ` WHERE bucket_start >= $2 AND bucket_start < $3`
+	if tier.rollupSeconds > 0 {
+		q += fmt.Sprintf(" AND bucket_seconds = %d", tier.rollupSeconds)
+	}
+	rows, err := r.db.QueryContext(ctx, q,
+		fmt.Sprintf("%d seconds", int64(bucket/time.Second)), start.UTC(), end.UTC())
+	if err != nil {
+		return nil, fmt.Errorf("channelstatus: load coverage: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var t time.Time
+		if err := rows.Scan(&t); err != nil {
+			return nil, err
+		}
+		out[t.UTC().Unix()] = true
+	}
+	return out, rows.Err()
+}
 
 // ListGroups 只读上游 groups 表（软删除与停用的分组不展示）
 func (r *Repository) ListGroups(ctx context.Context) ([]GroupInfo, error) {
