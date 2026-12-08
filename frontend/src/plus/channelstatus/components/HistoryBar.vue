@@ -27,12 +27,7 @@
         <div class="mt-0.5 flex items-center gap-1.5">
           <span v-if="cur.b.kind === 'judged'" class="h-2 w-2 rounded-full" :class="STATUS_META[cur.b.status].dot" />
           <span>{{ label }}</span>
-          <span v-if="cur.b.kind === 'judged' && cur.b.score != null" class="text-gray-300">
-            · 健康分 <b class="tabular-nums text-white">{{ cur.b.score }}</b>
-          </span>
-          <span v-else-if="cur.b.kind === 'low_sample'" class="text-gray-400">{{ cur.b.requests }} 次请求</span>
         </div>
-        <div v-if="note" class="mt-0.5 text-[11px] text-gray-400">{{ note }}</div>
       </div>
     </div>
     <div class="mt-1 flex justify-between text-[11px] text-gray-400 dark:text-dark-400">
@@ -45,7 +40,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { Granularity, HistoryBucket } from '../api'
-import { KIND_META, STATUS_META, bucketBar, formatBucketRange } from '../status'
+import { STATUS_META, bucketBar, bucketLabel, formatBucketRange } from '../status'
 
 const props = defineProps<{ buckets: HistoryBucket[]; granularity: Granularity; span: string }>()
 
@@ -66,14 +61,7 @@ const cur = computed(() => {
 const label = computed(() => {
   const b = cur.value?.b
   if (!b) return ''
-  return b.kind === 'judged' ? STATUS_META[b.status].label : KIND_META[b.kind].label
-})
-
-const note = computed(() => {
-  const b = cur.value?.b
-  if (!b) return ''
-  if (b.kind === 'judged') return ''
-  return KIND_META[b.kind].hint
+  return bucketLabel(b)
 })
 
 // 浮层跟随所在格；靠两端时改为左/右对齐，避免超出卡片

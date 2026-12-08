@@ -68,26 +68,24 @@ describe('ChannelStatusView', () => {
     w.unmount()
   })
 
-  it('显示判定的数据依据与三态图例', async () => {
+  it('图例只讲正常/降级/异常/暂无数据，不暴露后台口径', async () => {
     getSnapshot.mockResolvedValue(snap)
     const w = mountView()
     await flushPromises()
-    const rows = w.findAll('[data-testid="cs-group-row"]')
-    expect(rows[0].find('[data-testid="cs-group-basis"]').text()).toBe('最近 15 分钟 · 120 次请求')
-    expect(rows[1].find('[data-testid="cs-group-basis"]').text()).toBe('暂无足够数据')
     const legend = w.find('[data-testid="cs-legend"]').text()
-    for (const label of ['正常', '降级', '异常', '暂无数据', '无请求', '样本不足', '数据缺失']) {
+    for (const label of ['正常', '降级', '异常', '暂无数据']) {
       expect(legend).toContain(label)
     }
-    w.unmount()
-  })
-
-  it('聚合数据落后时提示更新时间', async () => {
-    const stale = { ...snap, data_through: new Date(Date.now() - 3600_000).toISOString() }
-    getSnapshot.mockResolvedValue(stale)
-    const w = mountView()
-    await flushPromises()
-    expect(w.find('[data-testid="cs-stale"]').text()).toContain('之后的时段暂无汇总数据')
+    const rows = w.findAll('[data-testid="cs-group-row"]')
+    for (const el of [w.text(), ...rows.map((r) => r.text())]) {
+      expect(el).not.toContain('次请求')
+      expect(el).not.toContain('样本')
+      expect(el).not.toContain('数据缺失')
+      expect(el).not.toContain('无请求')
+      expect(el).not.toContain('数据更新至')
+      expect(el).not.toContain('分钟')
+    }
+    expect(rows[0].find('[data-testid="cs-group-basis"]').exists()).toBe(false)
     w.unmount()
   })
 
@@ -135,7 +133,7 @@ describe('ChannelStatusView', () => {
     w.unmount()
   })
 
-  it('悬停历史格显示时段、状态与健康分', async () => {
+  it('悬停历史格只显示时段和状态', async () => {
     getSnapshot.mockResolvedValue(snap)
     const w = mountView()
     await flushPromises()
@@ -145,11 +143,13 @@ describe('ChannelStatusView', () => {
     const tip = row.find('[data-testid="cs-history-tip"]')
     expect(tip.text()).toMatch(/\d{2}-\d{2} \d{2}:00 – \d{2}:00/)
     expect(tip.text()).toContain('正常')
-    expect(tip.text()).toContain('97')
+    expect(tip.text()).not.toContain('97')
     await row.findAll('[data-testid="cs-history"] > div')[1].trigger('pointerover')
-    expect(row.find('[data-testid="cs-history-tip"]').text()).toContain('进行中')
-    expect(row.find('[data-testid="cs-history-tip"]').text()).toContain('样本不足')
-    expect(row.find('[data-testid="cs-history-tip"]').text()).toContain('3 次请求')
+    const tip2 = row.find('[data-testid="cs-history-tip"]').text()
+    expect(tip2).toContain('进行中')
+    expect(tip2).toContain('暂无数据')
+    expect(tip2).not.toContain('次请求')
+    expect(tip2).not.toContain('样本')
     await row.find('[data-testid="cs-history"]').element.parentElement!.dispatchEvent(new Event('pointerleave'))
     await w.vm.$nextTick()
     expect(row.find('[data-testid="cs-history-tip"]').exists()).toBe(false)
