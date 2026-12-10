@@ -805,11 +805,13 @@ func invalidNonStreamingJSONFailoverError(
 	)
 
 	if rateLimitService != nil && account != nil {
-		if len(requestedModel) > 0 {
-			rateLimitService.HandleUpstreamError(ctx, account, statusCode, resp.Header, body, requestedModel[0])
-		} else {
-			rateLimitService.HandleUpstreamError(ctx, account, statusCode, resp.Header, body)
+		// [plus] 调用方没给出模型时从 ctx 取（网关 handler 解析请求后放进去的），
+		// 退化成不带模型会让按模型冷却写错键
+		models := requestedModel
+		if len(models) == 0 {
+			models = plusRequestedModels(ctx)
 		}
+		rateLimitService.HandleUpstreamError(ctx, account, statusCode, resp.Header, body, models...)
 	}
 
 	return &UpstreamFailoverError{

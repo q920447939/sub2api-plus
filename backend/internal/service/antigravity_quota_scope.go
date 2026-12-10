@@ -46,6 +46,9 @@ func (a *Account) IsSchedulableForModelWithContext(ctx context.Context, requeste
 		if a.Platform == PlatformAntigravity && a.IsOveragesEnabled() && !a.isCreditsExhausted() {
 			return true
 		}
+		// [plus] 影子：调度台自己也有一份按模型的冷却判定。这里先只记录两边的差异，
+		// 确认没有回归后再把「硬剔除」切成调度台的 Block / Fallback。
+		plusDispatchShadowModelRateLimit(a.ID, requestedModel, a.GetModelRateLimitRemainingTimeWithContext(ctx, requestedModel))
 		return false
 	}
 	return true

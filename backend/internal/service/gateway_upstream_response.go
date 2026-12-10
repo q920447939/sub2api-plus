@@ -542,6 +542,11 @@ func (s *GatewayService) handleRetryExhaustedSideEffects(ctx context.Context, re
 	body, _ := s.readUpstreamErrorBody(resp)
 	statusCode := resp.StatusCode
 
+	// [plus] 线路级错误（404 模型不可用 / 403 模型无权限 / 503 分组无渠道）：只写这条线路的冷却，不惩罚整号
+	if s.rateLimitService != nil && s.rateLimitService.plusLaneLevelRetryExhaustedSkipsPenalty(ctx, account, statusCode, body, firstRequestedModel(requestedModel)) {
+		return
+	}
+
 	// OAuth/Setup Token 账号的 403：标记账号异常
 	if account.IsOAuth() && statusCode == 403 {
 		if len(requestedModel) > 0 {

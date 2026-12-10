@@ -1371,7 +1371,8 @@ func (s *AntigravityGatewayService) handleUpstreamError(
 	if s.rateLimitService == nil {
 		return nil
 	}
-	shouldDisable := s.rateLimitService.HandleUpstreamError(ctx, account, statusCode, headers, body)
+	// [plus] 带上请求模型：按模型冷却 / 模型级临时停调规则需要它
+	shouldDisable := s.rateLimitService.HandleUpstreamError(ctx, account, statusCode, headers, body, plusRequestedModels(ctx)...)
 	if shouldDisable {
 		logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d marked_error", prefix, statusCode)
 	}

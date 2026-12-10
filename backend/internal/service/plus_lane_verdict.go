@@ -83,6 +83,19 @@ func (s *RateLimitService) plusCooldownLaneModel(ctx context.Context, account *A
 		return
 	}
 	slog.Info("plus_lane_model_rate_limited", "account_id", account.ID, "model", key, "status_code", statusCode, "reason", reason, "reset_at", resetAt)
+	// plus 侧的可读副本（Explain / 热路径兜底）；执行仍然看上面的按模型冷却
+	plusNotifyLaneCooldown(account.ID, requestedModel, key, laneCooldownCode(statusCode), statusCode, resetAt)
+}
+
+// laneCooldownCode 线路级错误的机读码，和 plus/dispatch 的 ReasonCode 对齐
+func laneCooldownCode(statusCode int) string {
+	switch statusCode {
+	case http.StatusForbidden:
+		return "model_denied"
+	case http.StatusServiceUnavailable:
+		return "no_channel"
+	}
+	return "model_unavailable"
 }
 
 // plusLaneLevel403SkipsPenalty 403 模型无权限：写这条线路的冷却，然后告诉调用方不要按整号 403 处理。
@@ -96,6 +109,33 @@ func (s *RateLimitService) plusLaneLevel403SkipsPenalty(ctx context.Context, acc
 	if account != nil {
 		slog.Info("plus_lane_level_error_skips_account_penalty", "account_id", account.ID, "status_code", statusCode)
 	}
+	return true
+}
+
+// plusNoChannelSkipsPenalty 503「分组没有可用渠道」：写这条线路的冷却，不按账号故障处理。
+// 只在 HandleUpstreamError 里用（Key 账号的 503 走换号分支，不经过 handleErrorResponse）。
+// 普通 503 仍按原有账号级规则处理，这里只认上游明说没有可用渠道的报文。
+func (s *RateLimitService) plusNoChannelSkipsPenalty(ctx context.Context, account *Account, statusCode int, body []byte, requestedModel string) bool {
+	if statusCode != http.StatusServiceUnavailable || account == nil {
+		return false
+	}
+	if !plusLaneLevelFailover(statusCode, strings.TrimSpace(extractUpstreamErrorMessage(body)), body) {
+		return false
+	}
+	s.plusCooldownLaneModel(ctx, account, requestedModel, statusCode)
+	slog.Info("plus_lane_level_error_skips_account_penalty", "account_id", account.ID, "status_code", statusCode)
+	return true
+}
+
+// plusLaneLevelRetryExhaustedSkipsPenalty 「重试耗尽」路径的线路级判定：404 模型不可用 / 403 模型无权限 /
+// 503 分组没有可用渠道。这条路径不经过 handleErrorResponse，也不一定进入 HandleUpstreamError
+// （Key 账号的 503 只打日志不标记账号），所以线路冷却要在这里补写；已经写过只会把同一把键的到期时间往后挪。
+func (s *RateLimitService) plusLaneLevelRetryExhaustedSkipsPenalty(ctx context.Context, account *Account, statusCode int, body []byte, requestedModel string) bool {
+	if account == nil || !plusLaneLevelFailover(statusCode, strings.TrimSpace(extractUpstreamErrorMessage(body)), body) {
+		return false
+	}
+	s.plusCooldownLaneModel(ctx, account, requestedModel, statusCode)
+	slog.Info("plus_lane_level_error_skips_account_penalty", "account_id", account.ID, "status_code", statusCode)
 	return true
 }
 

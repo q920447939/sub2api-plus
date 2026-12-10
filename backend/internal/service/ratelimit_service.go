@@ -341,6 +341,10 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 	if s.plusLaneLevel403SkipsPenalty(ctx, account, statusCode, responseBody, firstRequestedModel(requestedModel)) {
 		return false
 	}
+	// [plus] 503「分组没有可用渠道」：只写这条线路的冷却，不按账号故障处理
+	if s.plusNoChannelSkipsPenalty(ctx, account, statusCode, responseBody, firstRequestedModel(requestedModel)) {
+		return false
+	}
 
 	// 池模式默认不标记本地账号状态；但管理员显式配置的临时不可调度规则优先。
 	// 401 只在非凭据级且命中显式模型级规则时由规则处理，其余保留池模式现有的认证处理。
@@ -542,6 +546,13 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 			}
 			shouldDisable = true
 		} else {
+			// [plus] 调度台纳管：401 交给闸门（按证据累计、有时效和人工确认），不在这里永久 SetError。
+			// 本次仍然换号（shouldDisable = true），只是账号不再被打成 error。
+			if plusDispatchOwnsAuthError(authAccount.ID) {
+				slog.Info("plus_dispatch_owns_auth_error", "account_id", authAccount.ID, "status_code", 401)
+				shouldDisable = true
+				break
+			}
 			// 非 OAuth：保持 SetError 行为
 			msg := "Authentication failed (401): invalid or expired credentials"
 			if upstreamMsg != "" {
@@ -563,6 +574,12 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 		if account.Platform == PlatformOpenAI && gjson.GetBytes(responseBody, "detail.code").String() == "deactivated_workspace" {
 			msg := "Workspace deactivated (402): workspace has been deactivated"
 			s.handleAuthError(ctx, account, msg)
+			shouldDisable = true
+			break
+		}
+		// [plus] 调度台纳管：余额不足交给闸门（上游余额轮询会读到 0，充值后自动解除），不永久 SetError
+		if plusDispatchOwnsAuthError(account.ID) {
+			slog.Info("plus_dispatch_owns_auth_error", "account_id", account.ID, "status_code", 402)
 			shouldDisable = true
 			break
 		}
@@ -1052,6 +1069,12 @@ func (s *RateLimitService) handle403(ctx context.Context, account *Account, upst
 	if account.Platform == PlatformOpenAI || account.IsMultiProtocolAPIKey() {
 		return s.handleOpenAI403(ctx, account, upstreamMsg, responseBody)
 	}
+	// [plus] 调度台纳管：403 交给闸门（累计证据 + 时效），不在这里永久 SetError。
+	// 本次仍然换号，账号保持可调度。
+	if plusDispatchOwnsAuthError(account.ID) {
+		slog.Info("plus_dispatch_owns_auth_error", "account_id", account.ID, "status_code", 403)
+		return true
+	}
 	// 非 Antigravity 平台：保持原有行为
 	msg := buildForbiddenErrorMessage(
 		"Access forbidden (403):",
@@ -1084,6 +1107,12 @@ func (s *RateLimitService) handleOpenAI403(ctx context.Context, account *Account
 			"upstream_message", upstreamMsg,
 		)
 		return false
+	}
+	// [plus] 调度台纳管：403 交给闸门（累计证据 + 时效 + 人工确认），不再走「首次临时停调、第 N 次永久禁用」。
+	// 本次仍然换号，账号保持可调度。
+	if plusDispatchOwnsAuthError(account.ID) {
+		slog.Info("plus_dispatch_owns_auth_error", "account_id", account.ID, "status_code", 403)
+		return true
 	}
 	msg := buildForbiddenErrorMessage(
 		"Access forbidden (403):",
@@ -2691,6 +2720,9 @@ func (s *RateLimitService) HandleUpstreamModelNotFound(ctx context.Context, acco
 		return true
 	}
 	slog.Info("upstream_model_not_found_model_rate_limited", "account_id", account.ID, "model", modelKey, "reason", reason, "reset_at", resetAt)
+	// [plus] 同步一份可读副本给调度台（Explain / 热路径兜底）：这条路径直接写 model_rate_limits，
+	// 没经过 plusCooldownLaneModel，不补这一句时页面看不到冷却原因。
+	plusNotifyLaneCooldown(account.ID, requestedModel, modelKey, laneCooldownCode(statusCode), statusCode, resetAt)
 	return true
 }
 

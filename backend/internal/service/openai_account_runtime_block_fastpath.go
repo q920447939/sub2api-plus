@@ -185,11 +185,14 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 	if s.rateLimitService == nil {
 		return false
 	}
-	shouldDisable := s.rateLimitService.HandleUpstreamError(stateCtx, account, statusCode, headers, responseBody)
+	// [plus] 带上模型名：不传时按模型冷却 / 临时停调规则都只认整号，冷却键对不上线路
+	shouldDisable := s.rateLimitService.HandleUpstreamError(stateCtx, account, statusCode, headers, responseBody, canonicalModel...)
 	tempModel := tempUnschedulableModel(stateCtx, nil)
 	modelTempMatched := tempModel != "" && tempUnschedRulesApply(account, statusCode, responseBody, tempModel) &&
 		len(matchTempUnschedulableRules(account, statusCode, responseBody)) > 0
-	if shouldDisable && !modelTempMatched {
+	// [plus] 调度台接管 401/402/403 时，连这个 2 分钟的旁路也不走：账号是否还能接由闸门按证据判断，
+	// 否则「账号仍是 active」只是名义上的，选号时照样被 runtime block 剔掉。
+	if shouldDisable && !modelTempMatched && !plusDispatchOwnsAuthError(account.ID) {
 		s.BlockAccountScheduling(account, time.Time{}, "upstream_disable")
 	}
 	// Pool-mode retryable upstream errors are already bounded by the request-local

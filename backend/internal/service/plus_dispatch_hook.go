@@ -25,6 +25,7 @@ package service
 import (
 	"context"
 	"sync/atomic"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 )
@@ -60,6 +61,19 @@ func plusDispatchFilter() PlusDispatchFilter {
 	return nil
 }
 
+// PlusDispatchGatekeeper 可选能力：调度台是否接管「认证类失败」的账号判定（401 / 402 余额不足 / 403 无权限）。
+// 总开关开着时，这类失败由闸门（余额与 Key 失效保护）按证据和时效判断，上游不再一个个账号永久
+// SetError —— 一次 401 就把账号打成 error，闸门没机会证明它已经恢复（账号直连检测、充值轮询都救不回来）。
+// 总开关关闭或不实现这个接口时，上游行为完全不变。
+type PlusDispatchGatekeeper interface {
+	OwnsAuthError(accountID int64) bool
+}
+
+func plusDispatchOwnsAuthError(accountID int64) bool {
+	g, ok := plusDispatchFilter().(PlusDispatchGatekeeper)
+	return ok && g != nil && accountID > 0 && g.OwnsAuthError(accountID)
+}
+
 // plusRequestModel 这次请求的模型：网关 handler 解析请求后放进了 ctx（ctxkey.Model）
 func plusRequestModel(ctx context.Context) string {
 	if ctx == nil {
@@ -70,6 +84,27 @@ func plusRequestModel(ctx context.Context) string {
 	}
 	m, _ := ctx.Value(ctxkey.RequestedPublicModel).(string)
 	return m
+}
+
+// PlusDispatchShadowCmp 可选能力：上游按模型冷却把账号剔除时，和调度台自己的判定对一下。
+// 只记日志、不改执行——确认两边没有回归后再切换成调度台判定。
+type PlusDispatchShadowCmp interface {
+	ShadowModelRateLimit(accountID int64, model string, remaining time.Duration)
+}
+
+func plusDispatchShadowModelRateLimit(accountID int64, model string, remaining time.Duration) {
+	if c, ok := plusDispatchFilter().(PlusDispatchShadowCmp); ok && c != nil {
+		c.ShadowModelRateLimit(accountID, model, remaining)
+	}
+}
+
+// plusRequestedModels 传给 HandleUpstreamError 的可变参数：拿得到请求模型时给单元素切片，拿不到给 nil
+// （给空串会让按模型冷却 / 模型级临时停调规则拿一个空键去写库）。
+func plusRequestedModels(ctx context.Context) []string {
+	if m := plusRequestModel(ctx); m != "" {
+		return []string{m}
+	}
+	return nil
 }
 
 // plusApplyDispatch 改写候选名单：去掉不该接的，按分配表排顺序（写进副本的 Priority）。

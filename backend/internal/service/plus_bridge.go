@@ -8,6 +8,8 @@ import (
 	"database/sql"
 	"errors"
 	"strconv"
+	"sync/atomic"
+	"time"
 
 	entsql "entgo.io/ent/dialect/sql"
 )
@@ -179,4 +181,24 @@ func PlusMonitorJudgeProbe(provider, apiMode string, req *PlusMonitorProbeReques
 // plus 的上游余额读取用它来保证不把账号 Key 发给官方域。
 func PlusIsOfficialAPIBaseURL(baseURL string) bool {
 	return upstreamBillingProbeTargetIsOfficialAPI(baseURL)
+}
+
+// PlusLaneCooldownObserver 由 plus/dispatch 实现：上游判定为线路级错误（404 模型不可用 /
+// 403 模型无权限 / 503 分组无渠道）后，记下「账号 × 请求模型」的冷却副本，
+// 给热路径兜底和 Explain 用。在请求路径上调用，必须快、不能阻塞。
+type PlusLaneCooldownObserver func(accountID int64, model, upstreamModel, code string, status int, until time.Time)
+
+type plusLaneCooldownHolder struct{ fn PlusLaneCooldownObserver }
+
+var plusLaneCooldowns atomic.Pointer[plusLaneCooldownHolder]
+
+// SetPlusLaneCooldownObserver 注册观察者（plus 模块启动时调用一次）
+func SetPlusLaneCooldownObserver(fn PlusLaneCooldownObserver) {
+	plusLaneCooldowns.Store(&plusLaneCooldownHolder{fn: fn})
+}
+
+func plusNotifyLaneCooldown(accountID int64, model, upstreamModel, code string, status int, until time.Time) {
+	if h := plusLaneCooldowns.Load(); h != nil && h.fn != nil {
+		h.fn(accountID, model, upstreamModel, code, status, until)
+	}
 }

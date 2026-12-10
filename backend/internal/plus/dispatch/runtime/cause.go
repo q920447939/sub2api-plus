@@ -21,6 +21,7 @@ const (
 	// 线路级错误（账号×模型 组合不成立）
 	CauseModelUnavailable = "上游模型不可用"
 	CauseModelDenied      = "上游模型无权限"
+	CauseNoChannel        = "上游分组没有可用渠道"
 )
 
 // messageCause 按上游原话认原因；认不出返回空串，调用方继续按状态码判断
@@ -33,8 +34,11 @@ func messageCause(msg string) string {
 	case strings.Contains(m, "insufficient") && (strings.Contains(m, "balance") || strings.Contains(m, "quota") || strings.Contains(m, "credit")),
 		strings.Contains(m, "余额不足"), strings.Contains(m, "额度不足"):
 		return CauseNoBalance
-	case strings.Contains(m, "no available channel"), strings.Contains(m, "无可用渠道"), strings.Contains(m, "没有可用渠道"):
-		return CauseNoModel
+	case strings.Contains(m, "no available channel"), strings.Contains(m, "no available account"),
+		strings.Contains(m, "accounts supporting model"),
+		strings.Contains(m, "无可用渠道"), strings.Contains(m, "没有可用渠道"),
+		strings.Contains(m, "无可用账号"), strings.Contains(m, "没有可用账号"):
+		return CauseNoChannel
 	case strings.Contains(m, "subscription") && strings.Contains(m, "usage limit"):
 		return CauseNoQuota
 	case strings.Contains(m, "exceeds the context window"):

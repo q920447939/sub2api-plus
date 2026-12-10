@@ -103,8 +103,35 @@ func laneVerdict(u Upstream) (Verdict, bool) {
 		if isModelDeniedCode(code) || isModelDeniedCode(typ) || isModelDenied(m) {
 			return Verdict{Code: "model_denied", Cause: CauseModelDenied, Lane: true, Failover: true}, true
 		}
+	case 503:
+		// One API / New API 类中转在分组里没有可用渠道时回 503。这不是账号坏了，
+		// 换号（或等渠道恢复）才有意义，按线路处理。
+		if isNoChannel(m) {
+			return Verdict{Code: "no_channel", Cause: CauseNoChannel, Lane: true, Failover: true}, true
+		}
 	}
 	return Verdict{}, false
+}
+
+// isNoChannel 上游明说「没有可用渠道」。只认确定的措辞，普通 503 仍按账号级处理。
+func isNoChannel(lower string) bool {
+	if lower == "" {
+		return false
+	}
+	// 关键词都来自线上原话。Sub2API 类上游（okai.la、xgapi.lol 等）无可用账号时回的是
+	// "503 No available accounts..." 和 "Accounts supporting model ... are currently rate-limited"，
+	// 以前只认 One API / New API 的 "no available channel"，这类 503 被当成账号故障，整号被扣分。
+	for _, s := range []string{
+		"no available channel", "no available channels", "no channel available",
+		"no available account", "no available accounts", "no account available",
+		"accounts supporting model",
+		"无可用渠道", "没有可用渠道", "没有可用通道", "无可用账号", "没有可用账号",
+	} {
+		if strings.Contains(lower, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // isModelUnavailableCode 上游用错误码明说「这个模型不存在 / 不可用」

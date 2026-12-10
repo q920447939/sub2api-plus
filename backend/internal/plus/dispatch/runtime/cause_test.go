@@ -14,7 +14,8 @@ func TestClassifyByMessage(t *testing.T) {
 	}{
 		{"403 余额不足", Attribution{}, Upstream{Status: 403, Message: "Insufficient account balance"}, CauseNoBalance, true},
 		{"403 没有原话", Attribution{}, Upstream{Status: 403}, "上游拒绝（403）", true},
-		{"503 没有可用渠道", Attribution{}, Upstream{Status: 503, Message: "No available channel for model gpt-6.1-terra under group gptplus"}, CauseNoModel, true},
+		// 503 无可用渠道是线路级（换号/等渠道恢复），不怪账号：2026-12 起和 404/403 模型级错误同处理
+		{"503 没有可用渠道", Attribution{}, Upstream{Status: 503, Message: "No available channel for model gpt-6.1-terra under group gptplus"}, CauseNoChannel, false},
 		{"503 普通", Attribution{}, Upstream{Status: 503, Message: "Upstream service temporarily unavailable"}, CauseUnavailable, true},
 		{"请求本身的问题不看原话", Attribution{}, Upstream{Status: 400, Message: "Insufficient account balance"}, "", false},
 		{"不算的名单优先于原话", Attribution{IgnoreStatuses: []int{403}}, Upstream{Status: 403, Message: "Insufficient account balance"}, "", false},

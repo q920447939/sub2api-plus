@@ -167,3 +167,5 @@ issues/
 # 本地闭源插件开发目录及构建产物不进入 Sub2API 仓库
 /plugins/
 /ui/
+# 本地 E2E / 生产快照，不进仓库
+artifacts/

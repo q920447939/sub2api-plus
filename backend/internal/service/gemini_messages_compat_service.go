@@ -3306,7 +3306,8 @@ func (s *GeminiMessagesCompatService) handleGeminiUpstreamError(ctx context.Cont
 		return
 	}
 	if s.rateLimitService != nil && (statusCode == 401 || statusCode == 403 || statusCode == 529) {
-		s.rateLimitService.HandleUpstreamError(ctx, account, statusCode, headers, body)
+		// [plus] 带上请求模型：按模型冷却 / 模型级临时停调规则需要它，不传就只认整号
+		s.rateLimitService.HandleUpstreamError(ctx, account, statusCode, headers, body, plusRequestedModels(ctx)...)
 		return
 	}
 	if statusCode != 429 {
