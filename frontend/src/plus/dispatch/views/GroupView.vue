@@ -65,6 +65,19 @@
               <span class="text-xs text-gray-500">近 24 小时 {{ num(l.ok + l.fail) }} 次 · 成功率 <b :class="rateTone(okRate(l.ok, l.fail))">{{ rateText(okRate(l.ok, l.fail)) }}</b></span>
               <span class="flex-1" />
               <Tag v-for="c in chips(l)" :key="c.text" :text="c.text" :tone="c.tone" />
+              <button type="button" class="text-xs text-primary-600 hover:underline" :data-testid="`dispatch-lane-why-${l.model}`" @click.stop="explain = { groupId: data.group.id, model: l.model }">为什么</button>
+            </div>
+            <div v-if="open.has(l.model)" class="border-t border-gray-100 px-5 py-3 dark:border-dark-700">
+              <div class="mb-1 flex items-center gap-2 text-xs text-gray-500">
+                份额走势 · 近 24 小时
+                <span class="text-gray-400">每次自动分配写下的目标份额</span>
+                <span class="flex-1" />
+                <button type="button" class="text-primary-600 hover:underline" :disabled="histBusy === l.model" :data-testid="`dispatch-lane-history-${l.model}`" @click.stop="loadHist(l.model)">{{ histBusy === l.model ? '读取中…' : '刷新' }}</button>
+              </div>
+              <div v-if="hist[l.model]" data-testid="dispatch-lane-history-chart">
+                <LineChart :lines="chartOf(l.model).lines" :labels="chartOf(l.model).labels" :fmt="pctFmt" :height="160" />
+              </div>
+              <div v-else class="py-3 text-center text-xs text-gray-400">{{ histError || '展开后点「刷新」读取份额走势' }}</div>
             </div>
             <LaneTable v-if="open.has(l.model)" :lane="l" :names="data.names" class="border-t border-gray-100 dark:border-dark-700" @adjust="weight = { accountId: $event, model: l.model, groupId: data.group.id }" />
           </div>
@@ -72,6 +85,7 @@
       </template>
     </div>
   <WeightDialog :target="weight" @close="weight = null" @saved="load" />
+  <ExplainDialog :target="explain" @close="explain = null" />
   </AppLayout>
 </template>
 
@@ -82,11 +96,13 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
-import { dispatchApi, type GroupDetail, type GroupLane, type Rule } from '../api'
+import { dispatchApi, type AllocHistory, type GroupDetail, type GroupLane, type Rule } from '../api'
 import { DISPATCH_BASE } from '../routes'
 import ApplyOff from '../shared/ApplyOff.vue'
+import ExplainDialog, { type ExplainTarget } from '../shared/ExplainDialog.vue'
 import FlowButton from '../shared/FlowButton.vue'
 import LaneTable from '../shared/LaneTable.vue'
+import LineChart, { type ChartLine } from '../shared/LineChart.vue'
 import Tag from '../shared/Tag.vue'
 import WeightDialog, { type WeightTarget } from '../shared/WeightDialog.vue'
 import { STATE_META } from '../shared/stateMeta'
@@ -101,6 +117,10 @@ const error = ref('')
 const loading = ref(false)
 const open = ref<Set<string>>(new Set())
 const weight = ref<WeightTarget | null>(null)
+const explain = ref<ExplainTarget | null>(null)
+const hist = ref<Record<string, AllocHistory>>({})
+const histBusy = ref('')
+const histError = ref('')
 let loadedId = 0
 
 const groupId = computed(() => Number(route.params.id))
@@ -132,8 +152,49 @@ watch(groupId, () => { data.value = null; void load() }, { immediate: true })
 function toggle(model: string) {
   const s = new Set(open.value)
   if (s.has(model)) s.delete(model)
-  else s.add(model)
+  else {
+    s.add(model)
+    if (!hist.value[model]) void loadHist(model)
+  }
   open.value = s
+}
+
+async function loadHist(model: string) {
+  const gid = data.value?.group.id
+  if (!gid) return
+  histBusy.value = model
+  try {
+    const v = await dispatchApi.allocHistory(gid, model, 24)
+    hist.value = { ...hist.value, [model]: v }
+    histError.value = ''
+  } catch (e) {
+    delete hist.value[model]
+    histError.value = extractApiErrorMessage(e)
+  } finally {
+    histBusy.value = ''
+  }
+}
+
+const pctFmt = (v: number) => `${Math.round(v)}%`
+const CHART_COLORS = ['#6366f1', '#22c55e', '#f59e0b', '#ef4444', '#06b6d4', '#a855f7', '#84cc16', '#f97316']
+
+// 把快照点按时间排成折线：每个账号一条，值是目标份额（%）
+function chartOf(model: string): { labels: string[]; lines: ChartLine[] } {
+  const h = hist.value[model]
+  if (!h || !h.points.length) return { labels: [], lines: [] }
+  const times = [...new Set(h.points.map((p) => p.at))].sort()
+  const per = new Map<number, Map<string, number>>()
+  for (const p of h.points) {
+    if (!per.has(p.account_id)) per.set(p.account_id, new Map())
+    per.get(p.account_id)!.set(p.at, Math.round(p.share * 1000) / 10)
+  }
+  const lines: ChartLine[] = [...per.entries()].map(([id, vals], i) => ({
+    id,
+    name: h.names.accounts[String(id)] ?? `#${id}`,
+    color: CHART_COLORS[i % CHART_COLORS.length],
+    values: times.map((t) => vals.get(t) ?? null)
+  }))
+  return { labels: times.map((t) => new Date(t).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })), lines }
 }
 
 // 撤销一条人工设定，这条线路回到自动权重（自动权重不在这个列表里，后端也会拒绝）
@@ -153,7 +214,7 @@ function chips(l: GroupLane): { text: string; tone: 'red' | 'amber' | 'gray' }[]
   if (l.dead) out.push({ text: '整条线路没有成功请求', tone: 'red' })
   else if (l.failing) out.push({ text: `${l.failing} 个账号调用失败多`, tone: 'red' })
   if (l.guarded) out.push({ text: `${l.guarded} 个账号故障保护中`, tone: 'amber' })
-  if (l.only_zero) out.push({ text: '只有零权重账号在接', tone: 'amber' })
+  if (l.only_zero) out.push({ text: '只有零权重账号兜底', tone: 'amber' })
   if (l.rows.some((r) => r.recent)) out.push({ text: '权重刚调整，份额偏差待观察', tone: 'gray' })
   if (l.max_dev >= 10) out.push({ text: `份额偏差最大 ${Math.round(l.max_dev)} 个百分点`, tone: 'gray' })
   return out

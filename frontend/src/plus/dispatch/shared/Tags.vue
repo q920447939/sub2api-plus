@@ -4,6 +4,7 @@
   <div class="flex min-w-[220px] max-w-[440px] flex-wrap items-start gap-x-2.5 gap-y-2">
     <Tag v-if="isNew" text="新接入" tone="violet" :tip="`${createdAt?.slice(0, 10)} 接入`" />
     <Tag v-if="billingTag" v-bind="billingTag" data-testid="dispatch-billing-tag" />
+    <Tag v-if="gateTag" v-bind="gateTag" data-testid="dispatch-gate-row-tag" />
     <Tag v-if="paused.length" :text="pausedText" :tone="pausedHard ? 'dark' : 'gray'" :sub="pausedSub" :tip="tipOf(paused)" />
     <Tag v-if="showReduced" :text="STATE_META.reduced.label" :tone="STATE_META.reduced.tone" :tip="STATE_META.reduced.tip" />
     <Tag v-if="showZero" :text="STATE_META.zero.label" :tone="STATE_META.zero.tone" :tip="STATE_META.zero.tip" />
@@ -13,13 +14,13 @@
     </template>
     <Tag v-if="fails.length" :text="STATE_META.failing.label" :tone="STATE_META.failing.tone" :sub="failSub" :tip="failTip" />
     <Tag v-for="g in guards" :key="g.model + '-' + g.kind" v-bind="guardTag(g)" />
-    <Tag v-for="p in probes" :key="p.item_id" v-bind="probeTag(p)" clickable @click="emit('probe', p.item_id)" />
+    <Tag v-for="p in probes" :key="p.item_id" v-bind="probeTag(p)" clickable :data-testid="`dispatch-probe-tag-${p.item_id}`" :data-probe-state="p.state" @click="emit('probe', p.item_id)" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { BillingBrief, DispatchState, FailModel, GuardTag, ProbeTag, Rule } from '../api'
+import type { BillingBrief, DispatchState, FailModel, GateBrief, GuardTag, ProbeTag, Rule } from '../api'
 import { hoursText, urgent, usd } from './billingText'
 import { ruleText, someNames } from './format'
 import Tag from './Tag.vue'
@@ -38,6 +39,7 @@ const props = defineProps<{
   state?: DispatchState // 调度状态（只在账号行用）：故障降权、零权重
   failReason?: string // 近 24 小时最多的失败原因（只在账号行用），例如「上游余额不足」
   billing?: BillingBrief // 上游余额快用完（只在账号行用）
+  gate?: GateBrief // 余额 / Key 闸门（只在账号行用）：明确读到用完时亮「已停分配」
 }>()
 const emit = defineEmits<{ probe: [itemId: number] }>()
 
@@ -52,6 +54,16 @@ const billingTag = computed(() => {
     tip: `上游余额约 ${usd(b.balance)}，按最近的消耗速度预计约 ${hoursText(b.hours_left)} 用完，需要充值`
   }
 })
+// 余额 / Key 闸门：只在明确拦下（或有确认恢复）时亮，避免和「余额不足」重复
+const gateTag = computed(() => {
+  const g = props.gate
+  if (props.model || !g || g.state !== 'empty') return null
+  const key = g.kind === 'key'
+  if (g.blocked) return { text: key ? 'Key 失效 · 已停分配' : '余额用完 · 已停分配', tone: 'red' as const, tip: key ? '上游 Key 认证失败，换 Key 之前它的请求都会失败' : '上游余额已用完，已经不再给它分份额；充值后在账号详情点「确认已充值」' }
+  if (g.acked) return { text: key ? 'Key 已确认' : '余额用完 · 已确认', tone: 'amber' as const, tip: '人工确认已恢复分配' }
+  return null
+})
+
 const paused = computed(() => own.value.filter((r) => r.weight <= 0))
 const tuned = computed(() => own.value.filter((r) => r.weight > 0))
 const tipOf = (rs: Rule[]) => rs.map((r) => `${props.groupName(r.group_id)}  ${ruleText(r)}`).join('\n')

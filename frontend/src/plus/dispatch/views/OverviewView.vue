@@ -27,19 +27,21 @@
           </button>
         </div>
 
+        <DetectHealthCard v-if="health" :health="health" />
+
         <div class="flex items-center gap-2 px-1 pt-2 text-sm text-gray-500">
           待处理事项 · {{ platformName(platform) }}
           <span class="badge" :class="todo.length ? 'badge-danger' : 'badge-success'">{{ todo.length }}</span>
           <span v-if="data.snoozed" class="text-xs text-gray-400">另有 {{ data.snoozed }} 个账号标了「已知」，暂不列出</span>
         </div>
         <div class="card divide-y divide-gray-100 p-0 dark:divide-dark-700">
-          <div v-for="t in todo" :key="t.account_id" class="flex items-center gap-4 px-5 py-3" data-testid="dispatch-todo">
+          <div v-for="t in todo" :key="`${t.account_id}-${t.kind}-${t.model ?? ''}`" class="flex items-center gap-4 px-5 py-3" data-testid="dispatch-todo">
             <div class="w-36 shrink-0"><Tag :text="t.kind" :tone="t.level === 'bad' ? 'red' : 'amber'" /></div>
             <div class="min-w-0 flex-1">
               <div class="font-semibold">{{ t.name }}<span class="ml-2 text-sm font-normal text-gray-500">{{ groupsText(t.groups) }}</span></div>
               <div class="text-xs text-gray-500">{{ t.detail }}</div>
             </div>
-            <router-link :to="`${DISPATCH_BASE}/account/${t.account_id}`" class="btn btn-secondary btn-sm">去处理</router-link>
+            <router-link :to="t.group_id && !t.account_id ? `${DISPATCH_BASE}/group/${t.group_id}` : `${DISPATCH_BASE}/account/${t.account_id}`" class="btn btn-secondary btn-sm">{{ t.group_id && !t.account_id ? '看线路' : '去处理' }}</router-link>
           </div>
           <div v-if="!todo.length" class="py-8 text-center text-sm text-gray-400">没有待处理事项</div>
         </div>
@@ -84,9 +86,10 @@ import { useRoute, useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { extractApiErrorMessage } from '@/utils/apiError'
-import { dispatchApi, type GuardedAcc, type Overview, type OverviewPlatform } from '../api'
+import { dispatchApi, type DetectHealth, type GuardedAcc, type Overview, type OverviewPlatform } from '../api'
 import { DISPATCH_BASE } from '../routes'
 import ApplyOff from '../shared/ApplyOff.vue'
+import DetectHealthCard from '../shared/DetectHealthCard.vue'
 import MasterSwitch from '../shared/MasterSwitch.vue'
 import Tag from '../shared/Tag.vue'
 import { STATE_META, STATE_ORDER } from '../shared/stateMeta'
@@ -98,6 +101,7 @@ const PLATFORM_KEY = 'plus-dispatch-overview-platform'
 const route = useRoute()
 const router = useRouter()
 const data = ref<Overview | null>(null)
+const health = ref<DetectHealth | null>(null)
 const error = ref('')
 const loading = ref(false)
 const platform = ref(typeof route.query.platform === 'string' ? route.query.platform : (readPlatform() ?? ''))
@@ -114,7 +118,9 @@ function readPlatform(): string | null {
 async function load() {
   loading.value = true
   try {
-    data.value = await dispatchApi.overview()
+    const [ov, h] = await Promise.all([dispatchApi.overview(), dispatchApi.detectHealth().catch(() => null)])
+    data.value = ov
+    health.value = h
     if (!data.value.platforms.some((p) => p.platform === platform.value)) platform.value = data.value.platforms[0]?.platform ?? ''
     error.value = ''
   } catch (e) {

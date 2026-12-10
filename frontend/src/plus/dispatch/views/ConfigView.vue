@@ -7,6 +7,11 @@
       <template v-else>
         <div class="card divide-y divide-gray-100 dark:divide-dark-700">
           <Row label="定时检测"><Toggle :model-value="cfg.config.detect" @update:model-value="saveCfg({ detect: $event })" /></Row>
+          <Row v-if="health" label="检测健康">
+            <span data-testid="dispatch-config-health">正在跑 {{ health.running }} 个、排队 {{ health.queued }} 个<template v-if="health.oldest_wait_seconds">（最久等了 {{ waitText(health.oldest_wait_seconds) }}）</template>；覆盖 <b class="tabular-nums">{{ health.coverage.tested }}</b> / {{ health.coverage.total }} 个 账号 × 模型；近 24 小时 {{ health.runs_24h }} 次检测、{{ health.faults_24h }} 次出错</span>
+            <span v-if="health.plans.overdue.length" class="ml-3 text-amber-600 dark:text-amber-400">{{ health.plans.overdue.length }} 个计划到期没跑</span>
+            <span v-else-if="health.plans.enabled" class="ml-3 text-gray-500">启用中的计划都在按时跑</span>
+          </Row>
         </div>
 
         <div class="flex items-center px-1 pt-2">
@@ -78,11 +83,16 @@
         <div class="card divide-y divide-gray-100 dark:divide-dark-700" data-testid="dispatch-config-auto">
           <Row label="启用"><Toggle :model-value="au.enabled" @update:model-value="setAuto({ enabled: $event })" /></Row>
           <Row label="策略">
-            <select class="input w-36 py-1.5" :value="au.strategy" data-testid="dispatch-config-strategy" @change="setAuto({ strategy: ($event.target as HTMLSelectElement).value as AutoStrategy })">
-              <option value="balanced">均衡</option>
-              <option value="quality">质量优先</option>
-              <option value="cost">成本优先</option>
-            </select>
+            <Select :model-value="au.strategy" :options="AUTO_STRATEGY_OPTIONS" class="w-40" data-testid="dispatch-config-strategy" @update:model-value="setAutoStrategy" />
+          </Row>
+          <Row label="分组策略">
+            <div class="flex flex-wrap items-center justify-end gap-2" data-testid="dispatch-config-group-strategy">
+              <span v-for="g in groupStrategyRows" :key="g.id" class="inline-flex items-center gap-1.5">
+                <span class="text-xs text-gray-500">{{ g.name }}</span>
+                <Select :model-value="au.strategies?.[String(g.id)] ?? ''" :options="GROUP_STRATEGY_OPTIONS" class="w-36" @update:model-value="setGroupStrategy(g.id, $event)" />
+              </span>
+              <Select v-if="addableGroups.length" :model-value="0" :options="addableGroupOptions" class="w-40" placeholder="加一个分组…" @update:model-value="addGroupStrategy" />
+            </div>
           </Row>
           <Row label="重算">每 <NumInput :value="au.interval_minutes" @change="setAuto({ interval_minutes: $event })" /> 分钟按近 24 小时的真实流量重算一次；每次一个账号的权重最多变 <NumInput :value="au.max_step" @change="setAuto({ max_step: $event })" /> 倍</Row>
           <div class="px-5 py-2.5 text-xs text-gray-400">
@@ -101,7 +111,7 @@
         <div class="card divide-y divide-gray-100 dark:divide-dark-700">
           <Row label="统计窗口">最近 <NumInput :value="rt.window_seconds" @change="setRt({ window_seconds: $event })" /> 秒内的请求</Row>
           <Row label="最少请求数">攒到的请求不足 <NumInput :value="rt.min_samples" @change="setRt({ min_samples: $event })" /> 次时，不调整分配比例</Row>
-          <Row label="证据条数">窗口里请求不够 <NumInput :value="rt.evidence_samples" @change="setRt({ evidence_samples: $event })" /> 次时，往前多看一会儿凑够，最长看 <NumInput :value="rt.evidence_max_seconds" @change="setRt({ evidence_max_seconds: $event })" /> 秒</Row>
+          <Row label="样本条数">窗口里请求不够 <NumInput :value="rt.evidence_samples" @change="setRt({ evidence_samples: $event })" /> 次时，往前多看一会儿凑够，最长看 <NumInput :value="rt.evidence_max_seconds" @change="setRt({ evidence_max_seconds: $event })" /> 秒</Row>
           <Row label="最低分配比例">压低时最低保留原分配比例与 <NumInput :value="pctOf(rt.min_share)" @change="setRt({ min_share: $event / 100 })" /> % 中较小的一个</Row>
           <Row label="对比死区">失败率比同线路其他账号高出不到 <NumInput :value="pctOf(rt.dead_zone)" @change="setRt({ dead_zone: $event / 100 })" /> 个百分点时，不调整</Row>
         </div>
@@ -114,7 +124,7 @@
           <Row label="升档条件">每档累计成功 <NumInput :value="rt.ramp_successes" @change="setRt({ ramp_successes: $event })" /> 次，且至少停留 <NumInput :value="rt.ramp_stay_seconds" @change="setRt({ ramp_stay_seconds: $event })" /> 秒</Row>
           <Row label="久未升档提示">在同一档停满 <NumInput :value="rt.ramp_stall_minutes" @change="setRt({ ramp_stall_minutes: $event })" /> 分钟仍没有攒够成功次数，页面提示人来处理（没有成功的请求不会自动升档）</Row>
           <Row label="放量验证">账号在一个模型上 <NumInput :value="rt.proven_hours" @change="setRt({ proven_hours: $event })" /> 小时内没有成功过（新账号、新加的模型、很久没流量），先从最低一档放量验证</Row>
-          <Row label="小流量保底">放量和恢复期里，每条线路每小时至少分到 <NumInput :value="rt.probe_per_hour" @change="setRt({ probe_per_hour: $event })" /> 次真实请求，流量少的线路也能攒够证据升档</Row>
+          <Row label="小流量保底">放量和恢复期里，每条线路每小时至少分到 <NumInput :value="rt.probe_per_hour" @change="setRt({ probe_per_hour: $event })" /> 次真实请求，流量少的线路也能攒够样本升档</Row>
           <Row label="退档">一档里失败率达到 <NumInput :value="pctOf(rt.ramp_fail_rate)" @change="setRt({ ramp_fail_rate: $event / 100 })" /> %（至少失败 2 次）退回上一档，之后每档停留时间翻倍</Row>
           <div class="px-5 py-2.5 text-xs text-gray-400">首字超时由网关判定，依赖配置项 gateway.openai_first_output_timeout_seconds（仅 OpenAI；0 表示关闭，关闭时系统看不到卡住的请求）。</div>
         </div>
@@ -141,6 +151,22 @@
           <div class="px-5 py-2.5 text-xs text-gray-400">用每个账号自己的 Key 只读请求它的上游：Sub2API 读 /v1/usage，New API 读 /api/usage/token/，每次每个账号一个请求。官方地址、走代理的账号不读。实际倍率 = 上游扣费的增量 ÷ 同一段时间我们按原价算的费用。</div>
         </div>
 
+        <div class="px-1 pt-2 text-sm text-gray-500">余额与 Key 失效保护</div>
+        <div class="card divide-y divide-gray-100 dark:divide-dark-700" data-testid="dispatch-config-gate">
+          <Row label="启用"><Toggle :model-value="gt.enabled" @update:model-value="setGate({ enabled: $event })" /></Row>
+          <Row label="读到余额用完时">
+            <Select :model-value="gt.mode" :options="GATE_MODE_OPTIONS" class="w-48" data-testid="dispatch-config-gate-mode" @update:model-value="setGateMode" />
+          </Row>
+          <Row label="读到多久前的算数">读到的余额、Key 状态 <NumInput :value="Math.round(gt.stale_seconds / 3600)" @change="setGate({ stale_seconds: $event * 3600 })" /> 小时内有效，更早的不再据此停分配</Row>
+          <Row label="人工确认后">点「确认已充值 · 恢复分配」后，默认先恢复 <NumInput :value="gt.ack_hours" @change="setGate({ ack_hours: $event })" /> 小时</Row>
+          <Row label="调用被上游拒绝">同一个账号 <NumInput :value="gt.hot_path_window_seconds" @change="setGate({ hot_path_window_seconds: $event })" /> 秒内被以余额不足拒绝 <NumInput :value="gt.hot_path_failures" @change="setGate({ hot_path_failures: $event })" /> 次，或 Key 鉴权失败 <NumInput :value="gt.key_auth_failures" @change="setGate({ key_auth_failures: $event })" /> 次，就当作余额用完 / Key 失效</Row>
+          <div class="px-5 py-2.5 text-xs text-gray-400">
+            「仅兜底」：被拦下的账号不再分份额，只在线路上没有别的账号可用时留作兜底，请求照样发给上游，客户端看到的是上游的真实错误，而不是我们返回的 503，适合多数情况。
+            「完全不分配」：被拦下的账号不分配任何请求；所有账号都被拦时仍会自动留一个兜底，不会让整条线路没有账号可分配。
+            读取结果会过期；更新的正常结果（读到有余额、调用成功）会直接解除；人工「确认已充值」只压住比确认时间更早的读取结果，之后再有新的余额用完记录会推翻确认。
+          </div>
+        </div>
+
         <div class="px-1 pt-2 text-sm text-gray-500">数据保留</div>
         <div class="card divide-y divide-gray-100 dark:divide-dark-700">
           <Row label="作品（存档题）">每个账号 × 模型留最近 <NumInput :value="cfg.config.works_keep" @change="saveCfg({ works_keep: $event })" /> 份，更早的删掉（不按天数；生成失败的记录跟其他检测记录一样留 30 天）</Row>
@@ -164,10 +190,11 @@ import { useRoute } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Toggle from '@/components/common/Toggle.vue'
+import Select from '@/components/common/Select.vue'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { STATUS_ORDER } from '@/plus/channelstatus/status'
-import { dispatchApi, type Attribution, type AutoConfig, type AutoStrategy, type BillingConfig, type Config, type ConfigView, type HealthRules, type ItemView, type Meta, type Plan, type RuntimeConfig } from '../api'
+import { dispatchApi, type Attribution, type AutoConfig, type AutoStrategy, type BillingConfig, type Config, type ConfigView, type DetectHealth, type GateConfig, type HealthRules, type ItemView, type Meta, type Plan, type RuntimeConfig } from '../api'
 import ItemDialog from '../shared/ItemDialog.vue'
 import { STATUS_META, everyText, num, platformName, someNames, tok } from '../shared/format'
 
@@ -222,6 +249,7 @@ const PctListInput = defineComponent({
 const route = useRoute()
 const appStore = useAppStore()
 const cfg = ref<ConfigView | null>(null)
+const health = ref<DetectHealth | null>(null)
 const items = ref<ItemView[]>([])
 const meta = ref<Meta | null>(null)
 const error = ref('')
@@ -232,9 +260,12 @@ const removing = ref<ItemView | null>(null)
 const same = computed(() => !!cfg.value?.config.same_as_channel)
 const R = computed<HealthRules>(() => (same.value ? cfg.value!.effective_rules : cfg.value!.config.rules))
 
+const groups = ref<{ id: number; name: string }[]>([])
+
 async function load() {
   try {
-    const [c, i, m] = await Promise.all([dispatchApi.config(), dispatchApi.items(), dispatchApi.meta()])
+    const [c, i, m, h] = await Promise.all([dispatchApi.config(), dispatchApi.items(), dispatchApi.meta(), dispatchApi.detectHealth().catch(() => null)])
+    health.value = h
     cfg.value = c
     items.value = i
     meta.value = m
@@ -242,6 +273,8 @@ async function load() {
   } catch (e) {
     error.value = extractApiErrorMessage(e)
   }
+  // 分组策略要知道分组叫什么；拿不到就不显示名称以外的部分（不影响保存）
+  void dispatchApi.board('hour').then((b) => (groups.value = b.groups.map((g) => ({ id: g.id, name: g.name })))).catch(() => (groups.value = []))
 }
 void load().then(() => {
   const want = Number(route.query.item)
@@ -268,9 +301,52 @@ function saveCfg(patch: Partial<Config>) {
 const attr = computed(() => cfg.value?.config.runtime.attribution ?? { ignore_statuses: [], count_statuses: [] })
 const rt = computed(() => cfg.value!.config.runtime)
 const bl = computed(() => cfg.value!.config.billing)
+const gt = computed(() => cfg.value!.config.gate)
+const GATE_MODE_OPTIONS = [
+  { value: 'fallback', label: '仅兜底（推荐）' },
+  { value: 'block', label: '完全不分配' }
+]
+function setGate(patch: Partial<GateConfig>) {
+  void saveCfg({ gate: { ...cfg.value!.config.gate, ...patch } })
+}
+function setGateMode(v: string | number | boolean | null) {
+  setGate({ mode: (v === 'block' ? 'block' : 'fallback') as GateConfig['mode'] })
+}
 const au = computed(() => cfg.value!.config.auto)
 function setAuto(patch: Partial<AutoConfig>) {
   void saveCfg({ auto: { ...cfg.value!.config.auto, ...patch } })
+}
+const AUTO_STRATEGY_OPTIONS = [
+  { value: 'balanced', label: '均衡' },
+  { value: 'quality', label: '质量优先' },
+  { value: 'cost', label: '成本优先' }
+]
+function setAutoStrategy(v: string | number | boolean | null) {
+  const s = v === 'quality' || v === 'cost' ? v : 'balanced'
+  setAuto({ strategy: s as AutoStrategy })
+}
+// 分组策略：只列出已经单独设过的分组；'' = 继承全局
+const GROUP_STRATEGY_OPTIONS = [
+  { value: '', label: '继承全局' },
+  { value: 'balanced', label: '均衡' },
+  { value: 'quality', label: '质量优先' },
+  { value: 'cost', label: '成本优先' }
+]
+const nameOfGroup = (id: number) => groups.value.find((g) => g.id === id)?.name ?? `分组 ${id}`
+const groupStrategyRows = computed(() =>
+  Object.keys(au.value.strategies ?? {}).map((k) => ({ id: Number(k), name: nameOfGroup(Number(k)) }))
+)
+const addableGroups = computed(() => groups.value.filter((g) => !(au.value.strategies ?? {})[String(g.id)]))
+const addableGroupOptions = computed(() => addableGroups.value.map((g) => ({ value: g.id, label: g.name })))
+function setGroupStrategy(id: number, v: string | number | boolean | null) {
+  const next = { ...(au.value.strategies ?? {}) }
+  if (v === 'quality' || v === 'cost' || v === 'balanced') next[String(id)] = v
+  else delete next[String(id)]
+  setAuto({ strategies: Object.keys(next).length ? next : undefined })
+}
+function addGroupStrategy(v: string | number | boolean | null) {
+  const id = Number(v)
+  if (id > 0) setGroupStrategy(id, au.value.strategy)
 }
 function setBilling(patch: Partial<BillingConfig>) {
   void saveCfg({ billing: { ...cfg.value!.config.billing, ...patch } })
@@ -306,6 +382,7 @@ function edit(it: ItemView | null) {
   source.value = it
   editing.value = true
 }
+const waitText = (sec: number) => (sec >= 3600 ? `${Math.floor(sec / 3600)} 小时 ${Math.floor((sec % 3600) / 60)} 分` : sec >= 60 ? `${Math.floor(sec / 60)} 分钟` : `${sec} 秒`)
 const toggleItem = (it: ItemView, on: boolean) => act(() => dispatchApi.toggleItem(it.id, on), on ? '已启用' : '已停用')
 const togglePlan = (id: number, on: boolean) => act(() => dispatchApi.togglePlan(id, on), on ? '计划已启用' : '计划已停用')
 async function runPlan(id: number) {

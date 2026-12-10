@@ -101,6 +101,8 @@ export type AutoStrategy = 'balanced' | 'quality' | 'cost'
 export interface AutoConfig {
   enabled: boolean
   strategy: AutoStrategy
+  /** 分组 ID → 策略：只覆盖这些分组，其余用全局默认 */
+  strategies?: Record<string, AutoStrategy>
   interval_minutes: number
   max_step: number
 }
@@ -131,6 +133,8 @@ export interface AccountRow {
   fail_reason?: string
   /** 上游余额快用完（或已用完）时才有：列表上亮「余额不足」 */
   billing?: BillingBrief
+  /** 余额 / Key 闸门：明确读到用完或 Key 失效时才有，列表上亮「已停分配」 */
+  gate?: GateBrief
   /** 「已知」：到这个时间之前不提醒 */
   snooze_until?: string
   /** 人工锁定：到这个时间之前系统不自动调整 */
@@ -287,6 +291,8 @@ export interface AccountDetail {
   platform: string
   /** 上游余额和实际倍率 */
   billing?: BillingSummary
+  /** 余额 / Key 闸门（账号页余额卡上的那一行） */
+  gate?: GateView
 }
 
 export interface MetricRow {
@@ -462,6 +468,7 @@ export interface Config {
   timeline_days: number
   billing: BillingConfig
   auto: AutoConfig
+  gate: GateConfig
 }
 
 // ---------- 上游余额和实际倍率 ----------
@@ -716,14 +723,99 @@ export interface GuardedAcc {
 export interface TodoItem {
   platform: string
   level: 'bad' | 'warn'
-  /** 标签：具体失败原因 / 成功率偏低 / 故障降权 / 反复暂停 / 零权重 */
+  /** 标签：具体失败原因 / 成功率偏低 / 故障降权 / 反复暂停 / 零权重 / 余额用完 / 检测测不了 / 线路没有账号可接 */
   kind: string
+  /** 线路类待办没有具体账号（0） */
   account_id: number
+  group_id?: number
+  model?: string
   name: string
   groups: string[]
   ok: number
   fail: number
   detail: string
+}
+
+// ---------- 检测健康 / 零流量 / 份额历史（运营可观测） ----------
+export interface DetectItemHealth {
+  id: number
+  name: string
+  type: string
+  enabled: boolean
+  judges: boolean
+  last_run_at?: string
+  age_seconds: number
+  tested: number
+  total: number
+  runs_24h: number
+  faults_24h: number
+}
+
+export interface DetectPlanBrief {
+  id: number
+  item_id: number
+  item_name: string
+  platform: string
+  models: string[]
+  interval_minutes: number
+  next_run_at: string
+  late_seconds: number
+  accounts?: number
+}
+
+export interface DetectHealth {
+  enabled: boolean
+  concurrency: number
+  fault_runs: number
+  queued: number
+  running: number
+  oldest_queued?: string
+  oldest_wait_seconds: number
+  plans: { enabled: number; overdue: DetectPlanBrief[] }
+  items: DetectItemHealth[]
+  coverage: { tested: number; total: number }
+  runs_24h: number
+  faults_24h: number
+  fault_rate_24h: number
+}
+
+export interface SilenceLane {
+  group_id: number
+  group_name: string
+  model: string
+  requests_24h: number
+  last_traffic?: string
+  gate: 'open' | 'fallback' | 'block'
+  /** 如果现在来流量，能分到的份额（0 = 不会分到） */
+  share: number
+  reason?: Reason
+  chain: Reason[]
+}
+
+export interface SilenceView {
+  account_id: number
+  account_name: string
+  platform: string
+  as_of: string
+  last_seen?: string
+  note?: string
+  lanes: SilenceLane[]
+}
+
+export interface AllocHistoryPoint {
+  at: string
+  account_id: number
+  weight: number
+  share: number
+}
+
+export interface AllocHistory {
+  group_id: number
+  model: string
+  hours: number
+  as_of: string
+  points: AllocHistoryPoint[]
+  names: NameMap
 }
 
 export interface Overview {
@@ -828,6 +920,136 @@ export interface Changes {
   names: NameMap
 }
 
+// ---------- 余额 / Key 闸门 ----------
+export interface GateConfig {
+  enabled: boolean
+  /** fallback 只排到最后兜底（默认，线路不会因此没人接）| block 完全不接 */
+  mode: 'fallback' | 'block'
+  /** 证据多久后失效（秒） */
+  stale_seconds: number
+  /** 人工「确认已充值」默认压住多久（小时） */
+  ack_hours: number
+  /** 窗口内被上游以余额不足拒绝几次算「观测到用完」 */
+  hot_path_failures: number
+  hot_path_window_seconds: number
+  /** 窗口内鉴权失败几次算「Key 失效」 */
+  key_auth_failures: number
+}
+
+export interface GateState {
+  account_id: number
+  kind: 'balance' | 'key'
+  state: 'empty' | 'ok'
+  observed_at: string
+  last_ok_at?: string
+  balance?: number
+  source: string
+  status?: number
+  detail?: string
+  ack_until?: string
+  acked_at?: string
+  acked_by?: string
+}
+
+/** 账号页余额卡上的闸门行 */
+export interface GateView {
+  account_id: number
+  state?: GateState
+  blocked: boolean
+  config: GateConfig
+}
+
+/** 列表上「余额用完 · 已停分配」标签 */
+export interface GateBrief {
+  blocked: boolean
+  kind: 'balance' | 'key'
+  state: 'empty' | 'ok'
+  acked?: boolean
+  source?: string
+  observed_at?: string
+  ack_until?: string
+}
+
+// ---------- 统一解释：为什么是这个结果 ----------
+export type ReasonCode =
+  | 'manual_hard_pause'
+  | 'manual_zero'
+  | 'manual_lock'
+  | 'balance_empty'
+  | 'key_invalid'
+  | 'model_unavailable'
+  | 'model_denied'
+  | 'no_channel'
+  | 'guard_avoid'
+  | 'guard_cap'
+  | 'guard_ramp'
+  | 'guard_escalate'
+  | 'not_serving'
+  | 'not_supporting_model'
+  | 'auto_weight'
+  | 'default_weight'
+
+/** 这条结论的证据：谁在什么时候看到的 */
+export interface ReasonEvidence {
+  source: string
+  at?: string
+  status?: number
+  balance?: number
+  operator?: string
+}
+
+export interface Reason {
+  code: ReasonCode
+  detail: string
+  until?: string
+  evidence?: ReasonEvidence
+}
+
+/** 策略层的一句话（哪个层、做了什么） */
+export interface ExplainStep {
+  layer: string
+  note: string
+}
+
+export interface ExplainRow {
+  account_id: number
+  account_name: string
+  group_id: number
+  model: string
+  /** 还会被选中（零权重也算：没有别的账号时由它接） */
+  included: boolean
+  gate: 'open' | 'fallback' | 'block'
+  /** 现在的目标份额（%） */
+  pct: number
+  /** 只看人工基准时的份额（%） */
+  base_pct: number
+  reason?: Reason
+  /** 全部原因，按优先级排好 */
+  chain: Reason[]
+  steps: ExplainStep[]
+}
+
+export interface ExplainView {
+  as_of: string
+  apply: boolean
+  group_id?: number
+  model?: string
+  /** serving 有正常账号 / fallback 只剩零权重账号 / dead 没有账号能接 */
+  mode?: 'serving' | 'fallback' | 'dead' | ''
+  /** 这条线路没有任何账号能接 */
+  lane_dead: boolean
+  rows: ExplainRow[]
+  names: NameMap
+}
+
+export interface ProbeUntested {
+  model: string
+  /** 账号自己支不支持（不支持也能手动测，只是大概率先失败） */
+  supports: boolean
+  /** declared 模型映射声明 / planned 计划里选的 / traffic 有真实流量 */
+  source: 'declared' | 'planned' | 'traffic'
+}
+
 export interface ProbeSheet {
   item: Item
   spec: TypeSpec
@@ -839,7 +1061,24 @@ export interface ProbeSheet {
     ignore: { up_to_run: number; operator: string; created_at: string } | null
     runs: Run[]
   }[]
-  untested: string[]
+  untested: ProbeUntested[]
+  /** 模型映射里声明的模型（新账号没有流量时列出来用） */
+  declared: string[]
+  /** 启用计划里选的模型 */
+  planned: string[]
+  /** 能不能账号直连（不能时页面提前说明原因、禁用提交） */
+  direct: boolean
+  direct_why?: string
+}
+
+export interface RetestResult {
+  queued: number
+  skipped: number
+  /** 账号不能直连：没有入队 */
+  blocked?: boolean
+  direct_why?: string
+  /** 实际处理的模型（去重、trim 之后） */
+  models: string[]
 }
 
 export interface RunsRow {
@@ -894,23 +1133,36 @@ export const dispatchApi = {
   account: (id: number, gran: Gran) => get<AccountDetail>(`/accounts/${id}`, { gran }),
   model: (id: number, model: string) => get<ModelDetail>(`/accounts/${id}/model`, { model }),
   probe: (id: number, item: number) => get<ProbeSheet>(`/accounts/${id}/probes/${item}`),
-  retest: (id: number, item: number, models: string[]) => post<{ queued: number }>(`/accounts/${id}/probes/${item}/retest`, { models }),
+  retest: (id: number, item: number, models: string[], repeat = 1, onlyUntested = false) =>
+    post<RetestResult>(`/accounts/${id}/probes/${item}/retest`, { models, repeat, only_untested: onlyUntested }),
   ignore: (id: number, item: number, model: string, on: boolean) => post(`/accounts/${id}/probes/${item}/ignore`, { model, on }),
   snooze: (id: number, on: boolean) => post(`/accounts/${id}/snooze`, { on }),
   lock: (id: number, on: boolean) => post(`/accounts/${id}/lock`, { on }),
   billing: (id: number) => get<BillingSummary>(`/accounts/${id}/billing`),
   billingRead: (id: number) => post<BillingSummary>(`/accounts/${id}/billing/read`),
+  gate: (id: number) => get<GateView>(`/accounts/${id}/gate`),
+  gateAck: (id: number, hours = 0) => post<GateView>(`/accounts/${id}/gate/ack`, { hours }),
+  gateClearAck: (id: number) => del<GateView>(`/accounts/${id}/gate/ack`),
+  gateProbe: (id: number) => post<GateView>(`/accounts/${id}/gate/probe`),
+
+  explain: (q: { account_id?: number; group_id?: number; model?: string }) => get<ExplainView>('/explain', q as Record<string, unknown>),
+  explainAccount: (id: number, model = '') => get<ExplainView>(`/explain/account/${id}`, { model }),
+  explainLane: (groupId: number, model: string) => get<ExplainView>('/explain/lane', { group_id: groupId, model }),
 
   sheet: (accountId: number, model = '') => get<Sheet>('/weights/sheet', { account_id: accountId, model }),
   sheetPreview: (req: SheetReq) => post<Sheet>('/weights/preview', req),
   sheetSave: (req: SheetReq) => post<Sheet>('/weights', req),
   changes: (window: string) => get<Changes>('/changes', { window }),
   restore: (accountId: number, groupId: number, model: string) => post('/rules/restore', { account_id: accountId, group_id: groupId, model }),
+  resetWeights: (accountId: number) => post<{ reset: number }>(`/accounts/${accountId}/weights/reset`),
   undo: (id: number) => post(`/records/${id}/undo`),
   badges: () => get<Record<string, string>>('/badges'),
   runtime: () => get<RuntimeView>('/runtime'),
   timeline: (accountId = 0, days = 30) => get<TimelineEntry[]>('/timeline', { account_id: accountId, days }),
   overview: () => get<Overview>('/overview'),
+  detectHealth: () => get<DetectHealth>('/detect/health'),
+  silence: (id: number) => get<SilenceView>(`/accounts/${id}/silence`),
+  allocHistory: (groupId: number, model: string, hours = 24) => get<AllocHistory>('/allocation/history', { group_id: groupId, model, hours }),
   overviewGroup: (id: number) => get<GroupDetail>(`/overview/groups/${id}`),
 
   runsBoard: (q: RunsQuery) => get<RunsBoard>('/runs/board', q as Record<string, unknown>),

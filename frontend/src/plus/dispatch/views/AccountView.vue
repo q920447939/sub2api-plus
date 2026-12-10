@@ -13,7 +13,7 @@
           <div>
             <h1 class="text-2xl font-bold text-gray-900 dark:text-white">{{ a.name }}</h1>
             <div class="mb-2.5 mt-1 text-sm text-gray-500">{{ platformName(a.platform) }} · {{ groupsText }} · 最近请求 {{ lastText(a.last_at, a.last_hour) }}</div>
-            <Tags :rules="a.rules" :probes="a.probes" :groups="a.group_ids.length" :group-name="gname" :is-new="a.is_new" :created-at="a.created_at" :fail-models="a.fail_models" :guard="a.guard" :state="a.state" :fail-reason="a.fail_reason" :billing="a.billing" @probe="probe = { accountId: a.id, itemId: $event }" />
+            <Tags :rules="a.rules" :probes="a.probes" :groups="a.group_ids.length" :group-name="gname" :is-new="a.is_new" :created-at="a.created_at" :fail-models="a.fail_models" :guard="a.guard" :state="a.state" :fail-reason="a.fail_reason" :billing="a.billing" :gate="a.gate" @probe="probe = { accountId: a.id, itemId: $event }" />
             <div v-if="a.lock_until" class="mt-1.5 text-xs text-gray-500">已锁定 · {{ snoozeText(a.lock_until) }} 前系统不自动调整</div>
             <div v-if="a.snooze_until" class="mt-1.5 text-xs text-gray-500">已知 · {{ snoozeText(a.snooze_until) }} 前不提醒 <button type="button" class="text-primary-600 hover:underline" @click="snooze(false)">取消</button></div>
             <button v-else-if="a.needs" type="button" class="btn btn-secondary btn-sm mt-1.5" title="看过了（比如额度用完、等充值）：24 小时内这个账号不再亮「需要处理」，也不列进调度总览的待处理事项；不影响流量分配和故障保护，到期后问题还在会再提醒" data-testid="dispatch-snooze" @click="snooze(true)">标为已知</button>
@@ -75,6 +75,29 @@
           </div>
         </div>
 
+        <div v-if="d.gate" class="card px-5 py-4" data-testid="dispatch-gate">
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <div class="text-sm font-semibold">余额与 Key 失效保护</div>
+            <Tag :text="gateMeta.text" :tone="gateMeta.tone" data-testid="dispatch-gate-tag" />
+            <span class="text-xs text-gray-500">{{ gateWhen }}</span>
+            <span class="flex-1" />
+            <button type="button" class="btn btn-secondary btn-sm" :disabled="gateBusy" data-testid="dispatch-gate-probe" @click="probeGate">{{ gateBusy ? '读取中…' : '立即读取余额' }}</button>
+            <button v-if="gateAcked" type="button" class="btn btn-secondary btn-sm" :disabled="gateBusy" data-testid="dispatch-gate-clear" @click="clearGateAck">取消确认</button>
+            <button v-else type="button" class="btn btn-primary btn-sm" :disabled="gateBusy" data-testid="dispatch-gate-ack" @click="ackGate">确认已充值 · 恢复分配</button>
+          </div>
+          <div class="mt-1.5 text-xs" :class="d.gate.blocked ? 'text-red-600' : 'text-gray-500'">{{ gateText }}</div>
+        </div>
+
+        <div v-if="d && noTraffic" class="card px-5 py-4" data-testid="dispatch-silence">
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <div class="text-sm font-semibold">为什么没有流量</div>
+            <span class="text-xs text-gray-500">这个账号最近没有一次请求。下面是每条线路现在会不会分到、为什么不会</span>
+            <span class="flex-1" />
+            <button type="button" class="btn btn-secondary btn-sm" :disabled="silenceBusy" data-testid="dispatch-silence-refresh" @click="loadSilence">{{ silenceBusy ? '检查中…' : '重新检查' }}</button>
+          </div>
+          <SilenceRows v-if="silence" :view="silence" class="mt-2" />
+        </div>
+
         <div class="px-1 pt-2 text-sm text-gray-500">模型</div>
         <div class="card overflow-x-auto p-0">
           <table class="table min-w-[1250px]">
@@ -134,7 +157,10 @@
                           <td class="tabular-nums">{{ shareText(r.target) }}<div v-if="Math.abs(r.base_pct - r.target) >= 0.5" class="text-xs text-gray-500">基准 {{ shareText(r.base_pct) }}</div></td>
                           <td class="tabular-nums" :title="`近 24 小时 ${shareText(r.actual_24h)}`">{{ shareText(r.actual) }}</td>
                           <td class="whitespace-nowrap tabular-nums">{{ num(r.ok) }} <span class="text-gray-400">/</span> <span :class="r.fail && !r.ok ? 'text-red-600' : ''">{{ num(r.fail) }}</span></td>
-                          <td class="text-xs text-gray-500">{{ whyText(r) }}</td>
+                          <td class="text-xs text-gray-500">
+                            <div>{{ whyText(r) }}</div>
+                            <button type="button" class="mt-1 text-primary-600 hover:underline" :data-testid="`dispatch-lane-why-${r.model}`" @click.stop="explain = { accountId: a.id, groupId: g.group_id, model: r.model }">为什么</button>
+                          </td>
                         </tr>
                         <tr v-if="!g.lanes.length"><td colspan="7" class="py-4 text-center text-sm text-gray-400">近 24 小时它在这个分组没有流量</td></tr>
                       </tbody>
@@ -169,6 +195,7 @@
       </template>
     </div>
     <WeightDialog :target="weight" @close="weight = null" @saved="load" />
+    <ExplainDialog :target="explain" @close="explain = null" />
     <ProbeDialog :target="probe" @close="probe = null" @changed="load" @open-run="runId = $event" />
     <RunDialog :run-id="runId" @close="runId = null" />
   </AppLayout>
@@ -180,17 +207,19 @@ import { useRoute, useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
-import { dispatchApi, type AccountDetail, type DispatchState, type Gran, type GroupRow, type RecordView, type TimelineEntry } from '../api'
+import { dispatchApi, type AccountDetail, type DispatchState, type Gran, type GroupRow, type RecordView, type SilenceView, type TimelineEntry } from '../api'
 import { DISPATCH_BASE } from '../routes'
 import ApplyOff from '../shared/ApplyOff.vue'
 import ColCells from '../shared/ColCells.vue'
 import ColHeads from '../shared/ColHeads.vue'
+import ExplainDialog, { type ExplainTarget } from '../shared/ExplainDialog.vue'
 import FlowButton from '../shared/FlowButton.vue'
 import Kpi from '../shared/Kpi.vue'
 import ModelPanel from '../shared/ModelPanel.vue'
 import ProbeDialog from '../shared/ProbeDialog.vue'
 import RecordCard from '../shared/RecordCard.vue'
 import RunDialog from '../shared/RunDialog.vue'
+import SilenceRows from '../shared/SilenceRows.vue'
 import StatusBar from '../shared/StatusBar.vue'
 import Tag from '../shared/Tag.vue'
 import Tags from '../shared/Tags.vue'
@@ -214,12 +243,80 @@ const openModel = ref('')
 const openGroups = ref<Set<number>>(new Set())
 const applyOn = ref(true)
 const weight = ref<WeightTarget | null>(null)
+const explain = ref<ExplainTarget | null>(null)
 const probe = ref<{ accountId: number; itemId: number; model?: string } | null>(null)
 const runId = ref<number | null>(null)
 const histDays = ref<(typeof HIST_DAYS)[number]>(30)
 const events = ref<TimelineEntry[]>([])
 const histError = ref('')
 const reading = ref(false)
+const gateBusy = ref(false)
+const silence = ref<SilenceView | null>(null)
+const silenceBusy = ref(false)
+
+// 余额 / Key 闸门
+const gate = computed(() => d.value?.gate)
+const gateAcked = computed(() => {
+  const at = gate.value?.state?.ack_until
+  return !!at && new Date(at).getTime() > Date.now()
+})
+const gateMeta = computed(() => {
+  const g = gate.value
+  if (!g) return { text: '—', tone: 'gray' as const }
+  if (g.blocked) return g.state?.kind === 'key' ? { text: 'Key 失效 · 已停分配', tone: 'red' as const } : { text: '余额用完 · 已停分配', tone: 'red' as const }
+  if (gateAcked.value) return { text: '余额用完 · 已确认', tone: 'amber' as const }
+  if (g.state?.state === 'empty') return { text: '余额用完 · 读取已过期', tone: 'amber' as const }
+  if (g.state?.state === 'ok') return { text: '余额正常', tone: 'green' as const }
+  return { text: '还没读到余额', tone: 'gray' as const }
+})
+const GATE_SOURCE: Record<string, string> = { poll: '余额轮询', hot_path: '调用结果', probe: '手动读取', manual: '人工确认' }
+const gateWhen = computed(() => {
+  const s = gate.value?.state
+  if (!s) return '还没有读到上游余额；读到用完，或调用被上游拒绝后才会停分配'
+  const at = new Date(s.observed_at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
+  return `${GATE_SOURCE[s.source] ?? s.source} · ${at}${s.balance != null ? ` · 余额 ${usd(s.balance)}` : ''}`
+})
+const gateText = computed(() => {
+  const g = gate.value
+  if (!g) return ''
+  if (gateAcked.value) return `已人工确认恢复：${new Date(g.state!.ack_until!).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })} 前不再按之前的读取结果停分配；之后再有新的余额用完记录会重新停。`
+  if (g.blocked) return g.state?.kind === 'key' ? '上游 Key 认证失败：换 Key 之前它的请求都会失败。换好后点「确认已充值 · 恢复分配」，或等下一次读到正常的余额。' : '上游余额已用完：不再给它分份额（默认仅兜底）。充值后点「确认已充值 · 恢复分配」；下一轮余额读取读到正常也会自动解除。'
+  return '没有停分配：读到余额正常、调用成功，或上次读取已经太早。'
+})
+async function probeGate() {
+  gateBusy.value = true
+  try {
+    d.value!.gate = await dispatchApi.gateProbe(id.value)
+    d.value!.billing = await dispatchApi.billing(id.value)
+    appStore.showSuccess('已读取上游余额')
+  } catch (e) {
+    appStore.showError(extractApiErrorMessage(e))
+  } finally {
+    gateBusy.value = false
+  }
+}
+async function ackGate() {
+  gateBusy.value = true
+  try {
+    d.value!.gate = await dispatchApi.gateAck(id.value)
+    appStore.showSuccess('已确认恢复分配')
+  } catch (e) {
+    appStore.showError(extractApiErrorMessage(e))
+  } finally {
+    gateBusy.value = false
+  }
+}
+async function clearGateAck() {
+  gateBusy.value = true
+  try {
+    d.value!.gate = await dispatchApi.gateClearAck(id.value)
+    appStore.showSuccess('已取消确认')
+  } catch (e) {
+    appStore.showError(extractApiErrorMessage(e))
+  } finally {
+    gateBusy.value = false
+  }
+}
 
 // 上游余额和实际倍率
 const bill = computed(() => d.value?.billing)
@@ -268,6 +365,23 @@ const id = computed(() => Number(route.params.id))
 const a = computed(() => d.value!.account)
 const c = computed(() => d.value!.account.cols)
 const gname = (gid: number) => d.value?.names.groups[String(gid)] ?? `#${gid}`
+// 零流量：显示范围内的请求条全为 0（新账号、停用后一直没请求、或者全被系统层拦下）
+const noTraffic = computed(() => {
+  const v = d.value
+  if (!v) return false
+  return v.models.every((m) => m.bars.every((b) => !b.n))
+})
+async function loadSilence() {
+  if (!d.value) return
+  silenceBusy.value = true
+  try {
+    silence.value = await dispatchApi.silence(d.value.account.id)
+  } catch {
+    silence.value = null
+  } finally {
+    silenceBusy.value = false
+  }
+}
 const groupsText = computed(() => {
   const ids = a.value.group_ids
   return ids.length > 1 ? `${gname(ids[0])} 等 ${ids.length} 个分组` : ids.length ? gname(ids[0]) : '没有分组'
@@ -306,6 +420,7 @@ async function load() {
     d.value = detail
     applyOn.value = cfg.config.apply
     error.value = ''
+    if (noTraffic.value) void loadSilence()
   } catch (e) {
     error.value = extractApiErrorMessage(e)
   }

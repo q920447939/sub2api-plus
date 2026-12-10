@@ -54,7 +54,7 @@ export function expiresText(at?: string): string {
 
 /** 一句话说明为什么是现在这样：只写运营最常问「为什么没流量」的几种情形 */
 export function whyText(r: GroupLaneRow): string {
-  if (r.hard) return '人工设成了全停：不接任何请求，线路上没有别的账号时请求会失败'
+  if (r.hard) return '人工设成了全停：不分配任何请求，线路上没有别的账号时请求会失败'
   if (r.state === 'zero') {
     const from = r.base_source === 'manual' ? '人工设成了零权重' : '权重为 0'
     return `${from}；不分份额，排在名单最后，前面的账号都失败或被排除时才轮到它`

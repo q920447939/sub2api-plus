@@ -30,9 +30,14 @@ const (
 	provenEvery     = time.Minute
 	snapEvery       = 30 * time.Minute
 	snapKeep        = 7 * 24 * time.Hour
-	lockGuard       = 7_016_273
-	lockAuto        = 7_016_274
-	lockSnap        = 7_016_275
+	// catalogWatchEvery 账号绑定 / 分组变化后多久把执行层和弹层的数据刷新过来（只比一个指纹，几乎不花时间）
+	catalogWatchEvery = 15 * time.Second
+	// orphanSweepEvery 额外清理一次解绑 / 删组留下的人工设定（变化时也会立刻清，这里只是补漏）
+	orphanSweepEvery = 10 * time.Minute
+	lockGuard        = 7_016_273
+	lockAuto         = 7_016_274
+	lockSnap         = 7_016_275
+	lockSweep        = 7_016_276
 )
 
 // AutoService 自动分配 + 状态落库
@@ -46,10 +51,12 @@ type AutoService struct {
 	Config  func(ctx context.Context) Config
 	Wake    func() // 自动权重写好以后立即刷新执行层
 
-	mu           sync.Mutex
-	written      map[[2]any]string // 上次写进库的故障保护状态（账号, 模型 → JSON）
-	lastAuto     time.Time
-	lanes        []autoLane // 上次算过的线路（快照用）
+	mu       sync.Mutex
+	written  map[[2]any]string // 上次写进库的故障保护状态（账号, 模型 → JSON）
+	lastAuto time.Time
+	lastFp   string     // 上次看到的目录指纹（账号绑定 / 账号 / 分组）
+	fpErr    bool       // 上次读指纹失败过（只记第一次，避免刷日志）
+	lanes    []autoLane // 上次算过的线路（快照用）
 }
 
 // Restore 启动时装回故障保护状态。返回装回了几个。
@@ -75,6 +82,8 @@ func (a *AutoService) Start(ctx context.Context) {
 	go a.loop(ctx, guardFlushEvery, a.FlushGuard)
 	go a.loop(ctx, provenEvery, a.syncProven)
 	go a.loop(ctx, time.Minute, a.maybeRecompute)
+	go a.loop(ctx, catalogWatchEvery, a.watchCatalog)
+	go a.loop(ctx, orphanSweepEvery, a.sweepOrphans)
 	go func() {
 		select { // 第一份快照等自动权重算过一轮
 		case <-ctx.Done():
@@ -94,6 +103,58 @@ func (a *AutoService) loop(ctx context.Context, every time.Duration, fn func(con
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		}
+	}
+}
+
+// ---------- 目录同步（账号绑定 / 分组变化） ----------
+
+// watchCatalog 目录指纹变了（解绑分组、换组、删账号/分组）：快照立刻失效，旧规则顺手清掉。
+// 第一次跑到也当变化处理，等于启动时对齐一次。
+func (a *AutoService) watchCatalog(ctx context.Context) {
+	fp, err := a.Repo.CatalogFingerprint(ctx)
+	if err != nil {
+		// 只记第一次，避免库不可用时每 15 秒刷一条
+		a.mu.Lock()
+		first := !a.fpErr
+		a.fpErr = true
+		a.mu.Unlock()
+		if first {
+			log.Printf("[plus.dispatch] catalog fingerprint: %v", err)
+		}
+		return
+	}
+	a.mu.Lock()
+	changed := a.lastFp != fp
+	a.lastFp = fp
+	a.fpErr = false
+	a.mu.Unlock()
+	if !changed {
+		return
+	}
+	if a.Snap != nil {
+		a.Snap.Invalidate()
+	}
+	a.sweepOrphans(ctx)
+}
+
+// sweepOrphans 删掉账号已解绑的分组、或分组/账号已删除后留下的人工设定。
+// 多实例时只有一台动手；删到了才刷新执行层。
+func (a *AutoService) sweepOrphans(ctx context.Context) {
+	var n int64
+	ok, err := tryLock(ctx, a.DB, lockSweep, func(ctx context.Context) error {
+		var e error
+		n, e = a.Repo.DeleteOrphanManualRules(ctx)
+		return e
+	})
+	if err != nil {
+		log.Printf("[plus.dispatch] 清理失效的人工设定: %v", err)
+		return
+	}
+	if ok && n > 0 {
+		log.Printf("[plus.dispatch] 清掉 %d 条已解绑 / 已删分组留下的人工设定", n)
+		if a.Wake != nil {
+			a.Wake()
 		}
 	}
 }

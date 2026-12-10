@@ -30,10 +30,21 @@ const (
 
 // AutoConfig 自动分配
 type AutoConfig struct {
-	Enabled         bool    `json:"enabled"`          // 关掉时自动权重全部清空，没有人工设定的账号按普通份额（权重 1）分
-	Strategy        string  `json:"strategy"`         // balanced | quality | cost
-	IntervalMinutes int     `json:"interval_minutes"` // 多久重算一次
-	MaxStep         float64 `json:"max_step"`         // 每次重算，一个账号的权重最多变几倍
+	Enabled         bool             `json:"enabled"`              // 关掉时自动权重全部清空，没有人工设定的账号按普通份额（权重 1）分
+	Strategy        string           `json:"strategy"`             // balanced | quality | cost（全局默认）
+	Strategies      map[int64]string `json:"strategies,omitempty"` // 分组 ID → 策略：只覆盖这些分组，其余用 Strategy
+	IntervalMinutes int              `json:"interval_minutes"`     // 多久重算一次
+	MaxStep         float64          `json:"max_step"`             // 每次重算，一个账号的权重最多变几倍
+}
+
+// StrategyFor 一条线路用哪个策略：分组单独设了就用它，否则用全局默认。
+// 线路就是「分组 × 模型」，所以按分组覆盖即可。
+func (c AutoConfig) StrategyFor(groupID int64) string {
+	switch s := c.Strategies[groupID]; s {
+	case StrategyBalanced, StrategyQuality, StrategyCost:
+		return s
+	}
+	return c.Strategy
 }
 
 // DefaultAutoConfig 默认：均衡，10 分钟一次，每次最多变 1.5 倍
@@ -54,6 +65,20 @@ func (c *AutoConfig) Normalize() {
 	}
 	if c.MaxStep < 1.05 || c.MaxStep > 10 {
 		c.MaxStep = d.MaxStep
+	}
+	// 分组覆写：只保留认识的策略；分组 ID 无效的丢掉（保存配置时可能是手工改的 JSON）
+	for gid, s := range c.Strategies {
+		switch s {
+		case StrategyBalanced, StrategyQuality, StrategyCost:
+			if gid <= 0 {
+				delete(c.Strategies, gid)
+			}
+		default:
+			delete(c.Strategies, gid)
+		}
+	}
+	if len(c.Strategies) == 0 {
+		c.Strategies = nil
 	}
 }
 
@@ -217,13 +242,14 @@ func computeAuto(l autoLane, ev map[evKey]*evStats, rates map[int64]autoRate, pr
 		}
 	}
 
+	strat := cfg.StrategyFor(l.GroupID)
 	ds := make([]AutoDetail, n)
 	for i, id := range l.Accounts {
 		s := ev[evKey{id, l.Model}]
 		if s == nil {
 			s = &evStats{}
 		}
-		d := AutoDetail{Strategy: cfg.Strategy, Samples: round1(s.attempts)}
+		d := AutoDetail{Strategy: strat, Samples: round1(s.attempts)}
 		d.TTFTSec = shrink(s.ttftSum/1000, s.ttftW, laneTTFT)
 		// 生成时间：按线路平均长度 ÷ 自己的速度；速度的样本数按「生成了几个平均长度的回答」算
 		if laneOut > 0 && laneGen > 0 {
@@ -271,7 +297,7 @@ func computeAuto(l autoLane, ev map[evKey]*evStats, rates map[int64]autoRate, pr
 	}
 	laneWait, laneEff := wSum/float64(n), cSum/float64(n)
 	qa, cb := 1.0, 1.0
-	switch cfg.Strategy {
+	switch strat {
 	case StrategyQuality:
 		qa = 2
 	case StrategyCost:

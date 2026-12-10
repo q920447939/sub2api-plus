@@ -62,14 +62,17 @@
         <input v-model="note" class="input min-w-0 flex-1" placeholder="备注（可不填）" />
         <label class="flex items-center gap-1.5 text-sm text-gray-600 dark:text-gray-300" title="人工设定是例外：到期后这条线路回到系统按真实流量算的自动权重">
           有效期
-          <select v-model.number="expires" class="input w-28 py-1.5" data-testid="dispatch-weight-expires">
-            <option v-for="o in EXPIRES" :key="o.h" :value="o.h">{{ o.label }}</option>
-          </select>
+          <Select :model-value="expires" :options="EXPIRES.map((o) => ({ value: o.h, label: o.label }))" class="w-28" data-testid="dispatch-weight-expires" @update:model-value="setExpires" />
         </label>
       </div>
     </div>
     <template #footer>
       <div class="flex justify-end gap-3">
+        <button
+          v-if="!target?.groupId" type="button" class="btn btn-secondary mr-auto" :disabled="resetting || saving"
+          title="把这个账号在所有分组的人工设定都恢复正常（包括已经解绑的分组留下的旧设置）"
+          data-testid="dispatch-weight-reset" @click="resetAll"
+        >全部恢复正常</button>
         <button type="button" class="btn btn-secondary" @click="close">取消</button>
         <button type="button" class="btn" :class="sheet?.danger ? 'btn-danger' : 'btn-primary'" :disabled="!sheet?.changed || saving" data-testid="dispatch-weight-save" @click="trySave">
           {{ sheet?.danger ? '仍然停掉' : '保存' }}
@@ -87,6 +90,7 @@
 import { computed, ref, watch } from 'vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import Select from '@/components/common/Select.vue'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { dispatchApi, type Sheet, type SheetRow } from '../api'
@@ -112,6 +116,10 @@ const rows = ref<SheetRow[]>([])
 const origin = ref<SheetRow[]>([]) // 打开弹层时每个分组的设置：用来判断哪个分组动过
 const note = ref('')
 // 人工设定默认 7 天后到期，回到自动权重；要一直有效得特意选
+function setExpires(v: string | number | boolean | null) {
+  const n = Number(v)
+  expires.value = Number.isFinite(n) ? n : 168
+}
 const EXPIRES = [
   { h: 6, label: '6 小时' },
   { h: 24, label: '1 天' },
@@ -126,6 +134,7 @@ const saving = ref(false)
 const confirming = ref(false)
 const lockedUntil = ref<string | undefined>()
 const locking = ref(false)
+const resetting = ref(false)
 let seq = 0
 
 const shown = computed(() => (sheet.value?.groups ?? []).filter((g) => !props.target?.groupId || g.group_id === props.target.groupId))
@@ -260,8 +269,24 @@ async function toggleLock() {
   }
 }
 
-function trySave() {
-  if (sheet.value?.danger) confirming.value = true
+// 一次清掉这个账号的所有人工设定（含已经解绑的分组留下的旧设置，那些在弹层里看不到）
+async function resetAll() {
+  const t = props.target
+  if (!t || resetting.value) return
+  resetting.value = true
+  try {
+    const r = await dispatchApi.resetWeights(t.accountId)
+    appStore.showSuccess(`已全部恢复正常（${r.reset} 条设定）`)
+    emit('saved')
+    emit('close')
+  } catch (e) {
+    appStore.showError(extractApiErrorMessage(e))
+  } finally {
+    resetting.value = false
+  }
+}
+
+function trySave() {  if (sheet.value?.danger) confirming.value = true
   else void save()
 }
 
