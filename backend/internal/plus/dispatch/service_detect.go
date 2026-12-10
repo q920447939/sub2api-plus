@@ -89,6 +89,15 @@ func (s *Service) SaveConfig(ctx context.Context, cfg Config, ver int64, actor A
 	num("连续出错几次算测不了", old.FaultRuns, cfg.FaultRuns)
 	num("作品保留份数", old.WorksKeep, cfg.WorksKeep)
 	num("操作日志保留天数", old.AuditDays, cfg.AuditDays)
+	oldGate := old.Gate
+	oldGate.Normalize() // 旧配置没有 gate 字段时按默认值算，避免升级后第一次保存多出一条
+	if !oldGate.Equal(cfg.Gate) {
+		if oldGate.Enabled != cfg.Gate.Enabled {
+			lines = append(lines, "余额与 Key 失效保护："+onoff(cfg.Gate.Enabled))
+		} else {
+			lines = append(lines, "余额与 Key 失效保护参数")
+		}
+	}
 	if !cfg.SameAsChannel && mustJSONString(old.Rules) != mustJSONString(cfg.Rules) {
 		lines = append(lines, rulesDiff(old, cfg)...)
 	}
@@ -642,11 +651,24 @@ type ProbeModel struct {
 
 // ProbeSheet 检测详情
 type ProbeSheet struct {
-	Item     Item         `json:"item"`
-	Spec     TypeSpec     `json:"spec"`
-	Account  string       `json:"account"`
-	Models   []ProbeModel `json:"models"`
-	Untested []string     `json:"untested"`
+	Item     Item            `json:"item"`
+	Spec     TypeSpec        `json:"spec"`
+	Account  string          `json:"account"`
+	Models   []ProbeModel    `json:"models"`
+	Untested []ProbeUntested `json:"untested"`
+	// Declared 模型映射里声明的、Planned 启用计划里选的（新账号没有流量时页面列出来用）
+	Declared []string `json:"declared"`
+	Planned  []string `json:"planned"`
+	// Direct 能不能账号直连（不能时页面提前说明原因、禁用提交）
+	Direct    bool   `json:"direct"`
+	DirectWhy string `json:"direct_why,omitempty"`
+}
+
+// ProbeUntested 还没测过的模型；Supports 表示账号自己支不支持（不支持也能手动测，只是大概率先失败）
+type ProbeUntested struct {
+	Model    string `json:"model"`
+	Supports bool   `json:"supports"`
+	Source   string `json:"source"` // declared | planned | traffic
 }
 
 func planEvery(plans []Plan, item int64, a *CatAccount, model string) *int {
@@ -677,6 +699,100 @@ func containsID(ids []int64, id int64) bool {
 	return false
 }
 
+// probeModels 这个账号在这项检测上要看的模型：流量 ∪ 声明 ∪ 计划 ∪ 手动测过的自由模型
+func (s *Service) probeModels(st *state, a *CatAccount, itemID int64) (models []string, source map[string]string, declared, planned []string) {
+	source = map[string]string{}
+	decl := map[string]bool{}
+	for _, m := range a.Models {
+		if a.Supports(m) {
+			decl[m] = true
+		}
+	}
+	plan := map[string]bool{}
+	for _, p := range st.det.Plans {
+		if !p.Enabled || p.Platform != a.Platform || (len(p.AccountIDs) > 0 && !containsID(p.AccountIDs, a.ID)) {
+			continue
+		}
+		for _, m := range p.Models {
+			if a.Supports(m) {
+				plan[m] = true
+			}
+		}
+	}
+	seen := map[string]bool{}
+	add := func(m string) {
+		if m == "" || seen[m] {
+			return
+		}
+		seen[m] = true
+		models = append(models, m)
+		switch {
+		case decl[m]:
+			source[m] = "declared"
+		case plan[m]:
+			source[m] = "planned"
+		default:
+			source[m] = "traffic"
+		}
+	}
+	for _, m := range st.accountModels(a) {
+		add(m.Model)
+	}
+	for _, m := range a.TestedModels(st.det, itemID) {
+		add(m)
+	}
+	for m := range decl {
+		declared = append(declared, m)
+	}
+	for m := range plan {
+		planned = append(planned, m)
+	}
+	sort.Strings(declared)
+	sort.Strings(planned)
+	return models, source, declared, planned
+}
+
+// untestedModels 还没测过的模型（全部未检测批量用）
+func (s *Service) untestedModels(st *state, a *CatAccount, itemID int64) []string {
+	tested := map[string]bool{}
+	for _, m := range a.TestedModels(st.det, itemID) {
+		tested[m] = true
+	}
+	models, _, _, _ := s.probeModels(st, a, itemID)
+	out := make([]string, 0, len(models))
+	for _, m := range models {
+		if !tested[m] {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func (s *Service) probeSheet(ctx context.Context, st *state, a *CatAccount, it *Item) *ProbeSheet {
+	out := &ProbeSheet{Item: *it, Spec: s.Registry.Spec(it.Type), Account: a.Name, Models: []ProbeModel{}, Untested: []ProbeUntested{},
+		Direct: a.Direct, DirectWhy: a.DirectWhy}
+	models, source, declared, planned := s.probeModels(st, a, it.ID)
+	out.Declared, out.Planned = declared, planned
+	for _, m := range models {
+		rs := st.det.RunsFor(it.ID, a, m)
+		if len(rs) == 0 {
+			out.Untested = append(out.Untested, ProbeUntested{Model: m, Supports: a.Supports(m), Source: source[m]})
+			continue
+		}
+		if len(rs) > 12 {
+			rs = rs[:12]
+		}
+		asc := make([]Run, len(rs))
+		for i := range rs {
+			asc[len(rs)-1-i] = rs[i]
+			s.withPreview(ctx, &asc[len(rs)-1-i])
+		}
+		out.Models = append(out.Models, ProbeModel{Model: m, Verdict: st.det.VerdictFor(*it, a, m), Every: planEvery(st.det.Plans, it.ID, a, m),
+			Ignore: st.det.Ignored(it.ID, a, m), Runs: asc})
+	}
+	return out
+}
+
 func (s *Service) ProbeSheet(ctx context.Context, accountID, itemID int64) (*ProbeSheet, error) {
 	st, err := s.load(ctx)
 	if err != nil {
@@ -687,62 +803,90 @@ func (s *Service) ProbeSheet(ctx context.Context, accountID, itemID int64) (*Pro
 	if a == nil || it == nil {
 		return nil, ErrNotFound
 	}
-	out := &ProbeSheet{Item: *it, Spec: s.Registry.Spec(it.Type), Account: a.Name, Models: []ProbeModel{}, Untested: []string{}}
-	tested := map[string]bool{}
-	for _, m := range a.ModelsSeenIn(st.det, itemID) {
-		tested[m] = true
-	}
-	for _, m := range st.accountModels(a) {
-		if !tested[m.Model] {
-			if len(out.Untested) < 12 && (m.N > 0 || a.Supports(m.Model)) {
-				out.Untested = append(out.Untested, m.Model)
-			}
-			continue
-		}
-		rs := st.det.Runs(itemID, a, m.Model)
-		if len(rs) > 12 {
-			rs = rs[:12]
-		}
-		asc := make([]Run, len(rs))
-		for i := range rs {
-			asc[len(rs)-1-i] = rs[i]
-			s.withPreview(ctx, &asc[len(rs)-1-i])
-		}
-		out.Models = append(out.Models, ProbeModel{Model: m.Model, Verdict: st.det.Verdict(*it, a, m.Model), Every: planEvery(st.det.Plans, itemID, a, m.Model),
-			Ignore: st.det.Ignored(itemID, a, m.Model), Runs: asc})
-	}
-	return out, nil
+	return s.probeSheet(ctx, st, a, it), nil
 }
 
-// Retest 手动检测一次（一个或几个模型）
-func (s *Service) Retest(ctx context.Context, accountID, itemID int64, models []string, actor Actor) (int, error) {
+// RetestResult 手动检测的入队结果
+type RetestResult struct {
+	Queued    int      `json:"queued"`
+	Skipped   int      `json:"skipped"`
+	Blocked   bool     `json:"blocked,omitempty"`    // 账号不能直连：没有入队
+	DirectWhy string   `json:"direct_why,omitempty"` // 不能直连的原因（页面提前显示）
+	Models    []string `json:"models"`               // 实际处理的模型（去重、trim 之后）
+}
+
+// Retest 手动检测：可以自由输入模型、批量重复（repeat 1~5）、只测未检测的。
+// 批量（repeat>1）单事务入队、允许重复；单个仍按「同一 账号 × 模型 已在排队」去重。
+func (s *Service) Retest(ctx context.Context, accountID, itemID int64, reqModels []string, repeat int, onlyUntested bool, actor Actor) (*RetestResult, error) {
 	st, err := s.load(ctx)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	a := st.cat.Accounts[accountID]
 	it := st.det.Item(itemID)
 	if a == nil || it == nil {
-		return 0, ErrNotFound
+		return nil, ErrNotFound
 	}
-	if !a.Direct {
-		return 0, fmt.Errorf("%w：%s", ErrInvalid, a.DirectWhy)
+	models := make([]string, 0, len(reqModels))
+	seen := map[string]bool{}
+	for _, m := range reqModels {
+		m = strings.TrimSpace(m)
+		if m == "" {
+			continue
+		}
+		if len(m) > 128 {
+			return nil, fmt.Errorf("%w：模型名太长（最多 128 个字符）", ErrInvalid)
+		}
+		if !seen[m] {
+			seen[m] = true
+			models = append(models, m)
+		}
+	}
+	if onlyUntested || len(models) == 0 {
+		models = s.untestedModels(st, a, it.ID)
 	}
 	if len(models) == 0 {
-		return 0, fmt.Errorf("%w：至少选一个模型", ErrInvalid)
+		return nil, fmt.Errorf("%w：至少选一个模型", ErrInvalid)
 	}
-	n := 0
-	for _, m := range models {
-		ok, err := s.Sched.EnqueueOne(ctx, *it, a, m, &actor.ID)
+	if len(models) > 20 {
+		return nil, fmt.Errorf("%w：一次最多 20 个模型", ErrInvalid)
+	}
+	if repeat < 1 {
+		repeat = 1
+	}
+	if repeat > 5 {
+		repeat = 5
+	}
+	res := &RetestResult{Models: models}
+	if !a.Direct {
+		res.Blocked, res.DirectWhy = true, a.DirectWhy
+		return res, nil
+	}
+	if repeat > 1 {
+		n, err := s.Sched.EnqueueMany(ctx, *it, a, models, repeat, &actor.ID)
 		if err != nil {
-			return n, err
+			return nil, err
 		}
-		if ok {
-			n++
+		res.Queued = n
+	} else {
+		for _, m := range models {
+			ok, err := s.Sched.EnqueueOne(ctx, *it, a, m, &actor.ID)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				res.Queued++
+			} else {
+				res.Skipped++
+			}
 		}
 	}
-	s.audit(ctx, actor, "detect", "run", itoa(accountID), fmt.Sprintf("手动检测「%s」：%s · %s", it.Name, a.Name, strings.Join(models, "、")), nil, nil)
-	return n, nil
+	note := strings.Join(models, "、")
+	if repeat > 1 {
+		note += fmt.Sprintf("（每个 %d 次）", repeat)
+	}
+	s.audit(ctx, actor, "detect", "run", itoa(accountID), fmt.Sprintf("手动检测「%s」：%s · %s", it.Name, a.Name, note), nil, nil)
+	return res, nil
 }
 
 // SetIgnore 标为误报 / 取消误报

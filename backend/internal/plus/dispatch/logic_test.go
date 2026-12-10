@@ -23,7 +23,7 @@ func testCatalog() *Catalog {
 		for _, m := range models {
 			mm[m] = m
 		}
-		return &CatAccount{ID: id, Name: "acc" + itoa(id), Platform: "anthropic", Type: "apikey", Status: "active", Schedulable: true,
+		return &CatAccount{ID: id, Name: "acc" + itoa(id), Platform: "anthropic", Type: "apikey", Status: "active", Schedulable: true, Direct: true,
 			Groups: []int64{1}, creds: map[string]any{"model_mapping": mm}, memo: &sync.Map{}, Models: models, CredKey: "k" + itoa(id)}
 	}
 	cat := &Catalog{Accounts: map[int64]*CatAccount{10: mk(10, "a", "b"), 11: mk(11, "a")},

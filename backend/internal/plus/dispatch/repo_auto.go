@@ -272,3 +272,31 @@ func tryLock(ctx context.Context, db *sql.DB, key int64, fn func(context.Context
 	}
 	return true, tx.Commit()
 }
+
+// AllocHistoryPoint 份额历史的一个点
+type AllocHistoryPoint struct {
+	At        time.Time `json:"at"`
+	AccountID int64     `json:"account_id"`
+	Weight    float64   `json:"weight"`
+	Share     float64   `json:"share"`
+}
+
+// AllocHistory 一条线路（分组 × 模型）在不同时间点各账号的权重和份额
+func (r *Repository) AllocHistory(ctx context.Context, groupID int64, model string, since time.Time) ([]AllocHistoryPoint, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT at, account_id, weight, share FROM plus_dispatch_alloc_snap
+		WHERE group_id = $1 AND model = $2 AND at >= $3 ORDER BY at, account_id`, groupID, model, since)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []AllocHistoryPoint{}
+	for rows.Next() {
+		var p AllocHistoryPoint
+		if err := rows.Scan(&p.At, &p.AccountID, &p.Weight, &p.Share); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}

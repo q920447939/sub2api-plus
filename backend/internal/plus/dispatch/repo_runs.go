@@ -12,20 +12,21 @@ import (
 	"github.com/lib/pq"
 )
 
-const runCols = `id, plan_id, item_id, account_id, cred_key, platform, model, trigger, triggered_by, status, outcome, summary, detail,
+const runCols = `id, plan_id, item_id, account_id, cred_key, platform, model, trigger, triggered_by, batch_id, batch_index, status, outcome, summary, detail,
 	error, duration_ms, input_tokens, output_tokens, queued_at, started_at, finished_at`
 
 func scanRun(s scanner, withText bool) (Run, error) {
 	var (
-		r      Run
-		planID sql.NullInt64
-		by     sql.NullInt64
-		detail []byte
-		dur    sql.NullInt64
-		in, ou sql.NullInt64
-		st, fi sql.NullTime
+		r       Run
+		planID  sql.NullInt64
+		by      sql.NullInt64
+		batchID sql.NullInt64
+		detail  []byte
+		dur     sql.NullInt64
+		in, ou  sql.NullInt64
+		st, fi  sql.NullTime
 	)
-	dest := []any{&r.ID, &planID, &r.ItemID, &r.AccountID, &r.CredKey, &r.Platform, &r.Model, &r.Trigger, &by, &r.Status,
+	dest := []any{&r.ID, &planID, &r.ItemID, &r.AccountID, &r.CredKey, &r.Platform, &r.Model, &r.Trigger, &by, &batchID, &r.BatchIndex, &r.Status,
 		&r.Outcome, &r.Summary, &detail, &r.Error, &dur, &in, &ou, &r.QueuedAt, &st, &fi}
 	if withText {
 		dest = append(dest, &r.Prompt, &r.Reply)
@@ -38,6 +39,9 @@ func scanRun(s scanner, withText bool) (Run, error) {
 	}
 	if by.Valid {
 		r.TriggeredBy = &by.Int64
+	}
+	if batchID.Valid {
+		r.BatchID = &batchID.Int64
 	}
 	r.Detail = map[string]any{}
 	_ = json.Unmarshal(detail, &r.Detail)
@@ -70,6 +74,37 @@ func (r *Repository) Enqueue(ctx context.Context, run Run) (int64, bool, error) 
 		return 0, false, nil
 	}
 	return id, err == nil, err
+}
+
+// EnqueueBatch 手动批量检测：单事务插入一批，批内允许同一个 账号 × 模型 重复（重复测才有意义）。
+// batch_id 用行 id 的序列生成，批内用 batch_index 唯一保证不会重复插入。
+func (r *Repository) EnqueueBatch(ctx context.Context, runs []Run) ([]int64, error) {
+	if len(runs) == 0 {
+		return nil, nil
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var batch int64
+	if err := tx.QueryRowContext(ctx, `SELECT nextval(pg_get_serial_sequence('plus_dispatch_run', 'id'))`).Scan(&batch); err != nil {
+		return nil, err
+	}
+	ids := make([]int64, 0, len(runs))
+	for i := range runs {
+		var id int64
+		err := tx.QueryRowContext(ctx, `
+			INSERT INTO plus_dispatch_run (plan_id, item_id, account_id, cred_key, platform, model, trigger, triggered_by, batch_id, batch_index)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+			runs[i].PlanID, runs[i].ItemID, runs[i].AccountID, runs[i].CredKey, runs[i].Platform, runs[i].Model,
+			runs[i].Trigger, runs[i].TriggeredBy, batch, i).Scan(&id)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, tx.Commit()
 }
 
 // ClaimDuePlans 抢占到期的计划并推进下次执行时间（多实例下 SKIP LOCKED 不会重复）
@@ -120,6 +155,23 @@ func (r *Repository) CountRunning(ctx context.Context) (int, error) {
 	var n int
 	err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM plus_dispatch_run WHERE status = 'running'`).Scan(&n)
 	return n, err
+}
+
+// CountQueued 排队中的检测数（检测健康用）
+func (r *Repository) CountQueued(ctx context.Context) (int, error) {
+	var n int
+	err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM plus_dispatch_run WHERE status = 'queued'`).Scan(&n)
+	return n, err
+}
+
+// OldestQueued 最早一条排队记录的时间；没有排队时返回零值
+func (r *Repository) OldestQueued(ctx context.Context) (time.Time, error) {
+	var t sql.NullTime
+	err := r.db.QueryRowContext(ctx, `SELECT MIN(queued_at) FROM plus_dispatch_run WHERE status = 'queued'`).Scan(&t)
+	if err != nil || !t.Valid {
+		return time.Time{}, err
+	}
+	return t.Time, nil
 }
 
 func (r *Repository) FinishRun(ctx context.Context, id int64, res ExecResult, durationMs int) error {

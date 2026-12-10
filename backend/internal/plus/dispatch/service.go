@@ -19,32 +19,36 @@ type ChannelRules interface {
 
 // Service 上游调度台的用例（按关注点拆在 service_*.go）
 type Service struct {
-	Config   ConfigStore
-	Setup    SetupStore
-	Runs     RunStore
-	Ignores  IgnoreStore
-	Rules    RuleStore
-	AuditDB  AuditStore
-	Channel  ChannelRules
-	Registry *Registry
-	Planner  Planner
-	Snap     *Snapshotter
-	Detect   *DetectionLoader
-	Sched    *Scheduler
-	Library  *FingerprintLibrary
-	Preview  *Previewer
-	Guard    *runtime.Guard // 故障保护（只读，页面用）
-	Timeline TimelineStore
-	Locks    AccountLockStore // 人工锁定：账号级，到期前系统不调整
-	Snoozes  SnoozeStore      // 「已知，暂时不提醒」
-	Failures FailureStore     // 近 24 小时的主要失败原因（调度总览用）
-	Billing  *BillingService  // 上游余额和实际倍率
-	Auto     *AutoService     // 自动分配、状态落库
-	OnRules  func()           // 权重设置变了：立即刷新钩子
-	LastSeen func(ctx context.Context) map[int64]time.Time
-	lastMu   sync.Mutex
-	lastAt   time.Time
-	lastVal  map[int64]time.Time
+	Config    ConfigStore
+	Setup     SetupStore
+	Runs      RunStore
+	Ignores   IgnoreStore
+	Rules     RuleStore
+	AuditDB   AuditStore
+	Channel   ChannelRules
+	Registry  *Registry
+	Planner   Planner
+	Snap      *Snapshotter
+	Detect    *DetectionLoader
+	Sched     *Scheduler
+	Library   *FingerprintLibrary
+	Preview   *Previewer
+	Guard     *runtime.Guard  // 故障保护（只读，页面用）
+	Policy    *PolicyRegistry // 统一系统层（闸门 / 线路冷却 / 故障保护）：热路径和页面共用
+	GateLayer *AccountGate    // 余额 / Key 闸门（热路径状态在内存，页面读它）
+	Gates     GateStore       // 闸门证据 / 人工确认的读写
+	Timeline  TimelineStore
+	Locks     AccountLockStore  // 人工锁定：账号级，到期前系统不调整
+	Snoozes   SnoozeStore       // 「已知，暂时不提醒」
+	Failures  FailureStore      // 近 24 小时的主要失败原因（调度总览用）
+	History   AllocHistoryStore // 线路份额历史（自动分配写下的快照）
+	Billing   *BillingService   // 上游余额和实际倍率
+	Auto      *AutoService      // 自动分配、状态落库
+	OnRules   func()            // 权重设置变了：立即刷新钩子
+	LastSeen  func(ctx context.Context) map[int64]time.Time
+	lastMu    sync.Mutex
+	lastAt    time.Time
+	lastVal   map[int64]time.Time
 }
 
 // state 一次请求要用的只读数据

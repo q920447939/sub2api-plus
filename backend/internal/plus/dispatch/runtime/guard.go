@@ -54,6 +54,8 @@ type Guard struct {
 	now       func() time.Time
 	// OnEvent 不能阻塞（在请求路径上被调用）；为 nil 时丢弃
 	OnEvent func(Event)
+	// OnRecord 每次汇总一次调用结果后回调（成功 / 失败都回调，含原因）；不能阻塞。闸门用它看余额不足 / Key 失效。
+	OnRecord func(accountID int64, model string, failed bool, cause string)
 }
 
 // New 创建（默认配置）
@@ -177,6 +179,9 @@ func (g *Guard) Record(accountID int64, model string, failed bool, cause string)
 		for _, e := range events {
 			g.OnEvent(e)
 		}
+	}
+	if g.OnRecord != nil {
+		g.OnRecord(accountID, model, failed, cause)
 	}
 }
 

@@ -102,6 +102,26 @@ func (st *state) accountModels(a *CatAccount) []laneModel {
 			}
 		}
 	}
+	// 新账号还没有流量：映射里声明的模型、启用计划里选的模型也要列出来（0 次），才能手动检测
+	for _, m := range a.Models {
+		if a.Supports(m) {
+			if _, ok := per[m]; !ok {
+				per[m] = 0
+			}
+		}
+	}
+	for _, p := range st.det.Plans {
+		if !p.Enabled || p.Platform != a.Platform || (len(p.AccountIDs) > 0 && !containsID(p.AccountIDs, a.ID)) {
+			continue
+		}
+		for _, m := range p.Models {
+			if a.Supports(m) {
+				if _, ok := per[m]; !ok {
+					per[m] = 0
+				}
+			}
+		}
+	}
 	out := make([]laneModel, 0, len(per))
 	for m, n := range per {
 		out = append(out, laneModel{m, n})
@@ -192,6 +212,19 @@ type AccountRow struct {
 	FailReason string `json:"fail_reason,omitempty"`
 	// Billing 上游余额快用完（或已用完）时才有：列表上亮「余额不足」
 	Billing *BillingBrief `json:"billing,omitempty"`
+	// Gate 余额 / Key 闸门：明确读到用完或 Key 失效时才有，列表上亮「已停分配」
+	Gate *GateBrief `json:"gate,omitempty"`
+}
+
+// GateBrief 列表上「余额用完 · 已停分配」标签要的几个数
+type GateBrief struct {
+	Blocked    bool       `json:"blocked"`
+	Kind       string     `json:"kind"`  // balance | key
+	State      string     `json:"state"` // empty | ok
+	Acked      bool       `json:"acked,omitempty"`
+	Source     string     `json:"source,omitempty"`
+	ObservedAt *time.Time `json:"observed_at,omitempty"`
+	AckUntil   *time.Time `json:"ack_until,omitempty"`
 }
 
 // BillingBrief 列表上「余额不足」标签要的几个数
@@ -302,7 +335,8 @@ func (s *Service) Board(ctx context.Context, g Gran) (*Board, error) {
 	}
 	n := slotsFor(g, 24)
 	marks := s.marksByAccount(ctx, st.now.Add(-time.Duration(n)*time.Hour*map[Gran]time.Duration{GranHour: 1, GranDay: 24}[g]))
-	b := &Board{Now: st.now, Apply: st.cfg.Apply, Accounts: []AccountRow{}, Groups: []*CatGroup{}}
+	// 切片都初始化：没有账号 / 分组时也要是 []，前端按数组取值，null 会直接白屏
+	b := &Board{Now: st.now, Apply: st.cfg.Apply, Platforms: []PlatformSum{}, Accounts: []AccountRow{}, Groups: []*CatGroup{}}
 	plat := map[string]*PlatformSum{}
 	platAcc := map[string]map[int64]bool{}
 	used := map[int64]bool{}
@@ -329,6 +363,7 @@ func (s *Service) Board(ctx context.Context, g Gran) (*Board, error) {
 	}
 	s.attachStates(ctx, st, b.Accounts)
 	s.attachBilling(ctx, b.Accounts)
+	s.attachGate(b.Accounts)
 	for k, p := range plat {
 		p.Cols = st.cols(TFilter{Accounts: platAcc[k]})
 		b.Platforms = append(b.Platforms, *p)
@@ -390,6 +425,8 @@ type AccountDetail struct {
 	Platform string       `json:"platform"`
 	// Billing 上游余额和实际倍率（不是 API Key 账号、或还没读过时只有 account_id）
 	Billing *BillingSummary `json:"billing,omitempty"`
+	// Gate 余额 / Key 闸门（账号页余额卡上的那一行）
+	Gate *GateView `json:"gate,omitempty"`
 }
 
 // NameMap 页面上出现的账号 / 分组名字
@@ -432,7 +469,9 @@ func (s *Service) Account(ctx context.Context, id int64, g Gran) (*AccountDetail
 	one := []AccountRow{d.Account}
 	s.attachStates(ctx, st, one)
 	s.attachBilling(ctx, one)
+	s.attachGate(one)
 	d.Account = one[0]
+	d.Gate = s.gateViewAt(id, st.cfg.Gate)
 	if s.Billing != nil && a.Type == "apikey" { // 只读 API Key 账号的上游
 		if bs, err := s.Billing.Summary(ctx, id); err != nil {
 			log.Printf("[plus.dispatch] billing summary account=%d: %v", id, err)

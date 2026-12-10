@@ -49,6 +49,26 @@ func (d *Detection) Runs(itemID int64, a *CatAccount, model string) []Run {
 	return d.runs[runKeyOf(itemID, a.CredKey, model)]
 }
 
+// RunsFor 某账号某模型在某检测项上最近的记录（不要求账号支持这个模型：手动测的自由模型也要能看结果）
+func (d *Detection) RunsFor(itemID int64, a *CatAccount, model string) []Run {
+	if a == nil {
+		return nil
+	}
+	return d.runs[runKeyOf(itemID, a.CredKey, model)]
+}
+
+// TestedModels 检测记录里出现过的模型（不按 Supports 过滤：手动测的自由模型也要列出来）
+func (a *CatAccount) TestedModels(d *Detection, itemID int64) []string {
+	prefix := itoa(itemID) + "|" + a.CredKey + "|"
+	var out []string
+	for k, rs := range d.runs {
+		if len(k) > len(prefix) && k[:len(prefix)] == prefix && len(rs) > 0 {
+			out = append(out, rs[0].Model)
+		}
+	}
+	return out
+}
+
 // Verdict 结论；没测过返回 nil
 func (d *Detection) Verdict(item Item, a *CatAccount, model string) *Verdict {
 	if a == nil {
@@ -68,6 +88,20 @@ func (d *Detection) Verdict(item Item, a *CatAccount, model string) *Verdict {
 		}
 	}
 	d.memo.Store(k, v)
+	return v
+}
+
+// VerdictFor 不要求账号支持这个模型：手动输入的自由模型也按记录给结论（不进 memo，避免和正常口径混在一起）
+func (d *Detection) VerdictFor(item Item, a *CatAccount, model string) *Verdict {
+	rs := d.RunsFor(item.ID, a, model)
+	det, ok := d.reg.Get(item.Type)
+	if !ok || len(rs) == 0 {
+		return nil
+	}
+	v := det.Judge(item, rs)
+	if d.reg.Spec(item.Type).Judges {
+		v = faultVerdict(v, rs, d.fault)
+	}
 	return v
 }
 

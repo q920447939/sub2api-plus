@@ -160,12 +160,16 @@ func TestSystemLayersCannotBeMoreAggressiveThanHuman(t *testing.T) {
 	}
 }
 
-func TestLockedIgnoresSystemLayers(t *testing.T) {
+func TestLockedFreezesQualityNotAvailability(t *testing.T) {
 	now := time.Now()
 	rules := []BaseRule{{GroupID: 1, AccountID: 1, Weight: 1, LockedUntil: now.Add(time.Hour)}, {GroupID: 1, AccountID: 2, Weight: 1}}
 	p := plan(t, rules, []Layer{halfLayer{}}, cands(1, 2))
-	if p.Entries[0].Gate != Open || p.Entries[1].Gate != Block || !near(p.Share(1), 1) {
-		t.Fatalf("locked account must be untouched: %+v", p.Entries)
+	// 锁定只冻结质量 / 故障类（Factor、Cap）；闸门（可用性）照样生效
+	if p.Entries[0].Factor != 1 || p.Entries[0].Gate != Block {
+		t.Fatalf("locked account: 质量冻结、闸门照常: %+v", p.Entries)
+	}
+	if p.Entries[1].Factor != 0.5 || p.Entries[1].Gate != Block {
+		t.Fatalf("unlocked account should take the layer: %+v", p.Entries)
 	}
 	expired := plan(t, []BaseRule{{GroupID: 1, AccountID: 1, Weight: 1, LockedUntil: now.Add(-time.Minute)}}, []Layer{halfLayer{}}, cands(1))
 	if expired.Entries[0].Locked || expired.Mode != Dead {

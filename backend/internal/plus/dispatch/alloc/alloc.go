@@ -2,15 +2,16 @@
 //
 // 只有这里决定比例。执行层（hook）、调权弹层的「现在 → 预计」、调整记录、账号页用的都是同一个 Policy.Plan。
 //
-// 一个账号在线路上的结果由若干层按固定顺序叠加出来：
+// 一个账号在线路上的结果由若干层按固定顺序叠加出来（产品规则见 docs-fork/dispatch-spec.md）：
 //
-//	基准层（人）：  Weight —— 分组里几个账号之间怎么分；暂停 / 一起停掉；锁定
-//	系统层（按序）：Factor（折扣，相乘）、Cap（份额上限，取小）、Gate（闸门，往严里改）
-//	                生命周期阶段、资格、系统调整、故障保护都是系统层
-//	归一：          按 Weight × Factor 归一成份额，再按 Cap 注水
+//	基准层（人 / 自动）：Weight —— 分组里几个账号之间怎么分；零权重 / 全停；锁定
+//	系统层（按序）：     Factor（折扣，相乘）、Cap（份额上限，取小）、Gate（闸门，往严里改）
+//	                     现在只有：线路冷却 → 余额 / Key 闸门 → 故障保护
+//	                     生命周期阶段、资格、系统调整没有实现（资格已决定不做，见 spec 第 9 节）
+//	归一：              按 Weight × Factor 归一成份额，再按 Cap 注水
 //
 // 「系统可以比人更保守，不能比人更激进」由 Policy 在结构上保证：系统层改不了 Weight，Factor / Cap 只降不升，
-// Gate 只严不松，锁定的账号系统层碰不到（见 guard）。新加一层也越不过人。
+// Gate 只严不松。锁定的账号只豁免「质量 / 故障」类的层，余额 / Key 这类可用性判定照样生效（见 guard）。
 //
 // 不依赖数据库和 service 包，热路径上不分配解释信息（Notes 为 nil）。
 package alloc
@@ -60,7 +61,7 @@ type Entry struct {
 	Factor    float64 // 折扣 0–1，各系统层相乘
 	Cap       float64 // 份额上限 0–1，各系统层取小；1 = 不限
 	Gate      Gate
-	Locked    bool    // 人工锁定：系统层不起作用
+	Locked    bool    // 人工锁定：质量 / 故障类的系统层不起作用；可用性（余额 / Key）照样生效
 	Share     float64 // 归一后的份额 0–1
 	Trace     []Step  // 只在解释模式下有
 }
@@ -144,18 +145,24 @@ func (p *Policy) Plan(l Lane, cands []Candidate, explain bool) Plan {
 	return Plan{Lane: l, Entries: es, Mode: mode}
 }
 
-// guard 把系统层的改动限制在「更保守」的方向
+// Clamp 把系统层的改动限制在「更保守」的方向（组合层内部逐层钳制时用，语义同 Policy.Plan）
+func Clamp(prev, es []Entry) { guard(prev, es) }
+
+// guard 把系统层的改动限制在「更保守」的方向。
+//
+// 人工锁定的账号：质量 / 故障类（Factor、Cap）冻结在人工基准，但可用性（Gate）照常生效——
+// 余额用完、Key 失效是硬门槛，锁定了也必须停分配（docs-fork/dispatch-spec.md 第 8 节）。
 func guard(prev, es []Entry) {
 	for i := range es {
 		p := prev[i]
-		if p.Locked {
-			es[i] = p
-			continue
-		}
 		e := &es[i]
 		e.AccountID, e.Supports, e.Weight, e.Locked, e.Share = p.AccountID, p.Supports, p.Weight, p.Locked, p.Share
-		e.Factor = math.Min(clamp01(e.Factor), p.Factor)
-		e.Cap = math.Min(clamp01(e.Cap), p.Cap)
+		if p.Locked {
+			e.Factor, e.Cap = p.Factor, p.Cap
+		} else {
+			e.Factor = math.Min(clamp01(e.Factor), p.Factor)
+			e.Cap = math.Min(clamp01(e.Cap), p.Cap)
+		}
 		if e.Gate < p.Gate {
 			e.Gate = p.Gate
 		}
@@ -188,6 +195,9 @@ func (n *Notes) Add(i int, note string) {
 	}
 	n.pending[i] = append(n.pending[i], note)
 }
+
+// Layer 把刚才这一层记的话归到这一层名下（端到端策略注册表把内部各层分开记时用）
+func (n *Notes) Layer(name string) { n.layer(name) }
 
 // layer 把刚才这一层记的话归到这一层名下
 func (n *Notes) layer(name string) {

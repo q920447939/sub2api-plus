@@ -151,3 +151,28 @@ func TestAttemptSettlement(t *testing.T) {
 		t.Fatalf("got %+v", st)
 	}
 }
+
+// OnRecord 在每次结算后回调（成功 / 失败都回调，带原因），闸门用它看余额不足 / Key 失效
+func TestOnRecordCallback(t *testing.T) {
+	g, _, _ := newGuard(t)
+	var got []struct {
+		acc    int64
+		failed bool
+		cause  string
+	}
+	g.OnRecord = func(accountID int64, model string, failed bool, cause string) {
+		got = append(got, struct {
+			acc    int64
+			failed bool
+			cause  string
+		}{accountID, failed, cause})
+	}
+	a := g.Begin("r1", 10, "m")
+	g.Fail("r1", 10, Upstream{Status: 402, Message: "insufficient balance"})
+	a.End(false)
+	b := g.Begin("r2", 10, "m")
+	b.End(false)
+	if len(got) != 2 || !got[0].failed || got[0].acc != 10 || got[0].cause != CauseNoBalance || got[1].failed {
+		t.Fatalf("回调不正确：%+v", got)
+	}
+}

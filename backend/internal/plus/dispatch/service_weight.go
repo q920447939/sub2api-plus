@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
 )
@@ -394,6 +395,74 @@ func (s *Service) Restore(ctx context.Context, accountID, groupID int64, model s
 		st.groupName(groupID), ruleText(stateOf(r))), nil, nil)
 	s.rulesChanged()
 	return nil
+}
+
+// RestoreAccount 把这个账号身上的全部人工设定一次性恢复正常，含它已解绑的分组里留下的旧设定
+// （那些设置弹层里看不到，单条撤销够不着）。返回清掉了几条。
+func (s *Service) RestoreAccount(ctx context.Context, accountID int64, actor Actor) (int, error) {
+	st, err := s.load(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var mine []Rule
+	for _, r := range st.rules {
+		if r.AccountID == accountID && !r.Auto() {
+			mine = append(mine, r)
+		}
+	}
+	if len(mine) == 0 {
+		return 0, fmt.Errorf("%w：它现在没有人工设定，已经是正常的", ErrConflict)
+	}
+	next := append([]Rule(nil), st.rules...)
+	for _, r := range mine {
+		next = setRules(next, []RuleChange{{AccountID: r.AccountID, GroupID: r.GroupID, Model: r.Model}})
+	}
+	byModel := map[string][]Rule{}
+	for _, r := range mine {
+		byModel[r.Model] = append(byModel[r.Model], r)
+	}
+	models := make([]string, 0, len(byModel))
+	for m := range byModel {
+		models = append(models, m)
+	}
+	sort.Slice(models, func(i, j int) bool {
+		if (models[i] == "") != (models[j] == "") {
+			return models[i] == "" // 「全部模型」排最前
+		}
+		return models[i] < models[j]
+	})
+	l := st.lanes()
+	op := s.operator(ctx, actor)
+	var opID *int64
+	if actor.ID > 0 {
+		opID = &actor.ID
+	}
+	var lines []string
+	n := 0
+	for _, m := range models {
+		rs := byModel[m]
+		sort.Slice(rs, func(i, j int) bool { return rs[i].GroupID < rs[j].GroupID })
+		rec := Record{AccountID: accountID, Model: m, Kind: "restore", Note: "全部恢复正常", Operator: op, OperatorID: opID}
+		keys := make([]ruleKey, 0, len(rs))
+		for i := range rs {
+			r := &rs[i]
+			keys = append(keys, r.key())
+			rec.Groups = append(rec.Groups, RecordGroup{GroupID: r.GroupID, From: stateOf(r)})
+			if st.cat.Groups[r.GroupID] != nil { // 已删分组不记预计
+				rec.Predicted = append(rec.Predicted, RecordPredict{GroupID: r.GroupID,
+					Now: round1(l.GroupView(accountID, m, r.GroupID, st.rules).Pct), Next: round1(l.GroupView(accountID, m, r.GroupID, next).Pct)})
+			}
+			lines = append(lines, fmt.Sprintf("%s分组「%s」%s → 正常", modelPrefix(m), st.groupName(r.GroupID), ruleText(stateOf(r))))
+		}
+		if _, err := s.Rules.ApplyRecord(ctx, rec, keys, next, 0); err != nil {
+			return n, err
+		}
+		n += len(rs)
+	}
+	s.audit(ctx, actor, "weight", "reset", itoa(accountID),
+		fmt.Sprintf("%s：全部恢复正常（%d 条）：%s", st.accountName(accountID), n, strings.Join(lines, "；")), mine, nil)
+	s.rulesChanged()
+	return n, nil
 }
 
 // Undo 把一次调整整体恢复原样（连带改动的其他账号一起还原）

@@ -33,10 +33,11 @@ func (o attemptObserver) AttemptFailed(requestID string, accountID int64, status
 
 // ---------- 配置：随规则一起每 10 秒刷新（保存配置时立即刷新） ----------
 
-// rulesLoader 执行层的规则来源：顺带把故障保护的配置推给 Guard
+// rulesLoader 执行层的规则来源：顺带把故障保护的配置和系统层状态（闸门 / 线路冷却）推到热路径
 type rulesLoader struct {
-	repo  *Repository
-	guard *runtime.Guard
+	repo   *Repository
+	guard  *runtime.Guard
+	policy *PolicyRegistry
 }
 
 func (l rulesLoader) LoadRules(ctx context.Context) (bool, []alloc.BaseRule, error) {
@@ -45,6 +46,10 @@ func (l rulesLoader) LoadRules(ctx context.Context) (bool, []alloc.BaseRule, err
 		return false, nil, err
 	}
 	l.guard.SetConfig(cfg.Runtime) // 「最近验证过」的名单由 AutoService 每分钟刷新
+	if l.policy != nil {
+		l.policy.SetGateConfig(cfg.Gate) // 余额 / Key 闸门配置：漏了它管理端开关和 block 模式永远不生效
+		l.policy.Refresh(ctx)            // 失败保留上一次状态，不影响规则加载
+	}
 	return l.repo.LoadRules(ctx)
 }
 

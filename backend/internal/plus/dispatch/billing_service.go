@@ -17,6 +17,8 @@ type BillingService struct {
 	IsOfficial func(baseURL string) bool // 官方地址不读（不把 Key 发给官方）
 	DB         *sql.DB                   // 多个实例时用数据库锁，同一时间只有一个在读
 	Now        func() time.Time
+	// OnReading 每次成功读到余额后回调（闸门用它记证据）；不能阻塞
+	OnReading func(accountID int64, r BillingReading)
 
 	mu       sync.Mutex
 	cacheAt  time.Time
@@ -163,7 +165,18 @@ func (b *BillingService) readOne(ctx context.Context, a billingAccount, cfg Bill
 	default:
 		r.NextAt = now.Add(time.Duration(cfg.IntervalHours) * time.Hour)
 	}
-	return true, b.Store.AddBillingReading(ctx, r)
+	return true, b.save(ctx, a.ID, r)
+}
+
+// save 先落读数，再回调闸门（顺序反过来时读取失败会留下假的闸门证据）
+func (b *BillingService) save(ctx context.Context, accountID int64, r BillingReading) error {
+	if err := b.Store.AddBillingReading(ctx, r); err != nil {
+		return err
+	}
+	if b.OnReading != nil && r.Status == BillingOK && r.Balance != nil {
+		b.OnReading(accountID, r)
+	}
+	return nil
 }
 
 func (b *BillingService) claim(id int64) bool {

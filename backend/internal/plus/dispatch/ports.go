@@ -52,9 +52,13 @@ type RunStat struct {
 // RunStore 检测记录 + 队列
 type RunStore interface {
 	Enqueue(ctx context.Context, r Run) (int64, bool, error) // 同一 检测项 × 凭证 × 模型 已在排队 / 运行时不重复排
+	// EnqueueBatch 手动批量检测：单事务插入一批（允许同一 账号 × 模型 重复），返回每行 id
+	EnqueueBatch(ctx context.Context, runs []Run) ([]int64, error)
 	ClaimDuePlans(ctx context.Context, now time.Time, limit int) ([]Plan, error)
 	StartQueued(ctx context.Context, limit int) ([]Run, error)
 	CountRunning(ctx context.Context) (int, error)
+	CountQueued(ctx context.Context) (int, error)
+	OldestQueued(ctx context.Context) (time.Time, error)
 	FinishRun(ctx context.Context, id int64, res ExecResult, durationMs int) error
 	FailStale(ctx context.Context, startedBefore time.Time, msg string) (int64, error)
 	GetRun(ctx context.Context, id int64) (*Run, error)
@@ -65,6 +69,11 @@ type RunStore interface {
 	LastRunAt(ctx context.Context) (map[string]time.Time, error) // 检测项|凭证|模型 → 最近一次排队时间
 	// PruneRuns 清理检测记录：存档成功的作品每个 检测项 × 凭证 × 模型 只留最近 keepWorks 份（不看时间），其余的按时间清理
 	PruneRuns(ctx context.Context, before time.Time, keepWorks int) error
+}
+
+// AllocHistoryStore 线路份额历史（自动分配每次写库时留下的快照，用于页面画曲线）
+type AllocHistoryStore interface {
+	AllocHistory(ctx context.Context, groupID int64, model string, since time.Time) ([]AllocHistoryPoint, error)
 }
 
 // Ignore 标为误报
@@ -239,3 +248,13 @@ type AuditStore interface {
 	OperatorEmail(ctx context.Context, userID int64) string
 	PruneAudit(ctx context.Context, before time.Time) error
 }
+
+// GateStore 余额 / Key 闸门的证据和人工确认
+type GateStore interface {
+	LoadGateStates(ctx context.Context) ([]GateState, error)
+	SaveGateEvidence(ctx context.Context, ev GateEvidence) error
+	SaveGateAck(ctx context.Context, accountID int64, until time.Time, operatorID int64, operator string) error
+	DeleteGateAck(ctx context.Context, accountID int64) error
+}
+
+var _ GateStore = (*Repository)(nil)

@@ -82,15 +82,18 @@ const (
 
 // Run 一次主动检测
 type Run struct {
-	ID           int64          `json:"id"`
-	PlanID       *int64         `json:"plan_id"`
-	ItemID       int64          `json:"item_id"`
-	AccountID    int64          `json:"account_id"`
-	CredKey      string         `json:"-"`
-	Platform     string         `json:"platform"`
-	Model        string         `json:"model"`
-	Trigger      string         `json:"trigger"`
-	TriggeredBy  *int64         `json:"triggered_by,omitempty"`
+	ID          int64  `json:"id"`
+	PlanID      *int64 `json:"plan_id"`
+	ItemID      int64  `json:"item_id"`
+	AccountID   int64  `json:"account_id"`
+	CredKey     string `json:"-"`
+	Platform    string `json:"platform"`
+	Model       string `json:"model"`
+	Trigger     string `json:"trigger"`
+	TriggeredBy *int64 `json:"triggered_by,omitempty"`
+	// BatchID 手动批量检测的批次（同一批共享）；BatchIndex 批内序号
+	BatchID      *int64         `json:"batch_id,omitempty"`
+	BatchIndex   int            `json:"batch_index,omitempty"`
 	Status       RunStatus      `json:"status"`
 	Outcome      string         `json:"outcome"`
 	Summary      string         `json:"summary"`

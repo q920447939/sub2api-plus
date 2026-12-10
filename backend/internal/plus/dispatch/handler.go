@@ -31,10 +31,15 @@ func (h *Handler) Register(admin *gin.RouterGroup) {
 	g.POST("/accounts/:id/lock", h.lock)
 	g.GET("/accounts/:id/billing", h.billing)
 	g.POST("/accounts/:id/billing/read", h.billingRead)
+	g.GET("/accounts/:id/gate", h.gate)
+	g.POST("/accounts/:id/gate/ack", h.gateAck)
+	g.DELETE("/accounts/:id/gate/ack", h.gateClearAck)
+	g.POST("/accounts/:id/gate/probe", h.gateProbe)
 
 	g.GET("/weights/sheet", h.sheet)
 	g.POST("/weights/preview", h.sheetPreview)
 	g.POST("/weights", h.sheetSave)
+	g.POST("/accounts/:id/weights/reset", h.resetWeights)
 	g.GET("/changes", h.changes)
 	g.POST("/rules/restore", h.restore)
 	g.POST("/records/:id/undo", h.undo)
@@ -59,8 +64,14 @@ func (h *Handler) Register(admin *gin.RouterGroup) {
 	g.GET("/runtime", h.runtime)
 	g.GET("/timeline", h.timeline)
 	g.GET("/allocation", h.allocation)
+	g.GET("/explain", h.explain)
+	g.GET("/explain/account/:id", h.explainAccount)
+	g.GET("/explain/lane", h.explainLane)
 	g.GET("/overview", h.overview)
 	g.GET("/overview/groups/:id", h.overviewGroup)
+	g.GET("/detect/health", h.detectHealth)
+	g.GET("/accounts/:id/silence", h.silence)
+	g.GET("/allocation/history", h.allocHistory)
 }
 
 func actorOf(c *gin.Context) (Actor, bool) {
@@ -210,13 +221,15 @@ func (h *Handler) retest(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Models []string `json:"models"`
+		Models       []string `json:"models"`
+		Repeat       int      `json:"repeat"`
+		OnlyUntested bool     `json:"only_untested"`
 	}
 	if !bind(c, &req) {
 		return
 	}
-	n, err := h.S.Retest(c.Request.Context(), id, item, req.Models, actor)
-	ok(c, gin.H{"queued": n}, err)
+	res, err := h.S.Retest(c.Request.Context(), id, item, req.Models, req.Repeat, req.OnlyUntested, actor)
+	ok(c, res, err)
 }
 
 func (h *Handler) ignore(c *gin.Context) {
@@ -284,6 +297,17 @@ func (h *Handler) restore(c *gin.Context) {
 		return
 	}
 	ok(c, gin.H{}, h.S.Restore(c.Request.Context(), req.AccountID, req.GroupID, req.Model, actor))
+}
+
+// resetWeights 一键全部恢复正常（含已解绑分组里留下的旧设置）
+func (h *Handler) resetWeights(c *gin.Context) {
+	actor, okA := actorOf(c)
+	id, okI := idParam(c, "id")
+	if !okA || !okI {
+		return
+	}
+	n, err := h.S.RestoreAccount(c.Request.Context(), id, actor)
+	ok(c, gin.H{"reset": n}, err)
 }
 
 func (h *Handler) undo(c *gin.Context) {

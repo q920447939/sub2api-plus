@@ -241,6 +241,31 @@ func (s *Scheduler) EnqueuePlans(ctx context.Context, plans []Plan, trigger stri
 	return n, nil
 }
 
+// EnqueueMany 手动批量检测：每个模型重复 repeat 次（1~5），单事务入队，允许重复。
+func (s *Scheduler) EnqueueMany(ctx context.Context, item Item, a *CatAccount, models []string, repeat int, by *int64) (int, error) {
+	if repeat < 1 {
+		repeat = 1
+	}
+	if repeat > 5 {
+		repeat = 5
+	}
+	runs := make([]Run, 0, len(models)*repeat)
+	for _, m := range models {
+		for i := 0; i < repeat; i++ {
+			runs = append(runs, Run{ItemID: item.ID, AccountID: a.ID, CredKey: a.CredKey, Platform: a.Platform, Model: m,
+				Trigger: "manual", TriggeredBy: by})
+		}
+	}
+	ids, err := s.Runs.EnqueueBatch(ctx, runs)
+	if err != nil {
+		return 0, err
+	}
+	if len(ids) > 0 {
+		s.Wake()
+	}
+	return len(ids), nil
+}
+
 // EnqueueOne 手动检测一个 账号 × 模型
 func (s *Scheduler) EnqueueOne(ctx context.Context, item Item, a *CatAccount, model string, by *int64) (bool, error) {
 	_, ok, err := s.Runs.Enqueue(ctx, Run{ItemID: item.ID, AccountID: a.ID, CredKey: a.CredKey, Platform: a.Platform, Model: model,

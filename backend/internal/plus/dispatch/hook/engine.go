@@ -6,7 +6,7 @@
 //   - 粘性会话只在名单里找绑定的账号、不看 Priority → 老会话照常命中，不会被打散
 //   - 重试时上游已经把失败的账号放进排除名单 → 剩下的照样按份额排
 //   - 负载满、抢不到槽位的账号上游会跳过、取下一个最小 Priority → 满了立即按份额换下一个
-//   - 兜底排队按 Priority 排序 → 全都满了才排队，排在份额最大的账号上
+//   - 最后排队按 Priority 排序 → 全都满了才排队，排在份额最大的账号上
 //
 // 所以不再需要认「老会话」和「重试」。名单只去掉不该接的账号（全停的、故障保护暂停分配的）；
 // 零权重的账号不分份额，但留在名单最后，前面的账号都失败或被排除时才轮到它。
@@ -75,6 +75,10 @@ func (e *Engine) SetEnabled(on bool) { e.enabled.Store(on) }
 
 // Enabled 总开关状态
 func (e *Engine) Enabled() bool { return e.enabled.Load() }
+
+// OwnsAuthError 调度台开着就接管认证类失败（401 / 402 / 403）的账号判定，
+// 由闸门按证据和时效处理；总开关关着时上游照旧 SetError。
+func (e *Engine) OwnsAuthError(accountID int64) bool { return e.enabled.Load() }
 
 // Replace 整体替换人工基准（不带账号级锁定）
 func (e *Engine) Replace(rules []alloc.BaseRule) { e.ReplaceAll(rules, nil) }

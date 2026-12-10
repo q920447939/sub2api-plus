@@ -26,12 +26,14 @@ type Config struct {
 	Billing BillingConfig `json:"billing"`
 	// Auto 自动分配：按真实流量（等待时间、失败、成本）算每条线路上各账号的权重
 	Auto AutoConfig `json:"auto"`
+	// Gate 余额 / Key 闸门：明确读到余额用完或 Key 失效时停止给它分配
+	Gate GateConfig `json:"gate"`
 }
 
 func DefaultConfig() Config {
 	return Config{Detect: true, Apply: true, Concurrency: 4, FaultRuns: 3, WorksKeep: 20, AuditDays: 30,
 		SameAsChannel: true, Rules: channelstatus.DefaultRules(), Runtime: runtime.DefaultConfig(), TimelineDays: 180,
-		Billing: DefaultBillingConfig(), Auto: DefaultAutoConfig()}
+		Billing: DefaultBillingConfig(), Auto: DefaultAutoConfig(), Gate: DefaultGateConfig()}
 }
 
 func (c *Config) normalize() error {
@@ -63,6 +65,7 @@ func (c *Config) normalize() error {
 	c.Runtime.Normalize()
 	c.Billing.Normalize()
 	c.Auto.Normalize()
+	c.Gate.Normalize()
 	r := &c.Rules
 	if r.UpMin == 0 && r.WarnMin == 0 && r.MinSample == 0 {
 		*r = channelstatus.DefaultRules()

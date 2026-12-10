@@ -4,6 +4,7 @@ package dispatch
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -37,3 +38,84 @@ func TestTodoLowRateKind(t *testing.T) {
 		}
 	}
 }
+
+func plainDet() *Detection {
+	return &Detection{Items: []Item{{ID: 1, Name: "糖果题", Type: "graded", Enabled: true}},
+		runs: map[string][]Run{}, reg: NewRegistry(&GradedDetector{})}
+}
+
+// 闸门明确读到余额用完：待办要排在「调用失败多」前面，写清证据和该做什么
+func TestTodoGateEmpty(t *testing.T) {
+	now := time.Now()
+	gate := NewAccountGate()
+	gate.now = func() time.Time { return now }
+	gate.Set([]GateState{{AccountID: 10, Kind: GateKindBalance, State: GateStateEmpty, ObservedAt: now.Add(-time.Minute), Source: GateSourcePoll}})
+	s := &Service{GateLayer: gate}
+	st := &state{now: now, cat: testCatalog(), tr: testTraffic(now), det: plainDet(), snooze: map[int64]time.Time{}}
+
+	items, _ := s.todo(context.Background(), st, nil, nil)
+	if len(items) != 1 || items[0].AccountID != 10 {
+		t.Fatalf("只有被闸门拦下的账号 10 应该在待办里：%+v", items)
+	}
+	it := items[0]
+	if it.Kind != "余额用完" || it.Level != "bad" || !contains(it.Detail, "已停止给它分配") {
+		t.Fatalf("标签 / 级别 / 说明不对：%+v", it)
+	}
+}
+
+// 检测连续出错：待办里直接说「检测测不了」，带最后一次的错误
+func TestTodoDetectFault(t *testing.T) {
+	now := time.Now()
+	det := plainDet()
+	det.Plans = []Plan{{ID: 9, ItemID: 1, Platform: "anthropic", Models: []string{"a"}, IntervalMinutes: 60, Enabled: true,
+		NextRunAt: now.Add(5 * time.Minute)}}
+	det.runs["1|k11|a"] = []Run{
+		{ItemID: 1, CredKey: "k11", Model: "a", Outcome: OutcomeError, Error: "401 invalid api key", QueuedAt: now.Add(-10 * time.Minute)},
+		{ItemID: 1, CredKey: "k11", Model: "a", Outcome: OutcomeError, Error: "401 invalid api key", QueuedAt: now.Add(-20 * time.Minute)},
+		{ItemID: 1, CredKey: "k11", Model: "a", Outcome: OutcomeError, Error: "401 invalid api key", QueuedAt: now.Add(-30 * time.Minute)},
+	}
+	bad := TRow{TKey: TKey{Group: 1, Account: 11, Model: "a"}, Agg: Agg{Requests: 70}}
+	st := &state{now: now, cat: testCatalog(), tr: testTraffic(now, row(10, "a", 60), bad), det: det, snooze: map[int64]time.Time{}}
+
+	items, _ := (&Service{}).todo(context.Background(), st, nil, nil)
+	var got *TodoItem
+	for i := range items {
+		if items[i].AccountID == 11 {
+			got = &items[i]
+		}
+	}
+	if got == nil || got.Kind != "检测测不了" || got.Level != "bad" {
+		t.Fatalf("账号 11 应报「检测测不了」：%+v", items)
+	}
+	if !contains(got.Detail, "401 invalid api key") {
+		t.Fatalf("要带上最后一次的错误：%q", got.Detail)
+	}
+}
+
+// 线路被人工全停到没人能接：待办按线路列出，不只按账号
+func TestTodoDeadLane(t *testing.T) {
+	now := time.Now()
+	rules := []Rule{
+		{GroupID: 1, AccountID: 10, Model: "a", Weight: 0, Hard: true, Source: SourceManual},
+		{GroupID: 1, AccountID: 11, Model: "a", Weight: 0, Hard: true, Source: SourceManual},
+	}
+	st := &state{now: now, cat: testCatalog(), tr: testTraffic(now, row(10, "a", 50), row(11, "a", 30)), det: plainDet(),
+		rules: rules, snooze: map[int64]time.Time{}}
+	s := &Service{Policy: NewPolicy(nil, NewLaneCooldown())}
+
+	items, _ := s.todo(context.Background(), st, nil, nil)
+	var got *TodoItem
+	for i := range items {
+		if items[i].Kind == "线路没有账号可接" {
+			got = &items[i]
+		}
+	}
+	if got == nil {
+		t.Fatalf("人工全停的线路应该列出来：%+v", items)
+	}
+	if got.GroupID != 1 || got.Model != "a" || got.Level != "bad" || got.Platform != "anthropic" {
+		t.Fatalf("线路待办的字段不对：%+v", got)
+	}
+}
+
+func contains(s, sub string) bool { return strings.Contains(s, sub) }

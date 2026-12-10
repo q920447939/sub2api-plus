@@ -115,3 +115,45 @@ func TestRestoreMissingRule(t *testing.T) {
 		t.Fatalf("不能写记录：%+v", rs.applied)
 	}
 }
+
+func TestRestoreAccountResetsAll(t *testing.T) {
+	// 账号 10 在分组 1 有「全部模型」和模型 a 两条人工设定，另有一条已解绑分组 2 的旧设定；
+	// 账号 11 的自动权重不能动。
+	s, rs, au := restoreService(
+		Rule{AccountID: 10, GroupID: 1, Model: "", Weight: 0, Source: SourceManual},
+		Rule{AccountID: 10, GroupID: 1, Model: "a", Weight: 0, Source: SourceManual},
+		Rule{AccountID: 10, GroupID: 2, Model: "", Weight: 0, Source: SourceManual},
+		Rule{AccountID: 11, GroupID: 1, Model: "a", Weight: 2, Source: SourceAuto},
+	)
+	n, err := s.RestoreAccount(context.Background(), 10, restoreActor)
+	if err != nil {
+		t.Fatalf("全部恢复正常不该失败：%v", err)
+	}
+	if n != 3 {
+		t.Fatalf("应该清掉 3 条（含已解绑分组的那条），实际 %d", n)
+	}
+	if len(rs.rules) != 1 || rs.rules[0].AccountID != 11 || rs.rules[0].Source != SourceAuto {
+		t.Fatalf("只该留下账号 11 的自动权重：%+v", rs.rules)
+	}
+	if len(rs.applied) != 2 { // 按模型各写一条记录：「全部模型」+ 模型 a
+		t.Fatalf("应该按模型写 2 条记录：%+v", rs.applied)
+	}
+	for _, rec := range rs.applied {
+		if rec.Kind != "restore" || rec.Note != "全部恢复正常" || rec.AccountID != 10 {
+			t.Fatalf("记录格式不对：%+v", rec)
+		}
+	}
+	if len(au.entries) != 1 || au.entries[0].Action != "reset" {
+		t.Fatalf("应该记一条 reset 操作日志：%+v", au.entries)
+	}
+}
+
+func TestRestoreAccountNothingToReset(t *testing.T) {
+	s, rs, au := restoreService(Rule{AccountID: 11, GroupID: 1, Model: "a", Weight: 2, Source: SourceAuto})
+	if _, err := s.RestoreAccount(context.Background(), 10, restoreActor); !errors.Is(err, ErrConflict) {
+		t.Fatalf("没有人工设定应该返回 ErrConflict：%v", err)
+	}
+	if len(rs.applied) != 0 || len(au.entries) != 0 {
+		t.Fatalf("不能写记录：applied=%d audit=%d", len(rs.applied), len(au.entries))
+	}
+}
