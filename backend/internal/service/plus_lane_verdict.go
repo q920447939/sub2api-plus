@@ -22,9 +22,14 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// plusLaneCooldown 线路级故障的冷却时长。短是有意的：中转的模型目录随时会变，
-// 到期后让真实流量去试一次，通了就自动回来，不需要人工恢复。
+// plusLaneCooldown 线路级故障的冷却时长（能力缺失：404 模型不存在 / 403 模型无权限）。
+// 短是有意的：中转的模型目录随时会变，到期后让真实流量去试一次，通了就自动回来，不需要人工恢复。
 const plusLaneCooldown = 10 * time.Minute
+
+// plusNoChannelCooldown 容量缺失（503 上游分组没有可用渠道）只在调度台里记一分钟，用于排序和页面说明。
+// 这类错误上游可能几秒就恢复：写成上游的按模型限流会让选号直接跳过它，所有账号都中招时
+// 整条线路十分钟全 503，恢复也要等满十分钟。
+const plusNoChannelCooldown = time.Minute
 
 const plusLaneModelDeniedReason = "upstream_403_model_denied"
 
@@ -71,6 +76,13 @@ func (s *RateLimitService) plusCooldownLaneModel(ctx context.Context, account *A
 	}
 	key := modelRateLimitKeyForUpstreamModelNotFound(ctx, account, requestedModel)
 	if key == "" {
+		return
+	}
+	if statusCode == http.StatusServiceUnavailable {
+		// 容量缺失：只记调度台的排序冷却（选号排最后，单账号仍放行去试），不写上游的按模型限流
+		until := time.Now().Add(plusNoChannelCooldown)
+		plusNotifyLaneCooldown(account.ID, requestedModel, key, laneCooldownCode(statusCode), statusCode, until)
+		slog.Info("plus_lane_no_channel_cooldown", "account_id", account.ID, "model", key, "until", until)
 		return
 	}
 	reason := plusLaneModelDeniedReason

@@ -8,6 +8,7 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 )
 
 func TestPlusUpstreamErrorFields(t *testing.T) {
@@ -63,13 +64,33 @@ func TestPlusNoChannelSkipsPenalty(t *testing.T) {
 	svc := &RateLimitService{accountRepo: repo}
 	account := &Account{ID: 501, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true}
 
-	got := svc.plusNoChannelSkipsPenalty(context.Background(), account, http.StatusServiceUnavailable,
+	// 2026-12-11 定：503 容量缺失只记调度台的排序冷却（60 秒），不写上游按模型限流——
+	// 写进去选号会直接跳过它，所有账号都中招时整条线路十分钟全 503。
+	type notice struct {
+		model, upstreamModel, code string
+		status                     int
+		until                      time.Time
+	}
+	var got []notice
+	SetPlusLaneCooldownObserver(func(_ int64, model, upstreamModel, code string, status int, until time.Time) {
+		got = append(got, notice{model, upstreamModel, code, status, until})
+	})
+	defer SetPlusLaneCooldownObserver(nil)
+
+	start := time.Now()
+	ok := svc.plusNoChannelSkipsPenalty(context.Background(), account, http.StatusServiceUnavailable,
 		[]byte(`{"error":{"message":"no available channel for this group","type":"api_error"}}`), "e2e-503")
-	if !got {
+	if !ok {
 		t.Fatal("503 分组无渠道应按线路级处理")
 	}
-	if len(repo.modelRateLimitCalls) != 1 || repo.modelRateLimitCalls[0].scope != "e2e-503" {
-		t.Fatalf("应写一条线路冷却，实际 %+v", repo.modelRateLimitCalls)
+	if len(repo.modelRateLimitCalls) != 0 {
+		t.Fatalf("503 不应写上游按模型限流（会让选号直接跳过）：%+v", repo.modelRateLimitCalls)
+	}
+	if len(got) != 1 || got[0].model != "e2e-503" || got[0].code != "no_channel" || got[0].status != http.StatusServiceUnavailable {
+		t.Fatalf("应在调度台记一条 no_channel 冷却：%+v", got)
+	}
+	if d := got[0].until.Sub(start); d < 50*time.Second || d > 70*time.Second {
+		t.Fatalf("冷却应该是 60 秒（上游可能几秒就恢复），实际 %s", d)
 	}
 
 	// 普通 503 不算线路级，仍走账号级规则
