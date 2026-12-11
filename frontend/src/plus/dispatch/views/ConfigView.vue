@@ -86,12 +86,9 @@
             <Select :model-value="au.strategy" :options="AUTO_STRATEGY_OPTIONS" class="w-40" data-testid="dispatch-config-strategy" @update:model-value="setAutoStrategy" />
           </Row>
           <Row label="分组策略">
-            <div class="flex flex-wrap items-center justify-end gap-2" data-testid="dispatch-config-group-strategy">
-              <span v-for="g in groupStrategyRows" :key="g.id" class="inline-flex items-center gap-1.5">
-                <span class="text-xs text-gray-500">{{ g.name }}</span>
-                <Select :model-value="au.strategies?.[String(g.id)] ?? ''" :options="GROUP_STRATEGY_OPTIONS" class="w-36" @update:model-value="setGroupStrategy(g.id, $event)" />
-              </span>
-              <Select v-if="addableGroups.length" :model-value="0" :options="addableGroupOptions" class="w-40" placeholder="加一个分组…" @update:model-value="addGroupStrategy" />
+            <div class="flex min-w-0 items-center justify-end gap-3" data-testid="dispatch-config-group-strategy">
+              <span class="min-w-0 truncate text-sm text-gray-600 dark:text-dark-200" :title="groupStrategySummary">{{ groupStrategySummary }}</span>
+              <button type="button" class="btn btn-secondary btn-sm shrink-0" data-testid="dispatch-config-group-strategy-edit" @click="strategyDialog = true">设置…</button>
             </div>
           </Row>
           <Row label="重算">每 <NumInput :value="au.interval_minutes" @change="setAuto({ interval_minutes: $event })" /> 分钟按近 24 小时的真实流量重算一次；每次一个账号的权重最多变 <NumInput :value="au.max_step" @change="setAuto({ max_step: $event })" /> 倍</Row>
@@ -176,6 +173,7 @@
         </div>
       </template>
     </div>
+    <GroupStrategyDialog :show="strategyDialog" :groups="groups" :strategies="au.strategies ?? {}" :global="au.strategy" @close="strategyDialog = false" @save="saveGroupStrategies" />
     <ItemDialog :show="editing" :source="source" :meta="meta" @close="editing = false" @saved="load" />
     <ConfirmDialog
       :show="!!removing" title="删除检测项" danger confirm-text="删除"
@@ -197,6 +195,8 @@ import { STATUS_ORDER } from '@/plus/channelstatus/status'
 import { dispatchApi, type Attribution, type AutoConfig, type AutoStrategy, type BillingConfig, type Config, type ConfigView, type DetectHealth, type GateConfig, type HealthRules, type ItemView, type Meta, type Plan, type RuntimeConfig } from '../api'
 import ItemDialog from '../shared/ItemDialog.vue'
 import { STATUS_META, everyText, num, platformName, someNames, tok } from '../shared/format'
+import { STRATEGY_TEXT } from '../shared/laneText'
+import GroupStrategyDialog from '../shared/GroupStrategyDialog.vue'
 
 // 设置行：左边粗体标签，右边内容
 const Row = defineComponent({
@@ -325,28 +325,15 @@ function setAutoStrategy(v: string | number | boolean | null) {
   const s = v === 'quality' || v === 'cost' ? v : 'balanced'
   setAuto({ strategy: s as AutoStrategy })
 }
-// 分组策略：只列出已经单独设过的分组；'' = 继承全局
-const GROUP_STRATEGY_OPTIONS = [
-  { value: '', label: '继承全局' },
-  { value: 'balanced', label: '均衡' },
-  { value: 'quality', label: '质量优先' },
-  { value: 'cost', label: '成本优先' }
-]
-const nameOfGroup = (id: number) => groups.value.find((g) => g.id === id)?.name ?? `分组 ${id}`
-const groupStrategyRows = computed(() =>
-  Object.keys(au.value.strategies ?? {}).map((k) => ({ id: Number(k), name: nameOfGroup(Number(k)) }))
-)
-const addableGroups = computed(() => groups.value.filter((g) => !(au.value.strategies ?? {})[String(g.id)]))
-const addableGroupOptions = computed(() => addableGroups.value.map((g) => ({ value: g.id, label: g.name })))
-function setGroupStrategy(id: number, v: string | number | boolean | null) {
-  const next = { ...(au.value.strategies ?? {}) }
-  if (v === 'quality' || v === 'cost' || v === 'balanced') next[String(id)] = v
-  else delete next[String(id)]
-  setAuto({ strategies: Object.keys(next).length ? next : undefined })
-}
-function addGroupStrategy(v: string | number | boolean | null) {
-  const id = Number(v)
-  if (id > 0) setGroupStrategy(id, au.value.strategy)
+// 分组策略：弹层里改，点「保存」才生效；这里只读展示。已删分组留下的旧键不显示
+const strategyDialog = ref(false)
+const groupStrategySummary = computed(() => {
+  const m = au.value.strategies ?? {}
+  const rows = groups.value.filter((g) => m[String(g.id)]).map((g) => `${g.name}：${STRATEGY_TEXT[m[String(g.id)]!]}`)
+  return rows.length ? rows.join('、') : `都继承全局（${STRATEGY_TEXT[au.value.strategy]}）`
+})
+function saveGroupStrategies(next?: Record<string, AutoStrategy>) {
+  setAuto({ strategies: next })
 }
 function setBilling(patch: Partial<BillingConfig>) {
   void saveCfg({ billing: { ...cfg.value!.config.billing, ...patch } })

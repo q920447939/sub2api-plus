@@ -52,7 +52,7 @@ describe('ProbeDialog · 新账号手动检测', () => {
     retest.mockResolvedValue({ queued: 1, skipped: 0, models: ['gpt-5.2'] })
   })
 
-  it('没有检测记录时列出声明 / 计划里的模型，点一个就能测', async () => {
+  it('没有检测记录时列出声明 / 计划里的模型：点一下只选中，再点「检测选中」才发请求', async () => {
     probe.mockResolvedValue(sheet())
     const w = mountDialog()
     await flushPromises()
@@ -60,8 +60,24 @@ describe('ProbeDialog · 新账号手动检测', () => {
     expect(w.text()).toContain('全部未检测 ×2')
     const chips = w.findAll('[data-testid="dispatch-probe-untested"]')
     expect(chips).toHaveLength(2)
+    // 点一下不会直接测（防误触），先选中
     await chips[0].trigger('click')
-    expect(retest).toHaveBeenCalledWith(10, 1, ['gpt-5.2'], 1, false)
+    expect(retest).not.toHaveBeenCalled()
+    await chips[1].trigger('click')
+    expect(w.text()).toContain('检测选中 ×2')
+    await w.find('[data-testid="dispatch-probe-picked-run"]').trigger('click')
+    expect(retest).toHaveBeenCalledWith(10, 1, ['gpt-5.2', 'claude-opus-5-5'], 1, false)
+  })
+
+  it('再点一下取消选中，全部取消后不再显示「检测选中」', async () => {
+    probe.mockResolvedValue(sheet())
+    const w = mountDialog()
+    await flushPromises()
+    const chips = w.findAll('[data-testid="dispatch-probe-untested"]')
+    await chips[0].trigger('click')
+    expect(w.find('[data-testid="dispatch-probe-picked-run"]').exists()).toBe(true)
+    await chips[0].trigger('click')
+    expect(w.find('[data-testid="dispatch-probe-picked-run"]').exists()).toBe(false)
   })
 
   it('可以输入任意模型名手动检测', async () => {

@@ -19,10 +19,13 @@
               全部未检测 ×{{ data.untested.length }}
             </button>
           </template>
+          <button v-if="picked.length" type="button" class="btn btn-primary btn-sm" :disabled="busy || !data.direct" data-testid="dispatch-probe-picked-run" @click="runPicked">
+            检测选中 ×{{ picked.length }}
+          </button>
         </div>
         <div v-if="!data.direct" class="mt-1.5 text-xs text-amber-600" data-testid="dispatch-probe-direct">不能手动检测：{{ data.direct_why }}</div>
         <div v-else-if="!data.models.length" class="mt-1.5 text-xs text-gray-500" data-testid="dispatch-probe-empty">
-          还没有检测记录。<template v-if="data.untested.length">下面列出了账号声明 / 计划里选的模型，点一个就能测；也可以输入其他模型名。</template>
+          还没有检测记录。<template v-if="data.untested.length">下面列出了账号声明 / 计划里选的模型，点一下选中，再点「检测选中」；也可以输入其他模型名。</template>
         </div>
       </div>
 
@@ -53,16 +56,16 @@
         <div class="mt-5 flex flex-wrap items-baseline gap-x-2 text-xs text-gray-400">
           没测过的模型
           <span class="text-gray-300 dark:text-dark-600">·</span>
-          <span>点一个就测；带「声明」的是模型映射里写的，带「计划」的是检测计划里选的</span>
+          <span>点一下选中（可多选），再点上面的「检测选中」；带「声明」的是模型映射里写的，带「计划」的是检测计划里选的</span>
         </div>
         <div class="mt-2 flex flex-wrap gap-1.5" data-testid="dispatch-probe-untested-list">
           <button
             v-for="m in data.untested" :key="m.model" type="button"
-            class="rounded-lg bg-gray-100 px-3 py-1 font-mono text-xs hover:bg-gray-200 disabled:opacity-50 dark:bg-dark-700 dark:hover:bg-dark-600"
-            :class="m.supports ? '' : 'text-amber-700 dark:text-amber-300'"
-            :title="m.supports ? SOURCE_TEXT[m.source] : `${SOURCE_TEXT[m.source]}；账号自己没声明支持这个模型，测了大概率失败`"
-            :disabled="busy || !data.direct" data-testid="dispatch-probe-untested" @click="retest([m.model])"
-          >{{ m.model }}<span class="ml-1 text-[10px] text-gray-400">{{ SOURCE_TEXT[m.source] }}</span></button>
+            class="rounded-lg px-3 py-1 font-mono text-xs disabled:opacity-50"
+            :class="[picked.includes(m.model) ? 'bg-primary-600 text-white hover:bg-primary-700' : 'bg-gray-100 hover:bg-gray-200 dark:bg-dark-700 dark:hover:bg-dark-600', !m.supports && !picked.includes(m.model) ? 'text-amber-700 dark:text-amber-300' : '']"
+            :title="m.supports ? `${SOURCE_TEXT[m.source]}；点一下选中，再点「检测选中」` : `${SOURCE_TEXT[m.source]}；账号自己没声明支持这个模型，测了大概率失败。点一下选中，再点「检测选中」`"
+            :disabled="busy || !data.direct" data-testid="dispatch-probe-untested" @click="togglePick(m.model)"
+          >{{ m.model }}<span class="ml-1 text-[10px]" :class="picked.includes(m.model) ? 'text-white/70' : 'text-gray-400'">{{ SOURCE_TEXT[m.source] }}</span></button>
         </div>
       </template>
     </div>
@@ -89,6 +92,19 @@ const busy = ref(false)
 const sel = reactive<Record<string, number>>({})
 const free = ref('')
 const repeat = ref(1)
+// 未检测模型：先选中再点「检测选中」，点一下就发请求容易被误触
+const picked = ref<string[]>([])
+function togglePick(model: string) {
+  picked.value = picked.value.includes(model) ? picked.value.filter((m) => m !== model) : [...picked.value, model]
+}
+async function runPicked() {
+  const models = [...picked.value]
+  const ok = await retest(models)
+  if (!ok) return
+  picked.value = []
+  void load()
+  emit('changed')
+}
 const REPEAT_OPTIONS = [1, 2, 3, 4, 5].map((n) => ({ value: n, label: String(n) }))
 function setRepeat(v: string | number | boolean | null) {
   const n = Number(v)
@@ -116,6 +132,7 @@ watch(
     error.value = ''
     free.value = ''
     repeat.value = 1
+    picked.value = []
     Object.keys(sel).forEach((k) => delete sel[k])
     void load()
   },

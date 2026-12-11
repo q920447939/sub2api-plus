@@ -8,7 +8,7 @@
         <span v-else-if="target.accountId">{{ aname }}</span>
         <span class="flex-1" />
         <button type="button" class="btn btn-secondary btn-sm" :disabled="loading" data-testid="dispatch-explain-refresh" @click="load">刷新</button>
-        <router-link v-if="link" :to="link" class="text-sm text-primary-600 hover:underline" @click="emit('close')">在调度依据页打开 ›</router-link>
+        <router-link v-if="link" :to="link" class="text-sm text-primary-600 hover:underline" @click="emit('close')">在调度诊断页打开 ›</router-link>
       </div>
       <ExplainTable :view="view" :error="error" />
     </div>

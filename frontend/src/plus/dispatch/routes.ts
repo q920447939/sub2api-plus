@@ -18,7 +18,7 @@ export const plusDispatchRoutes: RouteRecordRaw[] = [
   admin('board', 'PlusDispatchBoard', '上游账号', () => import('./views/BoardView.vue')),
   admin('account/:id', 'PlusDispatchAccount', '账号详情', () => import('./views/AccountView.vue'), 'board'),
   admin('records', 'PlusDispatchRecords', '调度记录', () => import('./views/RecordsView.vue')),
-  admin('explain', 'PlusDispatchExplain', '调度依据', () => import('./views/ExplainView.vue')),
+  admin('explain', 'PlusDispatchExplain', '调度诊断', () => import('./views/ExplainView.vue')),
   // 旧地址（书签、站内链接）：流量分配、自动处置已并入调度总览、分组页和调度记录
   { path: `${DISPATCH_BASE}/allocation`, redirect: `${DISPATCH_BASE}/overview` },
   { path: `${DISPATCH_BASE}/changes`, redirect: `${DISPATCH_BASE}/records` },
