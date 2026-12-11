@@ -50,6 +50,14 @@ func Register(db *sql.DB, v1, admin *gin.RouterGroup) {
 	// 系统层收敛到一个注册表：闸门 → 线路冷却 → 故障保护，页面预计和执行层用同一个对象。
 	cooldown := NewLaneCooldown()
 	gate := NewAccountGate()
+	// 凭证（地址 / Key）换了：旧 Key / 旧上游账号留下的余额与 Key 结论不再适用。
+	// 只清内存会被 Refresh 从库里装回来，落库那一行一起删。
+	auto.OnCredChanged = func(ctx context.Context, accountID int64) {
+		gate.Reset(accountID)
+		if err := repo.DeleteGateEvidence(ctx, accountID); err != nil {
+			log.Printf("[plus.dispatch] 清掉账号 %d 的闸门证据: %v", accountID, err)
+		}
+	}
 	policy := NewPolicy(guard, cooldown, gate)
 	policy.Repo = repo // Refresh 读库：线路冷却、闸门状态；不赋值时 Refresh 第一行就返回，重启 / 多实例同步全部失效
 	cooldownLog := newCooldownWriter(cooldown, repo)

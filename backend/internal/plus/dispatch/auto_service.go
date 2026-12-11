@@ -50,6 +50,10 @@ type AutoService struct {
 	Billing *BillingService
 	Config  func(ctx context.Context) Config
 	Wake    func() // 自动权重写好以后立即刷新执行层
+	// OnCredChanged 账号的地址 / Key 变了：故障保护之外，闸门（余额 / Key）的旧证据也要清掉。
+	// 旧 Key 的耗尽结论对新 Key 不成立；不清的话它会被排到最后（block 模式直接不接）直到证据过期。
+	// 只清内存不够：多实例每 10 秒从库里装回，落库那一行必须一起删。
+	OnCredChanged func(ctx context.Context, accountID int64)
 
 	mu       sync.Mutex
 	written  map[[2]any]string // 上次写进库的故障保护状态（账号, 模型 → JSON）
@@ -217,7 +221,10 @@ func (a *AutoService) syncProven(ctx context.Context) {
 	}
 	for _, id := range changed {
 		a.Guard.ResetAccount(id)
-		log.Printf("[plus.dispatch] 账号 %d 的地址或 Key 变了：清掉它的故障保护状态，重新验证", id)
+		if a.OnCredChanged != nil {
+			a.OnCredChanged(ctx, id)
+		}
+		log.Printf("[plus.dispatch] 账号 %d 的地址或 Key 变了：清掉它的故障保护状态和闸门证据，重新验证", id)
 	}
 	// 目录驱动清理：模型从映射里删了、账号删了，对应的故障保护状态立即消失（页面不再有僵尸标签）。
 	// 内存删掉以后，下一次 FlushGuard 会发现 written 里有、当前导出没有，数据库的行随之删除。

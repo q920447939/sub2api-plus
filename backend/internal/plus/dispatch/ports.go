@@ -253,6 +253,7 @@ type AuditStore interface {
 type GateStore interface {
 	LoadGateStates(ctx context.Context) ([]GateState, error)
 	SaveGateEvidence(ctx context.Context, ev GateEvidence) error
+	DeleteGateEvidence(ctx context.Context, accountID int64) error
 	SaveGateAck(ctx context.Context, accountID int64, until time.Time, operatorID int64, operator string) error
 	DeleteGateAck(ctx context.Context, accountID int64) error
 }

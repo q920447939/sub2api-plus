@@ -84,3 +84,34 @@ func TestGateAckRestoresAndNewEvidenceOverrides(t *testing.T) {
 		t.Fatalf("取消确认应该从库里删掉")
 	}
 }
+
+// 凭证（地址 / Key）换了：旧 Key / 旧上游账号的耗尽证据和窗口计数必须一起清掉。
+// 不清的话新 Key 一开始就被排到最后（「完全不分配」时直接不接），要等证据过期才可能恢复。
+func TestAccountGateResetForgetsOldCredential(t *testing.T) {
+	now := time.Now()
+	g := NewAccountGate()
+	g.now = func() time.Time { return now }
+	g.Set([]GateState{
+		{AccountID: 1, Kind: GateKindBalance, State: GateStateEmpty, ObservedAt: now.Add(-time.Minute), Source: GateSourcePoll},
+		{AccountID: 2, Kind: GateKindKey, State: GateStateEmpty, ObservedAt: now.Add(-time.Minute), Source: GateSourceHot},
+	})
+	// 账号 1 还有一次没到阈值的 Key 鉴权失败：换 Key 后这段计数也不能带过去
+	g.Observe(1, true, "鉴权失败")
+
+	g.Reset(1)
+	g.Reset(99) // 没有证据的账号，不能出事
+	g.Reset(0)
+
+	if st, ok := g.State(1); ok {
+		t.Fatalf("换 Key 后旧证据应该清掉：%+v", st)
+	}
+	if st, ok := g.State(2); !ok || st.State != GateStateEmpty {
+		t.Fatalf("别的账号的证据不应受影响：%+v", st)
+	}
+	g.hitsMu.Lock()
+	n := len(g.hits)
+	g.hitsMu.Unlock()
+	if n != 0 {
+		t.Fatalf("账号 1 的窗口计数也应该清掉，还剩 %d 条", n)
+	}
+}

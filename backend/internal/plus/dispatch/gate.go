@@ -241,6 +241,33 @@ func (g *AccountGate) ClearAck(accountID int64) {
 	g.put(st)
 }
 
+// Reset 凭证（地址 / Key）变了：旧 Key / 旧上游账号留下的耗尽证据不再适用，清掉这个账号的证据和窗口计数。
+// 不 emit：库里的那行由调用方删除，其他实例下一次 Refresh 会跟着清掉。
+func (g *AccountGate) Reset(accountID int64) {
+	if g == nil || accountID <= 0 {
+		return
+	}
+	g.writeMu.Lock()
+	old := g.States()
+	if _, ok := old[accountID]; ok {
+		m := make(map[int64]GateState, len(old))
+		for k, v := range old {
+			if k != accountID {
+				m[k] = v
+			}
+		}
+		g.states.Store(&m)
+	}
+	g.writeMu.Unlock()
+	g.hitsMu.Lock()
+	for k := range g.hits {
+		if k.Account == accountID {
+			delete(g.hits, k)
+		}
+	}
+	g.hitsMu.Unlock()
+}
+
 // Apply 被闸门拦下的账号不参与份额（默认排到最后，block 模式不接）。
 //
 // 锁定不豁免可用性：余额用完 / Key 失效是硬门槛，锁定了也照样停分配（docs-fork/dispatch-spec.md 第 8 节）。

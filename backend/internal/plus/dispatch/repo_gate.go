@@ -105,6 +105,12 @@ func (r *Repository) DeleteGateAck(ctx context.Context, accountID int64) error {
 	return err
 }
 
+// DeleteGateEvidence 删掉一个账号的耗尽证据（凭证换了：旧 Key / 旧上游账号的结论不再适用）
+func (r *Repository) DeleteGateEvidence(ctx context.Context, accountID int64) error {
+	_, err := r.db.ExecContext(ctx, `DELETE FROM plus_dispatch_gate WHERE account_id = $1`, accountID)
+	return err
+}
+
 func gateKindOr(kind string) string {
 	if kind == GateKindKey {
 		return GateKindKey
