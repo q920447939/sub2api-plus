@@ -81,6 +81,10 @@ type GroupDetail struct {
 	Lanes    []GroupLane    `json:"lanes"`
 	Manual   []ActiveRule   `json:"manual"` // 这个分组里的人工设定（不含初始基线）
 	Names    NameMap        `json:"names"`
+	// Strategy 这个分组生效的自动权重策略（balanced / quality / cost）；空 = 自动分配关着
+	Strategy string `json:"strategy,omitempty"`
+	// StrategyInherited true = 没单独设，用的是全局默认（页面上写「继承全局」）
+	StrategyInherited bool `json:"strategy_inherited,omitempty"`
 }
 
 // GroupDetail 近 24 小时的分组页
@@ -148,6 +152,10 @@ func (s *Service) groupDetailOf(st *state, groupID int64) (*GroupDetail, error) 
 	}
 
 	out := &GroupDetail{Apply: st.cfg.Apply, AsOf: st.now, Accounts: []GroupAccount{}, Lanes: []GroupLane{}, Names: st.names()}
+	if st.cfg.Auto.Enabled {
+		out.Strategy = st.cfg.Auto.StrategyFor(groupID)
+		out.StrategyInherited = st.cfg.Auto.Strategies[groupID] == ""
+	}
 	out.Group = OverviewGroup{ID: groupID, Name: g.Name, Platform: g.Platform}
 	for _, id := range g.Accounts {
 		if a := st.cat.Accounts[id]; a != nil && a.Serving() {

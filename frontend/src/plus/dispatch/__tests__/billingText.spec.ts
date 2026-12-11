@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { hoursText, rateText, urgent, usd } from '../shared/billingText'
+import { hoursText, rateText, readToast, urgent, usd } from '../shared/billingText'
 
 describe('上游余额的说法', () => {
   it('金额：100 美元以上不写小数', () => {
@@ -26,5 +26,16 @@ describe('上游余额的说法', () => {
     expect(urgent({ empty: true })).toBe(true)
     expect(urgent({ hours_left: 5 })).toBe(true)
     expect(urgent({ hours_left: 20 })).toBe(false)
+  })
+
+  it('读取余额的结果如实说：读到才算成功，失败和没去读都不报成功', () => {
+    expect(readToast({ status: 'ok' })).toEqual({ kind: 'success', text: '已读取上游余额' })
+    const failed = readToast({ status: 'failed', message: '上游拒绝了这个 Key（HTTP 401）' })
+    expect(failed.kind).toBe('warning')
+    expect(failed.text).toContain('HTTP 401')
+    const skipped = readToast({ status: 'skipped', message: '上游不是 Sub2API 或 New API，读不了余额' })
+    expect(skipped.kind).toBe('info')
+    expect(skipped.text).toContain('读不了余额')
+    expect(readToast({ status: 'failed' }).text).toContain('读取失败')
   })
 })

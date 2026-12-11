@@ -130,7 +130,7 @@
             <tbody>
               <template v-for="g in d.groups" :key="g.group_id">
                 <tr class="cursor-pointer" :class="openGroups.has(g.group_id) ? 'bg-gray-50 dark:bg-dark-800' : ''" data-testid="dispatch-account-group" @click="toggleGroup(g.group_id)">
-                  <td class="whitespace-nowrap font-semibold"><span class="mr-1.5 inline-block text-gray-400 transition-transform" :class="openGroups.has(g.group_id) ? 'rotate-90' : ''">›</span>{{ g.name }}</td>
+                  <td class="whitespace-nowrap font-semibold"><span class="mr-1.5 inline-block text-gray-400 transition-transform" :class="openGroups.has(g.group_id) ? 'rotate-90' : ''">›</span>{{ g.name }}<div v-if="strategiesDiffer && g.strategy" class="text-xs font-normal text-gray-500" data-testid="dispatch-account-group-strategy">这个分组的份额按{{ stratText(g.strategy) }}算</div></td>
                   <td class="min-w-[200px]"><StatusBar :bars="g.bars" fixed /></td>
                   <td class="whitespace-nowrap tabular-nums">{{ num(g.ok + g.fail) }} 次 · <b :class="rateTone(okRate(g.ok, g.fail))">{{ rateText(okRate(g.ok, g.fail)) }}</b></td>
                   <td class="whitespace-nowrap tabular-nums" :title="ACTUAL_TIP"><b>{{ shareText(g.target) }}</b> <span class="text-gray-400">/</span> {{ shareText(g.actual) }}<div class="text-xs text-gray-400">24 小时 {{ shareText(g.actual_24h) }}</div></td>
@@ -225,10 +225,10 @@ import Tag from '../shared/Tag.vue'
 import Tags from '../shared/Tags.vue'
 import WeightDialog, { type WeightTarget } from '../shared/WeightDialog.vue'
 import { STATE_META } from '../shared/stateMeta'
-import { ACTUAL_TIP, autoText, autoTip, expiresText, sourceText, sourceTip, whyText } from '../shared/laneText'
+import { ACTUAL_TIP, STRATEGY_TEXT, autoText, autoTip, expiresText, sourceText, sourceTip, whyText } from '../shared/laneText'
 import { okRate, rateText, rateTone, shareText, weightText } from '../shared/rate'
 import { LV, STATUS_META, dt, flowText, lastText, num, pct1, platformName, times, tok } from '../shared/format'
-import { KIND_TEXT, hoursText, rateText as bRate, urgent, usd } from '../shared/billingText'
+import { KIND_TEXT, hoursText, rateText as bRate, readToast, urgent, usd } from '../shared/billingText'
 
 const GRANS = [{ v: 'hour' as const, n: '按小时' }, { v: 'day' as const, n: '按天' }]
 const HIST_DAYS = [7, 30, 180] as const
@@ -288,7 +288,7 @@ async function probeGate() {
   try {
     d.value!.gate = await dispatchApi.gateProbe(id.value)
     d.value!.billing = await dispatchApi.billing(id.value)
-    appStore.showSuccess('已读取上游余额')
+    toastReading(d.value!.billing)
   } catch (e) {
     appStore.showError(extractApiErrorMessage(e))
   } finally {
@@ -353,7 +353,7 @@ async function readBilling() {
   reading.value = true
   try {
     d.value.billing = await dispatchApi.billingRead(id.value)
-    appStore.showSuccess('已读取上游余额')
+    toastReading(d.value.billing)
   } catch (e) {
     appStore.showError(extractApiErrorMessage(e))
   } finally {
@@ -365,6 +365,19 @@ const id = computed(() => Number(route.params.id))
 const a = computed(() => d.value!.account)
 const c = computed(() => d.value!.account.cols)
 const gname = (gid: number) => d.value?.names.groups[String(gid)] ?? `#${gid}`
+// 读余额的结果如实说：读失败 / 没去读不能让页面显示「已读取」
+function toastReading(b: { status?: string; message?: string }) {
+  const t = readToast(b)
+  if (t.kind === 'success') appStore.showSuccess(t.text)
+  else if (t.kind === 'warning') appStore.showWarning(t.text)
+  else appStore.showInfo(t.text)
+}
+// 这个账号所在的几个分组策略不同时，分组名下面写清这个分组按哪个策略算（一样就不啰嗦）
+const stratText = (v?: GroupRow['strategy']) => (v ? STRATEGY_TEXT[v] : '')
+const strategiesDiffer = computed(() => {
+  const set = new Set((d.value?.groups ?? []).map((g) => g.strategy ?? ''))
+  return set.size > 1
+})
 // 零流量：显示范围内的请求条全为 0（新账号、停用后一直没请求、或者全被系统层拦下）
 const noTraffic = computed(() => {
   const v = d.value

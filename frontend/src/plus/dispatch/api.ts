@@ -210,6 +210,10 @@ export interface GroupRow {
   /** 近 24 小时的实际份额（%） */
   actual_24h: number
   recent?: boolean
+  /** 这个分组生效的自动权重策略；空 = 自动分配关着 */
+  strategy?: AutoStrategy
+  /** true = 继承全局默认（没单独设） */
+  strategy_inherited?: boolean
   /** 和分组页账号表同一套状态；没有流量时为空 */
   states: DispatchState[]
   /** 它在这个分组每条线路上（零权重又没流量的也列） */
@@ -910,6 +914,10 @@ export interface GroupDetail {
   lanes: GroupLane[]
   /** 这个分组里的人工设定（不含初始基线） */
   manual: (Rule & { operator: string; note: string })[]
+  /** 这个分组生效的自动权重策略；空 = 自动分配关着 */
+  strategy?: AutoStrategy
+  /** true = 继承全局默认（没单独设） */
+  strategy_inherited?: boolean
   names: NameMap
 }
 

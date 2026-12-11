@@ -31,3 +31,10 @@ export const rateText = (v?: number | null): string => (v == null ? '—' : Stri
 
 /** 余额不足的严重程度：已用完或 6 小时内用完是红色 */
 export const urgent = (b: { empty?: boolean; hours_left?: number }): boolean => !!b.empty || (b.hours_left != null && b.hours_left < 6)
+
+/** 「立即读取余额」之后该说什么：读不到或没去读时不能说「已读取」，否则页面上一片绿、实际什么都没读到 */
+export function readToast(b: { status?: string; message?: string }): { kind: 'success' | 'warning' | 'info'; text: string } {
+  if (b.status === 'ok') return { kind: 'success', text: '已读取上游余额' }
+  if (b.status === 'skipped') return { kind: 'info', text: b.message || '这个上游不读余额' }
+  return { kind: 'warning', text: `读取失败：${b.message || '上游没有给出原因'}` }
+}

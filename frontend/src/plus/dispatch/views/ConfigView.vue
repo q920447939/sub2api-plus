@@ -162,7 +162,7 @@
           <Row label="调用被上游拒绝">同一个账号 <NumInput :value="gt.hot_path_window_seconds" @change="setGate({ hot_path_window_seconds: $event })" /> 秒内被以余额不足拒绝 <NumInput :value="gt.hot_path_failures" @change="setGate({ hot_path_failures: $event })" /> 次，或 Key 鉴权失败 <NumInput :value="gt.key_auth_failures" @change="setGate({ key_auth_failures: $event })" /> 次，就当作余额用完 / Key 失效</Row>
           <div class="px-5 py-2.5 text-xs text-gray-400">
             「仅兜底」：被拦下的账号不再分份额，只在线路上没有别的账号可用时留作兜底，请求照样发给上游，客户端看到的是上游的真实错误，而不是我们返回的 503，适合多数情况。
-            「完全不分配」：被拦下的账号不分配任何请求；所有账号都被拦时仍会自动留一个兜底，不会让整条线路没有账号可分配。
+            「完全不分配」：被拦下的账号不接任何请求；所有账号都被拦时，这条线路直接按没有可用账号处理（客户端看到 503），不会留兜底。
             读取结果会过期；更新的正常结果（读到有余额、调用成功）会直接解除；人工「确认已充值」只压住比确认时间更早的读取结果，之后再有新的余额用完记录会推翻确认。
           </div>
         </div>

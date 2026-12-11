@@ -1,7 +1,7 @@
 <!-- [plus] 调度总览顶部的两个总开关：「权重设置生效」（人工设定和故障保护是否真的影响线上分流）和「故障保护」（系统自动压低份额、暂停分配）。自己读配置，保存后通知父页面刷新 -->
 <template>
   <div class="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-gray-500" data-testid="dispatch-master">
-    <div class="flex items-center gap-2" title="关闭后所有权重设置都留着，线上按原来的规则分流量" data-testid="dispatch-master-apply">
+    <div class="flex items-center gap-2" title="关闭后所有权重设置都留着，线上按原来的规则分流量。但 401/402/403 也会交回上游处置：一次失败就可能把账号停用，需要在上游账号页手动恢复" data-testid="dispatch-master-apply">
       <span>权重设置生效</span>
       <Toggle :model-value="apply" @update:model-value="save('apply', $event)" />
     </div>
@@ -46,7 +46,7 @@ async function save(which: 'apply' | 'guard', on: boolean) {
     const v = await dispatchApi.config()
     const next = which === 'apply' ? { ...v.config, apply: on } : { ...v.config, runtime: { ...v.config.runtime, enabled: on } }
     await dispatchApi.saveConfig(next, v.version)
-    appStore.showSuccess(which === 'apply' ? (on ? '权重设置已生效' : '权重设置已暂停生效，设置都留着') : on ? '故障保护已开启，立即生效' : '故障保护已关闭')
+    appStore.showSuccess(which === 'apply' ? (on ? '权重设置已生效' : '权重设置已暂停生效，设置都留着；401/402/403 交回上游处置') : on ? '故障保护已开启，立即生效' : '故障保护已关闭')
     emit('changed')
   } catch (e) {
     appStore.showError(extractApiErrorMessage(e))

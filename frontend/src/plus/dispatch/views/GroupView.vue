@@ -15,6 +15,9 @@
         <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <h1 class="text-2xl font-bold">{{ data.group.name }}</h1>
           <span class="text-sm text-gray-500">{{ platformName(data.group.platform) }} · 在岗账号 {{ data.group.serving }} · 近 24 小时 {{ num(data.group.ok + data.group.fail) }} 次 · 成功率 <b :class="rateTone(rate)">{{ rateText(rate) }}</b></span>
+          <span v-if="data.strategy" class="text-xs text-gray-500" :title="data.strategy_inherited ? '没给这个分组单独设策略，用的是全局默认；在「处置规则设置」里可以按分组改' : '这个分组单独设了策略；在「处置规则设置」里可以改回继承全局'" data-testid="dispatch-group-strategy">
+            自动权重策略：{{ strategyLabel }}<span v-if="data.strategy_inherited" class="text-gray-400">（继承全局）</span>
+          </span>
           <span class="flex-1" />
           <button type="button" class="btn btn-secondary" :disabled="loading" title="刷新" @click="load"><Icon name="refresh" size="md" :class="loading ? 'animate-spin' : ''" /></button>
         </div>
@@ -28,9 +31,9 @@
               <tr v-for="a in data.accounts" :key="a.account_id" data-testid="dispatch-group-account">
                 <td class="whitespace-nowrap font-semibold"><router-link :to="`${DISPATCH_BASE}/account/${a.account_id}`" class="hover:underline">{{ aname(a.account_id) }}</router-link></td>
                 <td><div class="flex flex-wrap gap-1.5"><Tag v-for="s in a.states" :key="s" :text="STATE_META[s].label" :tone="STATE_META[s].tone" :tip="STATE_META[s].tip" /></div></td>
-                <td class="font-semibold tabular-nums">{{ shareText(a.target) }}</td>
+                <td class="font-semibold tabular-nums">{{ a.no_recent ? '—' : shareText(a.target) }}</td>
                 <td class="tabular-nums"><div class="font-semibold">{{ a.no_recent ? '—' : shareText(a.actual) }}</div><div class="text-xs text-gray-400">24 小时 {{ shareText(a.actual_24h) }}</div></td>
-                <td class="font-semibold tabular-nums" :class="a.recent ? 'text-gray-400' : devTone(a.dev)" :title="a.recent ? '权重刚调整过（不到 2 小时），实际份额还含调整前的流量，偏差先不判断' : DEV_TIP">{{ a.recent ? '刚调整' : devText(a.dev) }}</td>
+                <td class="font-semibold tabular-nums" :class="a.no_recent || a.recent ? 'text-gray-400' : devTone(a.dev)" :title="a.no_recent ? '最近一个窗口没有请求，目标份额算不出来，偏差也先不判断' : a.recent ? '权重刚调整过（不到 2 小时），实际份额还含调整前的流量，偏差先不判断' : DEV_TIP">{{ a.no_recent ? '—' : a.recent ? '刚调整' : devText(a.dev) }}</td>
                 <td class="whitespace-nowrap tabular-nums">{{ num(a.ok) }} <span class="text-gray-400">/</span> <span :class="a.fail && !a.ok ? 'text-red-600' : ''">{{ num(a.fail) }}</span></td>
                 <td class="text-right"><button type="button" class="btn btn-secondary btn-sm whitespace-nowrap" data-testid="dispatch-group-adjust" @click="weight = { accountId: a.account_id, groupId: data.group.id }">调整权重</button></td>
               </tr>
@@ -106,7 +109,7 @@ import LineChart, { type ChartLine } from '../shared/LineChart.vue'
 import Tag from '../shared/Tag.vue'
 import WeightDialog, { type WeightTarget } from '../shared/WeightDialog.vue'
 import { STATE_META } from '../shared/stateMeta'
-import { ACTUAL_TIP, DEV_TIP, expiresText } from '../shared/laneText'
+import { ACTUAL_TIP, DEV_TIP, STRATEGY_TEXT, expiresText } from '../shared/laneText'
 import { dt, num, platformName } from '../shared/format'
 import { devText, devTone, okRate, rateText, rateTone, shareText } from '../shared/rate'
 
@@ -126,6 +129,7 @@ let loadedId = 0
 const groupId = computed(() => Number(route.params.id))
 const rate = computed(() => (data.value ? okRate(data.value.group.ok, data.value.group.fail) : null))
 const aname = (id: number) => data.value?.names.accounts[String(id)] ?? `#${id}`
+const strategyLabel = computed(() => (data.value?.strategy ? STRATEGY_TEXT[data.value.strategy] : ''))
 
 async function load() {
   const id = groupId.value

@@ -63,7 +63,7 @@ export function runtimeSummary(v: RuntimeView | null): RuntimeSummary {
   const base = { paused, reduced, pausedRecent, pausedDay }
   if (!v) return { ...base, headline: '', tone: '' }
   if (!v.config.enabled) return { ...base, headline: '故障保护已关闭', tone: 'text-gray-500' }
-  if (!v.apply) return { ...base, headline: '「权重设置生效」已关闭，故障保护不起作用', tone: 'text-amber-600' }
+  if (!v.apply) return { ...base, headline: '「权重设置生效」已关闭：故障保护不起作用，401/402/403 交回上游处置', tone: 'text-amber-600' }
   if (paused) return { ...base, headline: `${paused} 个账号 × 模型暂停分配中${reduced ? `，${reduced} 个已故障降权` : ''}`, tone: 'text-red-600' }
   if (reduced) return { ...base, headline: `${reduced} 个账号 × 模型已故障降权`, tone: 'text-amber-600' }
   return { ...base, headline: '运行正常，没有账号被故障降权或暂停分配', tone: 'text-emerald-600' }

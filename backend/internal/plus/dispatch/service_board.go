@@ -402,6 +402,10 @@ type GroupRow struct {
 	Actual   float64 `json:"actual"`     // 实际份额：最近（上一个整点起）
 	Actual24 float64 `json:"actual_24h"` // 近 24 小时
 	Recent   bool    `json:"recent,omitempty"`
+	// Strategy 这个分组生效的自动权重策略；空 = 自动分配关着
+	Strategy string `json:"strategy,omitempty"`
+	// StrategyInherited true = 继承全局默认（没单独设）
+	StrategyInherited bool `json:"strategy_inherited,omitempty"`
 	// States 和分组页账号表同一套：最重的一个故障状态 + 零权重 / 新接入；没有流量时为空
 	States []string `json:"states"`
 	// Lanes 它在这个分组每条线路上：权重来源、状态、目标 / 实际、为什么（零权重又没流量的也列）
@@ -516,6 +520,10 @@ func (s *Service) accountGroups(st *state, a *CatAccount) []GroupRow {
 		day := st.tr.Sum(TFilter{Account: id, Group: gid, From: from})
 		row := GroupRow{GroupID: gid, Name: st.groupName(gid), Bars: st.health.Timeline(st.tr, f, GranHour, 24),
 			Score: cur.Score, Status: cur.Status, OK: day.Requests, Fail: day.Failed(), States: []string{}, Lanes: []AccountLane{}}
+		if st.cfg.Auto.Enabled {
+			row.Strategy = st.cfg.Auto.StrategyFor(gid)
+			row.StrategyInherited = st.cfg.Auto.Strategies[gid] == ""
+		}
 		// 目标 / 实际 / 状态 / 每条线路：和分组页同一份计算，两边对得上
 		if gd, err := s.groupDetailOf(st, gid); err == nil {
 			for _, ga := range gd.Accounts {
