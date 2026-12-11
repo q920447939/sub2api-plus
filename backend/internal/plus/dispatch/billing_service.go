@@ -173,7 +173,7 @@ func (b *BillingService) save(ctx context.Context, accountID int64, r BillingRea
 	if err := b.Store.AddBillingReading(ctx, r); err != nil {
 		return err
 	}
-	if b.OnReading != nil && r.Status == BillingOK && r.Balance != nil {
+	if b.OnReading != nil && r.Status == BillingOK && (r.Balance != nil || r.KeyInvalid) {
 		b.OnReading(accountID, r)
 	}
 	return nil

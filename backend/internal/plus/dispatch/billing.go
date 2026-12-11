@@ -73,16 +73,19 @@ type BillingReading struct {
 	ID        int64
 	AccountID int64
 	At        time.Time
-	Kind      string   // sub2api | newapi | unsupported
-	Status    string   // ok | failed | skipped
-	Balance   *float64 // 剩余额度（美元）；额度不限或拿不到时为空
-	Unlimited bool     // 上游声明额度不限
-	Used      *float64 // 这个 Key 的累计扣费（美元）：New API 是累计已用；Sub2API 是「今天」的实际扣费
-	UsedTotal *float64 // Sub2API 的「累计」实际扣费，只用来核对「今天」有没有清零、旧日志有没有被删
-	OurCost   float64  // 从上一次读数到这一次，我们按原价算的这个账号的费用（美元）
-	Plan      string   // 上游返回的套餐名（钱包余额 / 订阅名 / Key 配额）
-	Message   string   // 出错或跳过的原因（给人看）
-	NextAt    time.Time
+	Kind      string // sub2api | newapi | unsupported
+	Status    string // ok | failed | skipped
+	// KeyInvalid 上游明说这个 Key 已不可用（Sub2API 的 isValid=false：停用、过期或额度用完）。
+	// 账上可能还有余额，但请求一定失败——不能因为读到余额就当成正常。
+	KeyInvalid bool
+	Balance    *float64 // 剩余额度（美元）；额度不限或拿不到时为空
+	Unlimited  bool     // 上游声明额度不限
+	Used       *float64 // 这个 Key 的累计扣费（美元）：New API 是累计已用；Sub2API 是「今天」的实际扣费
+	UsedTotal  *float64 // Sub2API 的「累计」实际扣费，只用来核对「今天」有没有清零、旧日志有没有被删
+	OurCost    float64  // 从上一次读数到这一次，我们按原价算的这个账号的费用（美元）
+	Plan       string   // 上游返回的套餐名（钱包余额 / 订阅名 / Key 配额）
+	Message    string   // 出错或跳过的原因（给人看）
+	NextAt     time.Time
 }
 
 func fptr(v float64) *float64 { return &v }
@@ -125,6 +128,7 @@ func parseSub2APIUsage(body []byte) (BillingReading, bool) {
 		r.Used, r.UsedTotal = v.Usage.Today.ActualCost, v.Usage.Total.ActualCost
 	}
 	if v.IsValid != nil && !*v.IsValid {
+		r.KeyInvalid = true
 		r.Message = "上游说这个 Key 已不可用（停用、过期或额度用完）"
 	}
 	return r, true

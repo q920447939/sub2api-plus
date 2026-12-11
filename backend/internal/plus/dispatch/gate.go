@@ -143,6 +143,18 @@ func (g *AccountGate) ObserveBilling(accountID int64, balance *float64, empty bo
 	g.setEmpty(accountID, GateKindBalance, balance, at, source, 0)
 }
 
+// ObserveKey 余额轮询读到「这个 Key 已不可用」（Sub2API 的 isValid=false）。
+// 和热路径的鉴权失败是同一种证据：账上可能还有余额，但请求一定失败，不能当正常处理。
+func (g *AccountGate) ObserveKey(accountID int64, at time.Time, source string) {
+	if g == nil || accountID <= 0 || !g.Config().Enabled {
+		return
+	}
+	if at.IsZero() {
+		at = g.nowAt()
+	}
+	g.setEmpty(accountID, GateKindKey, nil, at, source, 0)
+}
+
 // hit 窗口内累计达到阈值 → 记一条耗尽证据（余额不足 / 鉴权失败）
 func (g *AccountGate) hit(accountID int64, kind string, limit int, window time.Duration, balance *float64, status int) {
 	if limit <= 0 {

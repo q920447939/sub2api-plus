@@ -15,6 +15,18 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// observeBillingReading 余额轮询的一次读数 → 闸门证据。
+// Key 被上游停用（isValid=false）时账上可能还有余额，必须记 Key 失效；
+// 只有真正读到「Key 有效且余额 > 0」才算正常、解除拦截。
+func observeBillingReading(gate *AccountGate, accountID int64, r BillingReading) {
+	if r.KeyInvalid {
+		gate.ObserveKey(accountID, r.At, GateSourcePoll)
+		return
+	}
+	empty := r.Balance != nil && *r.Balance <= 0
+	gate.ObserveBilling(accountID, r.Balance, empty, r.At, GateSourcePoll)
+}
+
 // Register 装配（Composition Root）：注册检测器、启动后台任务、挂管理端路由、把钩子接到上游选号。
 func Register(db *sql.DB, v1, admin *gin.RouterGroup) {
 	ctx := context.Background()
@@ -94,8 +106,7 @@ func Register(db *sql.DB, v1, admin *gin.RouterGroup) {
 		}}
 	// 余额读数是闸门最直接的证据：读到 0 立刻排到最后，读到正常就解除
 	svc.Billing.OnReading = func(accountID int64, r BillingReading) {
-		empty := r.Balance != nil && *r.Balance <= 0
-		gate.ObserveBilling(accountID, r.Balance, empty, r.At, GateSourcePoll)
+		observeBillingReading(gate, accountID, r)
 	}
 	(&Handler{S: svc}).Register(admin)
 	preview.Register(v1)

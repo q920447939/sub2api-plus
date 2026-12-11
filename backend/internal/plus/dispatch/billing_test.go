@@ -27,6 +27,10 @@ func TestParseSub2APIUsage(t *testing.T) {
 	if r, ok := parseSub2APIUsage([]byte(`{"isValid":true,"remaining":3,"unit":"CNY"}`)); !ok || r.Status != BillingFailed {
 		t.Fatalf("单位不是美元不用：%+v", r)
 	}
+	// Key 被停用 / 过期：账上还有余额也不能当正常（余额轮询不能把 401 的证据洗白）
+	if r, ok := parseSub2APIUsage([]byte(`{"isValid":false,"remaining":50,"unit":"USD"}`)); !ok || !r.KeyInvalid || r.Status != BillingOK || r.Balance == nil || *r.Balance != 50 {
+		t.Fatalf("停用的 Key：%+v", r)
+	}
 	if _, ok := parseSub2APIUsage([]byte(`{"error":{"message":"Invalid URL"}}`)); ok {
 		t.Fatal("别的程序的返回不能当成 Sub2API")
 	}

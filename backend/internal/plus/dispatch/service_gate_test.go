@@ -115,3 +115,39 @@ func TestAccountGateResetForgetsOldCredential(t *testing.T) {
 		t.Fatalf("账号 1 的窗口计数也应该清掉，还剩 %d 条", n)
 	}
 }
+
+// 余额轮询读到「这个 Key 不可用」（isValid=false）：和热路径 401 同一种证据，不能因为账上还有余额就当正常。
+func TestAccountGateObserveKey(t *testing.T) {
+	now := time.Now()
+	g := NewAccountGate()
+	g.now = func() time.Time { return now }
+	bal := 50.0
+	g.ObserveKey(7, now, GateSourcePoll)
+	st, ok := g.State(7)
+	if !ok || st.State != GateStateEmpty || st.Kind != GateKindKey {
+		t.Fatalf("读到 Key 不可用应该记成 Key 失效：%+v", st)
+	}
+	// 之后上游说 Key 又能用了、余额正常：下一次正常读取解除
+	g.ObserveBilling(7, &bal, false, now.Add(time.Minute), GateSourcePoll)
+	if st, ok := g.State(7); !ok || st.State != GateStateOK {
+		t.Fatalf("读到正常应该解除：%+v", st)
+	}
+}
+
+// 余额轮询：上游说 Key 已停用（isValid=false，账上还有 50 美元）不能把 401 记下的 Key 失效洗白。
+func TestObserveBillingReadingKeepsDisabledKeyBlocked(t *testing.T) {
+	now := time.Now()
+	g := NewAccountGate()
+	g.now = func() time.Time { return now }
+	bal := 50.0
+	g.ObserveKey(7, now.Add(-time.Hour), GateSourceHot)
+	observeBillingReading(g, 7, BillingReading{Kind: BillingSub2API, Status: BillingOK, KeyInvalid: true, Balance: &bal, At: now, Message: "上游说这个 Key 已不可用"})
+	if st, ok := g.State(7); !ok || st.State != GateStateEmpty || st.Kind != GateKindKey {
+		t.Fatalf("停用的 Key 被余额轮询洗白了：%+v", st)
+	}
+	// Key 恢复后：读到的余额正常，下一次读取解除
+	observeBillingReading(g, 7, BillingReading{Kind: BillingSub2API, Status: BillingOK, Balance: &bal, At: now.Add(time.Minute)})
+	if st, ok := g.State(7); !ok || st.State != GateStateOK {
+		t.Fatalf("Key 恢复后应该解除：%+v", st)
+	}
+}
