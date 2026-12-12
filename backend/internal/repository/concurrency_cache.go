@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -359,6 +360,8 @@ type concurrencyCache struct {
 	slotTTLSeconds      int // 槽位过期时间（秒）
 	waitQueueTTLSeconds int // 等待队列过期时间（秒）
 }
+
+var _ service.ActiveUserIndexCache = (*concurrencyCache)(nil)
 
 // NewConcurrencyCache 创建并发控制缓存
 // slotTTLMinutes: 槽位过期时间（分钟），0 或负数使用默认值 15 分钟
@@ -1073,6 +1076,44 @@ func (c *concurrencyCache) GetUsersLoadBatch(ctx context.Context, users []servic
 	}
 
 	return loadMap, nil
+}
+
+func (c *concurrencyCache) GetActiveUserIDs(ctx context.Context) ([]int64, error) {
+	if c == nil || c.rdb == nil {
+		return nil, nil
+	}
+	now, err := c.redisUnixSeconds(ctx)
+	if err != nil {
+		return nil, err
+	}
+	members, err := c.rdb.ZRangeArgs(ctx, redis.ZRangeArgs{
+		Key:     userActiveIndexKey,
+		Start:   strconv.FormatInt(now, 10),
+		Stop:    "+inf",
+		ByScore: true,
+	}).Result()
+	if err != nil {
+		return nil, fmt.Errorf("read active user index %s: %w", userActiveIndexKey, err)
+	}
+	if len(members) == 0 {
+		return nil, nil
+	}
+
+	seen := make(map[int64]struct{}, len(members))
+	ids := make([]int64, 0, len(members))
+	for _, member := range members {
+		id, parseErr := strconv.ParseInt(member, 10, 64)
+		if parseErr != nil || id <= 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids, nil
 }
 
 func (c *concurrencyCache) CleanupExpiredAccountSlots(ctx context.Context, accountID int64) error {

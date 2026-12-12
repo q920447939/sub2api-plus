@@ -118,9 +118,10 @@
           :custom-end-time="customEndTime"
           :platform="platform"
           :group-id="groupId"
+          :account-id="accountId"
           :error-type="errorDetailsType"
           :resume-state="resumeListState"
-          @update:show="showErrorDetails = $event"
+          @update:show="onErrorDetailsShowChange"
           @openErrorDetail="openError"
         />
 
@@ -196,6 +197,7 @@ const lastUpdated = ref<Date | null>(new Date())
 const timeRange = ref<TimeRange>('1h')
 const platform = ref<string>('')
 const groupId = ref<number | null>(null)
+const accountId = ref<number | null>(null)
 const queryMode = ref<QueryMode>('auto')
 const customStartTime = ref<string | null>(null)
 const customEndTime = ref<string | null>(null)
@@ -207,6 +209,7 @@ const QUERY_KEYS = {
   timeRange: 'tr',
   platform: 'platform',
   groupId: 'group_id',
+  accountId: 'account_id',
   queryMode: 'mode',
   fullscreen: 'fullscreen',
 
@@ -287,6 +290,9 @@ const applyRouteQueryToState = () => {
   const groupIdRaw = readQueryNumber(QUERY_KEYS.groupId)
   groupId.value = typeof groupIdRaw === 'number' && groupIdRaw > 0 ? groupIdRaw : null
 
+  const accountIdRaw = readQueryNumber(QUERY_KEYS.accountId)
+  accountId.value = typeof accountIdRaw === 'number' && accountIdRaw > 0 ? accountIdRaw : null
+
   const nextMode = readQueryString(QUERY_KEYS.queryMode)
   if (nextMode && allowedQueryModes.has(nextMode as QueryMode)) {
     queryMode.value = nextMode as QueryMode
@@ -324,6 +330,7 @@ const buildQueryFromState = () => {
   if (timeRange.value !== '1h') next[QUERY_KEYS.timeRange] = timeRange.value
   if (platform.value) next[QUERY_KEYS.platform] = platform.value
   if (typeof groupId.value === 'number' && groupId.value > 0) next[QUERY_KEYS.groupId] = String(groupId.value)
+  if (typeof accountId.value === 'number' && accountId.value > 0) next[QUERY_KEYS.accountId] = String(accountId.value)
   if (queryMode.value !== 'auto') next[QUERY_KEYS.queryMode] = queryMode.value
 
   return next
@@ -471,6 +478,13 @@ function openErrorDetails(kind: 'request' | 'upstream') {
   showRequestDetails.value = false
   showErrorModal.value = false
   showErrorDetails.value = true
+}
+
+function onErrorDetailsShowChange(show: boolean) {
+  showErrorDetails.value = show
+  if (!show) {
+    accountId.value = null
+  }
 }
 
 function onTimeRangeChange(v: string | number | boolean | null) {
@@ -780,6 +794,11 @@ watch(
   }
 )
 
+watch(accountId, () => {
+  if (isApplyingRouteQuery.value) return
+  syncQueryToRoute()
+})
+
 watch(
   () => route.query,
   () => {
@@ -788,13 +807,17 @@ watch(
     const prevTimeRange = timeRange.value
     const prevPlatform = platform.value
     const prevGroupId = groupId.value
+    const prevAccountId = accountId.value
 
     isApplyingRouteQuery.value = true
     applyRouteQueryToState()
     isApplyingRouteQuery.value = false
 
     const changed =
-      prevTimeRange !== timeRange.value || prevPlatform !== platform.value || prevGroupId !== groupId.value
+      prevTimeRange !== timeRange.value ||
+      prevPlatform !== platform.value ||
+      prevGroupId !== groupId.value ||
+      prevAccountId !== accountId.value
     if (changed) {
       if (opsEnabled.value) {
         fetchData()

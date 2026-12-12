@@ -2,10 +2,10 @@ package dispatch
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"sort"
 	"time"
-
 )
 
 // FailureStore 账号近 24 小时最多的失败原因（调度总览的「待处理事项」用）
@@ -177,33 +177,73 @@ func guardedList(m map[int64]*GuardedAcc) []GuardedAcc {
 	return out
 }
 
-// OverviewPlatform 一个平台：近 24 小时成败，和各调度状态的账号数
+const (
+	diagMinSamples         = 20
+	cacheBaselineMinTokens = 50000
+)
+
+// OverviewPlatform 一个平台：近窗口成败、各调度状态账号数、以及分组告警统计
 type OverviewPlatform struct {
-	Platform string         `json:"platform"`
-	Accounts int            `json:"accounts"`
-	OK       int64          `json:"ok"`
-	Fail     int64          `json:"fail"`
-	States   map[string]int `json:"states"`
+	Platform    string         `json:"platform"`
+	Accounts    int            `json:"accounts"`
+	OK          int64          `json:"ok"`
+	Fail        int64          `json:"fail"`
+	States      map[string]int `json:"states"`
+	GroupsCount int            `json:"groups_count"`
+	BadGroups   int            `json:"bad_groups"`
+	WarnGroups  int            `json:"warn_groups"`
 }
 
-// OverviewGroup 一个分组（只列近 24 小时有流量的）
+// OverviewGroup 一个分组（含 0 流量异常分组与 composite 复合分组）
 type OverviewGroup struct {
-	ID           int64  `json:"id"`
-	Name         string `json:"name"`
-	Platform     string `json:"platform"`
-	Serving      int    `json:"serving"` // 在岗账号数
-	OK           int64  `json:"ok"`
-	Fail         int64  `json:"fail"`
-	ZeroAccounts int    `json:"zero_accounts"` // 在这个分组里多数线路权重为 0 的账号数
-	Guarded      int    `json:"guarded"`       // 在这个分组里被故障保护暂停或压低的账号数
-	// GuardedAccounts 就是这几个账号和各自的模型（页面写名字，不只写个数）
+	ID              int64        `json:"id"`
+	Name            string       `json:"name"`
+	Platform        string       `json:"platform"`
+	Serving         int          `json:"serving"`          // 真正在岗账号数（排除未启用、Gate Block、Hard Block、StatePaused）
+	Accounts        int          `json:"accounts"`         // 绑定账号总数
+	ZeroAccounts    int          `json:"zero_accounts"`    // 多数线路权重为 0 的账号数（不含 Hard Block）
+	BlockedAccounts int          `json:"blocked_accounts"` // 被 Gate Block / Hard Block / StatePaused 拦截的账号数
+	Guarded         int          `json:"guarded"`          // 被故障保护暂停或压低的账号数
 	GuardedAccounts []GuardedAcc `json:"guarded_accounts"`
+	Capacity        int          `json:"capacity"` // 真正在岗账号并发上限之和
+	Concurrency     int          `json:"concurrency"`
+	Users           int          `json:"users"`
+	Keys            int          `json:"keys"`
+	OK              int64        `json:"ok"`
+	Fail            int64        `json:"fail"`
+	Requests        int64        `json:"requests"`
+	Errors          int64        `json:"errors"`
+	Limited         int64        `json:"limited"`
+	NoAccount503    int64        `json:"no_account_503"`
+	ClientTotal     int64        `json:"client_total"`
+	ClientFail      int64        `json:"client_fail"`
+	ClientFailRate  float64      `json:"client_fail_rate"`
+	Rescued         int64        `json:"rescued"`
+	RescueRate      float64      `json:"rescue_rate"`
+	TTFTP90Ms       *float64     `json:"ttft_p90_ms"`
+	TTFTSamples     int64        `json:"ttft_samples"`
+	TPS             *float64     `json:"tps"`
+	TPSSamples      int64        `json:"tps_samples"`
+	CacheRate       float64      `json:"cache_rate"`
+	CacheRead       int64        `json:"cache_read"`
+	CacheTotal      int64        `json:"cache_total"`
+	CacheDelta      *float64     `json:"cache_delta"`
+	CacheAlert      bool         `json:"cache_alert"`
+	Level           string       `json:"level"`   // bad | warn | good | idle
+	Verdict         string       `json:"verdict"` // 简洁短标签
+	Summary         string       `json:"summary"`
+	Reasons         []string     `json:"reasons"`
+
+	authFail    int64
+	upstream5xx int64
+	timeoutFail int64
 }
 
 // Overview 调度总览：平台 → 分组，加上待处理事项
 type Overview struct {
 	Apply     bool               `json:"apply"`
 	AsOf      time.Time          `json:"as_of"`
+	WindowSec int                `json:"window_sec"`
 	Platforms []OverviewPlatform `json:"platforms"`
 	Groups    []OverviewGroup    `json:"groups"`
 	// Guarded 故障保护中的账号，按账号去重（各分组里的「故障保护中」是同一批账号重复出现）
@@ -213,56 +253,348 @@ type Overview struct {
 	Names   NameMap      `json:"names"`
 }
 
-// Overview 近 24 小时的总览
-func (s *Service) Overview(ctx context.Context) (*Overview, error) {
+func normalizeWindowSec(windowSec int) int {
+	switch windowSec {
+	case 3600, 86400:
+		return windowSec
+	default:
+		return 900
+	}
+}
+
+func effectiveNow(st *state) time.Time {
+	now := time.Now().UTC()
+	if st != nil && !st.now.IsZero() {
+		if now.Sub(st.now) > 5*time.Minute || st.now.After(now.Add(time.Minute)) {
+			return st.now.UTC()
+		}
+	}
+	return now
+}
+
+func (s *Service) groupAccountStatus(st *state, al *AllocationView, groupID int64, a *CatAccount, gateCfg GateConfig, gateStates map[int64]GateState, hasGate bool) (bool, string) {
+	if a == nil || !a.Serving() {
+		return false, "not_serving"
+	}
+	var fallbackReason string
+	if hasGate {
+		if gs, ok := gateStates[a.ID]; ok && gs.Blocked(st.now, gateCfg) {
+			reason := "gate_balance"
+			if gs.Kind == GateKindKey {
+				reason = "gate_key"
+			}
+			if gateCfg.Mode == GateModeBlock {
+				return false, reason
+			}
+			fallbackReason = reason + "_fallback"
+		}
+	}
+	if r := effectiveRule(st.rules, a.ID, groupID, ""); r != nil && r.Weight <= 0 && r.Hard {
+		return false, "hard_block"
+	}
+	var laneCount, hardBlockedLanes, pausedLanes int
+	if al != nil {
+		for _, lane := range al.Lanes {
+			if lane.GroupID != groupID {
+				continue
+			}
+			for _, r := range lane.Rows {
+				if r.AccountID != a.ID {
+					continue
+				}
+				laneCount++
+				if r.Weight <= 0 && r.Gate == "block" {
+					hardBlockedLanes++
+				}
+				if guardState(r) == StatePaused {
+					pausedLanes++
+				}
+			}
+		}
+	}
+	if laneCount > 0 && hardBlockedLanes == laneCount {
+		return false, "hard_block"
+	}
+	if pausedLanes > 0 {
+		return false, "guard_paused"
+	}
+	for _, tag := range st.guardOf(a.ID) {
+		if tag.Kind == "avoid" && (tag.Until == nil || tag.Until.After(st.now)) && (tag.Model == "" || a.Supports(tag.Model)) {
+			return false, "guard_paused"
+		}
+	}
+	return true, fallbackReason
+}
+
+func populateOverviewGroupMetrics(row *OverviewGroup, cur Agg, prevCacheRead, prevCacheTotal int64) {
+	row.OK = cur.Requests
+	row.Requests = cur.Requests
+	row.Errors = cur.ClientErrors
+	row.Limited = cur.ClientLimited
+	row.Fail = cur.ClientFail()
+	row.ClientFail = cur.ClientFail()
+	row.ClientTotal = cur.ClientTotal()
+	row.ClientFailRate = ratePct(row.ClientFail, row.ClientTotal)
+	row.NoAccount503 = cur.NoAccountFail
+	row.Rescued = cur.Rescued
+	row.RescueRate = ratePct(row.Rescued, row.ClientFail+row.Rescued)
+	row.TTFTSamples = cur.TTFTN
+	if cur.TTFTN > 0 {
+		v := round1(cur.TTFTP90)
+		row.TTFTP90Ms = &v
+	}
+	row.TPSSamples = cur.TPSN
+	if cur.GenMs > 0 && cur.OutTokens > 0 {
+		v := round1(float64(cur.OutTokens) / (float64(cur.GenMs) / 1000.0))
+		row.TPS = &v
+	}
+	row.CacheRead = cur.CacheRead
+	row.CacheTotal = cur.CacheTotal
+	row.CacheRate = ratePct(cur.CacheRead, cur.CacheTotal)
+	row.CacheDelta = nil
+	row.CacheAlert = false
+	if cur.CacheTotal >= cacheBaselineMinTokens && prevCacheTotal >= cacheBaselineMinTokens {
+		prevRate := ratePct(prevCacheRead, prevCacheTotal)
+		delta := round1(row.CacheRate - prevRate)
+		row.CacheDelta = &delta
+		row.CacheAlert = delta <= -10
+	}
+	row.authFail = cur.AuthFail
+	row.upstream5xx = cur.Upstream5xx
+	row.timeoutFail = cur.TimeoutFail
+}
+
+func dominantFailVerdict(r *OverviewGroup, fallback string) string {
+	switch {
+	case r.Limited*2 >= r.ClientFail:
+		return "429 限流集中"
+	case r.authFail*2 >= r.ClientFail:
+		return "鉴权/余额异常"
+	case r.upstream5xx*2 >= r.ClientFail:
+		return "上游 5xx 集中"
+	case r.timeoutFail*2 >= r.ClientFail:
+		return "超时/断流集中"
+	default:
+		return fallback
+	}
+}
+
+func judgeOverviewGroup(r *OverviewGroup) {
+	reasons := make([]string, 0, 4)
+	if r.NoAccount503 > 0 {
+		reasons = append(reasons, fmt.Sprintf("503 无可用账号 %d 次", r.NoAccount503))
+	}
+	if r.Serving == 0 && (r.Keys > 0 || r.Users > 0 || r.ClientTotal > 0) {
+		reasons = append(reasons, fmt.Sprintf("可用账号 0 / %d（暂停或受限 %d）", r.Accounts, r.BlockedAccounts))
+	}
+	if r.ClientTotal >= diagMinSamples && r.ClientFail > 0 {
+		reasons = append(reasons, fmt.Sprintf("失败率 %.1f%%（%d/%d）", r.ClientFailRate, r.ClientFail, r.ClientTotal))
+	}
+	if r.TTFTP90Ms != nil && *r.TTFTP90Ms >= 6000 {
+		reasons = append(reasons, fmt.Sprintf("首字 P90 %.1fs", *r.TTFTP90Ms/1000))
+	}
+	if r.CacheDelta != nil && *r.CacheDelta <= -10 {
+		reasons = append(reasons, fmt.Sprintf("缓存命中率变化 %.1f%%", *r.CacheDelta))
+	}
+	if r.Rescued >= 5 && r.ClientTotal+r.Rescued > 0 && float64(r.Rescued)*100/float64(r.ClientTotal+r.Rescued) >= 5 {
+		reasons = append(reasons, fmt.Sprintf("自动重试成功 %d 次（%.1f%%）", r.Rescued, r.RescueRate))
+	}
+	if r.Capacity > 0 && float64(r.Concurrency)/float64(r.Capacity) >= 0.85 {
+		reasons = append(reasons, fmt.Sprintf("并发 %d/%d", r.Concurrency, r.Capacity))
+	}
+	if r.ZeroAccounts > 0 {
+		reasons = append(reasons, fmt.Sprintf("零权重账号 %d 个", r.ZeroAccounts))
+	}
+	r.Reasons = reasons
+
+	switch {
+	case r.NoAccount503 > 0:
+		r.Level = "bad"
+		r.Verdict = "无可用账号"
+		r.Summary = "出现 503 无可用账号报错，当前分组可用容量不足"
+	case r.Serving == 0 && (r.Keys > 0 || r.Users > 0 || r.ClientTotal > 0):
+		r.Level = "bad"
+		r.Verdict = "无可用账号"
+		r.Summary = "当前分组没有可用账号"
+	case r.ClientTotal < diagMinSamples:
+		r.Level = "idle"
+		r.Verdict = "样本少"
+		r.Summary = "当前时间段请求不足 20 次"
+	case r.ClientFailRate >= 10:
+		r.Level = "bad"
+		r.Verdict = dominantFailVerdict(r, "失败率过高")
+		r.Summary = fmt.Sprintf("失败率 %.1f%%（%d/%d）", r.ClientFailRate, r.ClientFail, r.ClientTotal)
+	case r.TTFTP90Ms != nil && *r.TTFTP90Ms >= 12000:
+		r.Level = "bad"
+		r.Verdict = "首字响应过慢"
+		r.Summary = fmt.Sprintf("首字耗时 P90 达到 %.1fs，响应明显偏慢", *r.TTFTP90Ms/1000)
+	case r.CacheDelta != nil && *r.CacheDelta <= -20:
+		r.Level = "bad"
+		r.Verdict = "缓存率下降"
+		r.Summary = fmt.Sprintf("缓存命中率较前 1 小时下降 %.1f 个百分点", -*r.CacheDelta)
+	case r.ClientFailRate >= 3:
+		r.Level = "warn"
+		r.Verdict = dominantFailVerdict(r, "失败率偏高")
+		r.Summary = fmt.Sprintf("失败率 %.1f%%（%d/%d）", r.ClientFailRate, r.ClientFail, r.ClientTotal)
+	case r.TTFTP90Ms != nil && *r.TTFTP90Ms >= 6000:
+		r.Level = "warn"
+		r.Verdict = "首字偏慢"
+		r.Summary = fmt.Sprintf("首字耗时 P90 达到 %.1fs", *r.TTFTP90Ms/1000)
+	case r.CacheDelta != nil && *r.CacheDelta <= -10:
+		r.Level = "warn"
+		r.Verdict = "缓存率下降"
+		r.Summary = fmt.Sprintf("缓存命中率较前 1 小时下降 %.1f 个百分点", -*r.CacheDelta)
+	case r.Rescued >= 5 && r.ClientTotal+r.Rescued > 0 && float64(r.Rescued)*100/float64(r.ClientTotal+r.Rescued) >= 5:
+		r.Level = "warn"
+		r.Verdict = "重试偏多"
+		r.Summary = fmt.Sprintf("自动换号重试成功 %d 次（占比 %.1f%%）", r.Rescued, r.RescueRate)
+	case r.Capacity > 0 && float64(r.Concurrency)/float64(r.Capacity) >= 0.85:
+		r.Level = "warn"
+		r.Verdict = "并发接近上限"
+		r.Summary = fmt.Sprintf("当前并发 %d / %d（%.0f%%）", r.Concurrency, r.Capacity, float64(r.Concurrency)*100/float64(r.Capacity))
+	default:
+		r.Level = "good"
+		r.Verdict = "运行正常"
+		r.Summary = fmt.Sprintf("失败率 %.1f%%，可用账号 %d 个", r.ClientFailRate, r.Serving)
+	}
+}
+
+func tierRank(level string) int {
+	switch level {
+	case "bad":
+		return 0
+	case "warn":
+		return 1
+	case "good":
+		return 2
+	default:
+		return 3
+	}
+}
+
+func sortOverviewGroups(groups []OverviewGroup) {
+	sort.SliceStable(groups, func(i, j int) bool {
+		x, y := groups[i], groups[j]
+		rx, ry := tierRank(x.Level), tierRank(y.Level)
+		if rx != ry {
+			return rx < ry
+		}
+		if x.ClientFail != y.ClientFail {
+			return x.ClientFail > y.ClientFail
+		}
+		if x.ClientFailRate != y.ClientFailRate {
+			return x.ClientFailRate > y.ClientFailRate
+		}
+		if x.ClientTotal != y.ClientTotal {
+			return x.ClientTotal > y.ClientTotal
+		}
+		return x.ID < y.ID
+	})
+}
+
+// Overview 按指定时间窗（900 | 3600 | 86400）的调度总览
+func (s *Service) Overview(ctx context.Context, windowSec int) (*Overview, error) {
 	st, err := s.load(ctx)
 	if err != nil {
 		return nil, err
 	}
+	return s.overviewOf(ctx, st, windowSec)
+}
+
+func (s *Service) overviewOf(ctx context.Context, st *state, windowSec int) (*Overview, error) {
+	win := normalizeWindowSec(windowSec)
 	al := s.allocationOf(st)
 	byAcc, byGroup := ruleCounts(st.rules)
 	states := accountStates(st, al, byAcc)
-	from := st.tr.NowBucket() - 23*3600
-	out := &Overview{Apply: st.cfg.Apply, AsOf: st.now, Platforms: []OverviewPlatform{}, Groups: []OverviewGroup{}, Guarded: []GuardedAcc{}, Names: st.names()}
+	now := effectiveNow(st)
+
+	var from, prevFrom, prevTo int64
+	if st.tr != nil {
+		nb := st.tr.NowBucket()
+		from = nb - 23*3600
+		prevFrom = nb - 47*3600
+		prevTo = nb - 23*3600
+	}
+
+	out := &Overview{
+		Apply:     st.cfg.Apply,
+		AsOf:      st.now,
+		WindowSec: win,
+		Platforms: []OverviewPlatform{},
+		Groups:    []OverviewGroup{},
+		Guarded:   []GuardedAcc{},
+		Names:     st.names(),
+	}
+	if win != 86400 && s.DB != nil {
+		out.AsOf = now
+	}
 	out.Todo, out.Snoozed = s.todo(ctx, st, byAcc, states)
 
-	plats := map[string]*OverviewPlatform{}
-	ids := map[string]map[int64]bool{}
-	for _, a := range st.serving("") {
-		p := plats[a.Platform]
-		if p == nil {
-			p = &OverviewPlatform{Platform: a.Platform, States: map[string]int{}}
-			plats[a.Platform] = p
-			ids[a.Platform] = map[int64]bool{}
+	activeGroupIDs := make([]int64, 0, len(st.cat.GroupIDs))
+	for _, gid := range st.cat.GroupIDs {
+		if g := st.cat.Groups[gid]; g != nil && g.Active() {
+			activeGroupIDs = append(activeGroupIDs, gid)
 		}
-		p.Accounts++
-		p.States[states[a.ID]]++
-		ids[a.Platform][a.ID] = true
 	}
-	for k, p := range plats {
-		d := st.tr.Sum(TFilter{Accounts: ids[k], From: from})
-		p.OK, p.Fail = d.Requests, d.Failed()
-		out.Platforms = append(out.Platforms, *p)
+
+	var narrow *narrowWindowData
+	if win != 86400 && s.DB != nil {
+		var err error
+		narrow, err = s.loadNarrowWindowCached(ctx, st, win, now)
+		if err != nil {
+			return nil, err
+		}
 	}
-	sort.Slice(out.Platforms, func(i, j int) bool {
-		return out.Platforms[i].OK+out.Platforms[i].Fail > out.Platforms[j].OK+out.Platforms[j].Fail
-	})
+	conc := st.cat.Concurrency(ctx, s.DB, s.Ops, activeGroupIDs, false)
+
+	var gateCfg GateConfig
+	var gateStates map[int64]GateState
+	hasGate := s.GateLayer != nil
+	if hasGate {
+		gateCfg = s.GateLayer.Config()
+		gateStates = s.GateLayer.States()
+	}
 
 	guarded := guardedByGroup(al)
 	all := map[int64]*GuardedAcc{}
-	for _, gid := range st.cat.GroupIDs {
+
+	for _, gid := range activeGroupIDs {
 		g := st.cat.Groups[gid]
-		var good, bad int64
-		st.tr.Each(TFilter{Group: gid, From: from}, func(r *TRow) {
-			if a := st.cat.Accounts[r.Account]; a != nil && a.Serving() {
-				good += r.Requests
-				bad += r.Failed()
+		var (
+			curAgg         Agg
+			prevCacheRead  int64
+			prevCacheTotal int64
+		)
+		if narrow != nil {
+			for k, a := range narrow.ByKey {
+				if k.Group == gid {
+					curAgg = curAgg.Add(a)
+				}
 			}
-		})
-		if good+bad == 0 {
-			continue
+			if pc, ok := narrow.PrevCache[gid]; ok {
+				prevCacheRead, prevCacheTotal = pc[0], pc[1]
+			}
+		} else if st.tr != nil {
+			st.tr.Each(TFilter{Group: gid, From: from}, func(r *TRow) {
+				curAgg = curAgg.Add(r.Agg)
+			})
+			st.tr.Each(TFilter{Group: gid, From: prevFrom, To: prevTo}, func(r *TRow) {
+				prevCacheRead += r.CacheRead
+				prevCacheTotal += r.CacheTotal
+			})
 		}
-		row := OverviewGroup{ID: gid, Name: g.Name, Platform: g.Platform, OK: good, Fail: bad, Guarded: len(guarded[gid]), GuardedAccounts: guardedList(guarded[gid])}
+
+		row := OverviewGroup{
+			ID:              gid,
+			Name:            g.Name,
+			Platform:        g.Platform,
+			Accounts:        len(g.Accounts),
+			Guarded:         len(guarded[gid]),
+			GuardedAccounts: guardedList(guarded[gid]),
+			Concurrency:     conc.GroupSlots[gid],
+			Users:           conc.GroupUsers[gid],
+			Keys:            conc.GroupKeys[gid],
+		}
 		for id, x := range guarded[gid] {
 			y := all[id]
 			if y == nil {
@@ -281,21 +613,71 @@ func (s *Service) Overview(ctx context.Context) (*Overview, error) {
 			}
 		}
 		for _, id := range g.Accounts {
-			if a := st.cat.Accounts[id]; a != nil && a.Serving() {
-				row.Serving++
-				if byGroup[groupAcc{gid, id}].mostlyZero() {
-					row.ZeroAccounts++
-				}
+			a := st.cat.Accounts[id]
+			if a == nil || !a.Serving() {
+				continue
+			}
+			okServ, _ := s.groupAccountStatus(st, al, gid, a, gateCfg, gateStates, hasGate)
+			if !okServ {
+				row.BlockedAccounts++
+				continue
+			}
+			row.Serving++
+			if a.Concurrency > 0 {
+				row.Capacity += a.Concurrency
+			}
+			if byGroup[groupAcc{gid, id}].mostlyZero() {
+				row.ZeroAccounts++
 			}
 		}
+		populateOverviewGroupMetrics(&row, curAgg, prevCacheRead, prevCacheTotal)
+		judgeOverviewGroup(&row)
 		out.Groups = append(out.Groups, row)
 	}
-	sort.SliceStable(out.Groups, func(i, j int) bool {
-		x, y := out.Groups[i], out.Groups[j]
-		if x.Platform != y.Platform {
-			return x.Platform < y.Platform
+	sortOverviewGroups(out.Groups)
+
+	plats := map[string]*OverviewPlatform{}
+	for _, a := range st.serving("") {
+		p := plats[a.Platform]
+		if p == nil {
+			p = &OverviewPlatform{Platform: a.Platform, States: map[string]int{}}
+			plats[a.Platform] = p
 		}
-		return x.OK+x.Fail > y.OK+y.Fail
+		p.Accounts++
+		p.States[states[a.ID]]++
+	}
+	for _, g := range out.Groups {
+		p := plats[g.Platform]
+		if p == nil {
+			p = &OverviewPlatform{Platform: g.Platform, States: map[string]int{}}
+			plats[g.Platform] = p
+		}
+		p.GroupsCount++
+		switch g.Level {
+		case "bad":
+			p.BadGroups++
+		case "warn":
+			p.WarnGroups++
+		}
+		p.OK += g.OK
+		p.Fail += g.Fail
+	}
+	for _, p := range plats {
+		out.Platforms = append(out.Platforms, *p)
+	}
+	sort.Slice(out.Platforms, func(i, j int) bool {
+		if out.Platforms[i].BadGroups != out.Platforms[j].BadGroups {
+			return out.Platforms[i].BadGroups > out.Platforms[j].BadGroups
+		}
+		if out.Platforms[i].WarnGroups != out.Platforms[j].WarnGroups {
+			return out.Platforms[i].WarnGroups > out.Platforms[j].WarnGroups
+		}
+		ti := out.Platforms[i].OK + out.Platforms[i].Fail
+		tj := out.Platforms[j].OK + out.Platforms[j].Fail
+		if ti != tj {
+			return ti > tj
+		}
+		return out.Platforms[i].Platform < out.Platforms[j].Platform
 	})
 	out.Guarded = guardedList(all)
 	return out, nil

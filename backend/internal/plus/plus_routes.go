@@ -30,6 +30,7 @@ func RegisterRoutes(
 	settings *service.SettingService,
 	userSvc *service.UserService,
 	emailSvc *service.EmailService,
+	ops *service.OpsService,
 ) {
 	h := NewHandler(apiKey, sub, settings)
 
@@ -49,7 +50,7 @@ func RegisterRoutes(
 
 	registerChannelStatus(v1, plus, adminAuth, sub)
 	registerIQ(v1, plus, adminAuth, sub, apiKey)
-	registerDispatch(v1, adminAuth, sub)
+	registerDispatch(v1, adminAuth, sub, ops)
 	registerFeedback(v1, plus, adminAuth, sub, pointsSvc != nil)
 	registerEmailVerify(v1, plus, adminAuth, sub, settings, userSvc, emailSvc, pointsSvc != nil)
 }
@@ -85,7 +86,7 @@ func registerFeedback(v1, userGroup *gin.RouterGroup, adminAuth gin.HandlerFunc,
 }
 
 // registerDispatch wires 上游调度台（检测 + 判定 + 待处理 + 调度调整 + 操作记录），只有管理端接口。
-func registerDispatch(v1 *gin.RouterGroup, adminAuth gin.HandlerFunc, sub *service.SubscriptionService) {
+func registerDispatch(v1 *gin.RouterGroup, adminAuth gin.HandlerFunc, sub *service.SubscriptionService, ops *service.OpsService) {
 	db, err := service.PlusSQLDB(sub)
 	if err != nil {
 		log.Printf("[plus.dispatch] disabled: %v", err)
@@ -93,7 +94,7 @@ func registerDispatch(v1 *gin.RouterGroup, adminAuth gin.HandlerFunc, sub *servi
 	}
 	admin := v1.Group("/plus/admin")
 	admin.Use(adminAuth)
-	dispatch.Register(db, v1, admin)
+	dispatch.Register(db, v1, admin, ops)
 }
 
 // registerIQ wires 模型智商检测（鹈鹕画图画廊 + 定时检测）。

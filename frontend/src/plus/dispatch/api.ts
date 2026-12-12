@@ -689,12 +689,18 @@ export interface SheetReq {
 /** 一个账号（或线路上的一个账号）的调度状态，同时满足几个时取最重的 */
 export type DispatchState = 'paused' | 'reduced' | 'failing' | 'zero' | 'fresh' | 'normal'
 
+export type WindowSec = 900 | 3600 | 86400
+export type DiagLevel = 'bad' | 'warn' | 'good' | 'idle'
+
 export interface OverviewPlatform {
   platform: string
   accounts: number
   ok: number
   fail: number
   states: Partial<Record<DispatchState, number>>
+  groups_count?: number
+  bad_groups?: number
+  warn_groups?: number
 }
 
 export interface OverviewGroup {
@@ -711,6 +717,130 @@ export interface OverviewGroup {
   guarded: number
   /** 就是这几个账号和各自的模型 */
   guarded_accounts: GuardedAcc[]
+  // 分组诊断扩展字段
+  accounts?: number
+  blocked_accounts?: number
+  capacity?: number
+  concurrency?: number
+  users?: number
+  keys?: number
+  requests?: number
+  errors?: number
+  limited?: number
+  no_account_503?: number
+  client_total?: number
+  client_fail?: number
+  client_fail_rate?: number
+  rescued?: number
+  rescue_rate?: number
+  ttft_p90_ms?: number | null
+  ttft_samples?: number
+  tps?: number | null
+  tps_samples?: number
+  cache_rate?: number
+  cache_read?: number
+  cache_total?: number
+  cache_delta?: number | null
+  cache_alert?: boolean
+  level?: DiagLevel
+  verdict?: string
+  summary?: string
+  reasons?: string[]
+}
+
+export interface SharedBadAccountGroup {
+  id: number
+  name: string
+  platform: string
+  fail_rate: number
+  state: string
+}
+
+export interface SharedBadAccount {
+  account_id: number
+  account_name: string
+  reason: string
+  other_groups: SharedBadAccountGroup[]
+}
+
+export interface TrendPoint {
+  t: number
+  requests: number
+  errors: number
+  limited: number
+  client_total: number
+  client_fail_rate: number
+  ttft_p90_ms?: number | null
+  cache_rate: number
+  cache_read: number
+  cache_total: number
+  tps: number | null
+  tps_n: number
+}
+
+export interface TrendSeries {
+  bucket_sec: number
+  from: string
+  to: string
+  points: TrendPoint[]
+}
+
+export interface FailureSlice {
+  category: string
+  label: string
+  count: number
+  share: number
+}
+
+export interface CrossGroupStatus {
+  total_groups: number
+  failing_groups: number
+  other_group_names: string[]
+}
+
+export interface AccountAttributionRow {
+  account_id: number
+  name: string
+  platform: string
+  status: string
+  schedulable: boolean
+  share: number
+  requests: number
+  attempt_fails: number
+  attempt_fail_rate: number
+  ttft_p90_ms?: number | null
+  tps: number | null
+  cache_rate: number
+  top_model?: string
+  top_reason?: string
+  block_reason?: string
+  concurrency: number
+  max_concurrency: number
+  waiting: number
+  probe_item_id: number
+  cross_group?: CrossGroupStatus
+}
+
+export interface RealtimeUserRow {
+  user_id: number
+  email: string
+  username: string
+  keys: number
+  concurrency: number
+  max: number
+  waiting: number
+  load_rate: number
+}
+
+export interface WindowUserRow {
+  user_id: number
+  email: string
+  username: string
+  requests: number
+  errors: number
+  error_rate: number
+  total_tokens: number
+  cost_usd: number
 }
 
 /** 被故障保护暂停或压低的账号：故障保护按「账号 × 模型」记，不分分组 */
@@ -825,6 +955,7 @@ export interface AllocHistory {
 export interface Overview {
   apply: boolean
   as_of: string
+  window_sec?: number
   platforms: OverviewPlatform[]
   groups: OverviewGroup[]
   /** 故障保护中的账号，按账号去重（各分组里的「故障保护中」是同一批账号重复出现） */
@@ -870,6 +1001,10 @@ export interface GroupLane {
   model: string
   ok: number
   fail: number
+  client_fail_rate?: number
+  ttft_p90_ms?: number | null
+  tps?: number | null
+  cache_rate?: number
   rows: GroupLaneRow[]
   /** 零权重又没有流量的账号，不占一行 */
   idle: number[]
@@ -909,9 +1044,16 @@ export interface GroupAccount {
 export interface GroupDetail {
   apply: boolean
   as_of: string
+  window_sec?: number
   group: OverviewGroup
+  shared_bad_accounts?: SharedBadAccount[]
+  trend?: TrendSeries
+  failures?: FailureSlice[]
   accounts: GroupAccount[]
   lanes: GroupLane[]
+  account_attributions?: AccountAttributionRow[]
+  realtime_users?: RealtimeUserRow[]
+  window_users?: WindowUserRow[]
   /** 这个分组里的人工设定（不含初始基线） */
   manual: (Rule & { operator: string; note: string })[]
   /** 这个分组生效的自动权重策略；空 = 自动分配关着 */
@@ -1167,11 +1309,11 @@ export const dispatchApi = {
   badges: () => get<Record<string, string>>('/badges'),
   runtime: () => get<RuntimeView>('/runtime'),
   timeline: (accountId = 0, days = 30) => get<TimelineEntry[]>('/timeline', { account_id: accountId, days }),
-  overview: () => get<Overview>('/overview'),
+  overview: (windowSec?: number) => get<Overview>('/overview', windowSec != null ? { window: windowSec } : undefined),
   detectHealth: () => get<DetectHealth>('/detect/health'),
   silence: (id: number) => get<SilenceView>(`/accounts/${id}/silence`),
   allocHistory: (groupId: number, model: string, hours = 24) => get<AllocHistory>('/allocation/history', { group_id: groupId, model, hours }),
-  overviewGroup: (id: number) => get<GroupDetail>(`/overview/groups/${id}`),
+  overviewGroup: (id: number, windowSec?: number) => get<GroupDetail>(`/overview/groups/${id}`, windowSec != null ? { window: windowSec } : undefined),
 
   runsBoard: (q: RunsQuery) => get<RunsBoard>('/runs/board', q as Record<string, unknown>),
   runsList: (q: RunsQuery, beforeId?: number) => get<Run[]>('/runs', { ...q, before_id: beforeId }),

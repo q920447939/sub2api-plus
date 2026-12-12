@@ -1,15 +1,17 @@
 package dispatch
 
 import (
-	"github.com/Wei-Shaw/sub2api/internal/plus/dispatch/runtime"
-
 	"context"
+	"database/sql"
 	"log"
 	"sort"
 	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/plus/channelstatus"
+	"github.com/Wei-Shaw/sub2api/internal/plus/dispatch/runtime"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"golang.org/x/sync/singleflight"
 )
 
 // ChannelRules 渠道状态的健康规则（「和渠道状态用同一套规则」时读它）
@@ -19,6 +21,8 @@ type ChannelRules interface {
 
 // Service 上游调度台的用例（按关注点拆在 service_*.go）
 type Service struct {
+	DB        *sql.DB
+	Ops       *service.OpsService
 	Config    ConfigStore
 	Setup     SetupStore
 	Runs      RunStore
@@ -49,6 +53,9 @@ type Service struct {
 	lastMu    sync.Mutex
 	lastAt    time.Time
 	lastVal   map[int64]time.Time
+	diagSF    singleflight.Group
+	diagMu    sync.Mutex
+	diagTTLs  map[string]any
 }
 
 // state 一次请求要用的只读数据

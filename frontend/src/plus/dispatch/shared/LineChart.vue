@@ -31,12 +31,13 @@ const props = withDefaults(
     labels: string[]
     fmt?: (v: number) => string
     stacked?: boolean
+    area?: boolean
     legend?: boolean
     markers?: { index: number; label: string }[]
     height?: number
     zeroBased?: boolean
   }>(),
-  { fmt: (v: number) => String(Math.round(v * 10) / 10), stacked: false, legend: true, markers: () => [], height: 260, zeroBased: false }
+  { fmt: (v: number) => String(Math.round(v * 10) / 10), stacked: false, area: false, legend: true, markers: () => [], height: 260, zeroBased: false }
 )
 
 const dark = computed(() => document.documentElement.classList.contains('dark'))
@@ -57,10 +58,10 @@ const chartData = computed(() => ({
     data: props.stacked ? l.values.map((v) => v ?? 0) : l.values,
     hidden: !!l.hidden,
     borderColor: alpha(l.color, l.opacity ?? 1),
-    backgroundColor: props.stacked ? alpha(l.color, 0.55) : l.color,
+    backgroundColor: props.stacked ? alpha(l.color, 0.55) : props.area ? alpha(l.color, 0.12) : l.color,
     borderWidth: props.stacked ? 1 : l.width ?? 1.8,
     borderDash: l.dashed ? [5, 4] : undefined,
-    fill: props.stacked ? (props.lines.indexOf(l) === 0 ? 'origin' : '-1') : false,
+    fill: props.stacked ? (props.lines.indexOf(l) === 0 ? 'origin' : '-1') : props.area ? 'origin' : false,
     tension: props.stacked ? 0 : 0.3,
     spanGaps: true,
     // 点很少时（新账号、检测频率低）画出数据点，否则一两个点看不见

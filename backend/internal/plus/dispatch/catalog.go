@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"sort"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ type CatAccount struct {
 	Type        string    `json:"type"`
 	Status      string    `json:"status"`
 	Schedulable bool      `json:"schedulable"`
+	Concurrency int       `json:"concurrency"`
 	BaseURL     string    `json:"base_url"`
 	CredKey     string    `json:"-"`
 	Rate        float64   `json:"rate_multiplier"`
@@ -59,7 +61,13 @@ type CatGroup struct {
 	ID       int64   `json:"id"`
 	Name     string  `json:"name"`
 	Platform string  `json:"platform"`
+	Status   string  `json:"status"`
 	Accounts []int64 `json:"account_ids"`
+}
+
+// Active 分组是否启用（空状态按 active 处理，兼容测试桩）
+func (g *CatGroup) Active() bool {
+	return g != nil && (g.Status == "" || strings.EqualFold(g.Status, "active"))
 }
 
 // Catalog 账号 / 分组目录快照
@@ -141,7 +149,7 @@ func normalizeBaseURL(u string) string {
 func (s SQLCatalog) LoadCatalog(ctx context.Context) (*Catalog, error) {
 	cat := &Catalog{Accounts: map[int64]*CatAccount{}, Groups: map[int64]*CatGroup{}, byCred: map[string][]int64{}}
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT a.id, a.name, a.platform, a.type, a.status, a.schedulable,
+		SELECT a.id, a.name, a.platform, a.type, a.status, a.schedulable, COALESCE(a.concurrency, 0),
 		       COALESCE(a.credentials->>'base_url', ''), COALESCE(a.credentials->>'api_key', ''),
 		       COALESCE(a.rate_multiplier, 1), a.created_at,
 		       COALESCE(ARRAY(SELECT ag.group_id FROM account_groups ag WHERE ag.account_id = a.id ORDER BY ag.group_id), '{}'),
@@ -160,7 +168,7 @@ func (s SQLCatalog) LoadCatalog(ctx context.Context) (*Catalog, error) {
 			groups      pq.Int64Array
 			creds, extr []byte
 		)
-		if err := rows.Scan(&a.ID, &a.Name, &a.Platform, &a.Type, &a.Status, &a.Schedulable, &a.BaseURL, &key, &a.Rate, &a.CreatedAt, &groups,
+		if err := rows.Scan(&a.ID, &a.Name, &a.Platform, &a.Type, &a.Status, &a.Schedulable, &a.Concurrency, &a.BaseURL, &key, &a.Rate, &a.CreatedAt, &groups,
 			&a.Priority, &creds, &extr); err != nil {
 			return nil, err
 		}
@@ -195,14 +203,14 @@ func (s SQLCatalog) LoadCatalog(ctx context.Context) (*Catalog, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	grows, err := s.DB.QueryContext(ctx, `SELECT id, name, platform FROM groups WHERE deleted_at IS NULL ORDER BY id`)
+	grows, err := s.DB.QueryContext(ctx, `SELECT id, name, platform, COALESCE(status, 'active') FROM groups WHERE deleted_at IS NULL ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = grows.Close() }()
 	for grows.Next() {
 		var g CatGroup
-		if err := grows.Scan(&g.ID, &g.Name, &g.Platform); err != nil {
+		if err := grows.Scan(&g.ID, &g.Name, &g.Platform, &g.Status); err != nil {
 			return nil, err
 		}
 		gg := g
@@ -270,4 +278,253 @@ func (c *Catalog) Account(id int64) *CatAccount {
 		return nil
 	}
 	return c.Accounts[id]
+}
+
+// RealtimeUserRow 实时高并发/排队用户（基于 Redis 活跃用户索引）
+type RealtimeUserRow struct {
+	UserID      int64   `json:"user_id"`
+	Email       string  `json:"email"`
+	Username    string  `json:"username"`
+	Keys        int     `json:"keys"`
+	Concurrency int     `json:"concurrency"`
+	Max         int     `json:"max"`
+	Waiting     int     `json:"waiting"`
+	LoadRate    float64 `json:"load_rate"`
+}
+
+// GroupConcurrency 分组与账号的实时并发快照（Redis 只读）
+type GroupConcurrency struct {
+	GroupSlots    map[int64]int
+	GroupUsers    map[int64]int
+	GroupKeys     map[int64]int
+	AccountLoads  map[int64]*service.AccountLoadInfo
+	RealtimeUsers map[int64][]RealtimeUserRow
+}
+
+type activeUserKeyRow struct {
+	keyID    int64
+	userID   int64
+	groupID  int64
+	email    string
+	username string
+	maxConc  int
+}
+
+type concurrencySource interface {
+	ActiveUserIDs(ctx context.Context) []int64
+	AccountsLoadBatch(ctx context.Context, accounts []service.AccountWithConcurrency) map[int64]*service.AccountLoadInfo
+	APIKeyConcurrencyBatch(ctx context.Context, keyIDs []int64) map[int64]int
+	UsersLoadBatch(ctx context.Context, users []service.UserWithConcurrency) map[int64]*service.UserLoadInfo
+	QueryActiveUserKeys(ctx context.Context, activeUserIDs, groupIDs []int64) ([]activeUserKeyRow, error)
+}
+
+type opsConcurrencySource struct {
+	db  *sql.DB
+	ops *service.OpsService
+}
+
+func (s opsConcurrencySource) ActiveUserIDs(ctx context.Context) []int64 {
+	return service.PlusActiveUserIDs(ctx, s.ops)
+}
+
+func (s opsConcurrencySource) AccountsLoadBatch(ctx context.Context, accounts []service.AccountWithConcurrency) map[int64]*service.AccountLoadInfo {
+	return service.PlusAccountsLoadBatch(ctx, s.ops, accounts)
+}
+
+func (s opsConcurrencySource) APIKeyConcurrencyBatch(ctx context.Context, keyIDs []int64) map[int64]int {
+	return service.PlusAPIKeyConcurrencyBatch(ctx, s.ops, keyIDs)
+}
+
+func (s opsConcurrencySource) UsersLoadBatch(ctx context.Context, users []service.UserWithConcurrency) map[int64]*service.UserLoadInfo {
+	return service.PlusUsersLoadBatch(ctx, s.ops, users)
+}
+
+func (s opsConcurrencySource) QueryActiveUserKeys(ctx context.Context, activeUserIDs, groupIDs []int64) ([]activeUserKeyRow, error) {
+	if s.db == nil || len(activeUserIDs) == 0 || len(groupIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT k.id, k.user_id, k.group_id, COALESCE(u.email, ''), COALESCE(u.username, ''), COALESCE(u.concurrency, 0)
+		FROM api_keys k
+		JOIN users u ON u.id = k.user_id
+		WHERE k.deleted_at IS NULL
+		  AND u.deleted_at IS NULL
+		  AND k.status = 'active'
+		  AND k.user_id = ANY($1)
+		  AND k.group_id = ANY($2)`, pq.Array(activeUserIDs), pq.Array(groupIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []activeUserKeyRow
+	for rows.Next() {
+		var r activeUserKeyRow
+		if err := rows.Scan(&r.keyID, &r.userID, &r.groupID, &r.email, &r.username, &r.maxConc); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// Concurrency 读取指定分组的实时并发快照：
+// 1) 上游账号侧并发通过 PlusAccountsLoadBatch 读取；
+// 2) 用户/Key 侧并发先从 Redis concurrency:user:active_index 获取活跃用户 ID，
+//    仅查询这些活跃用户在目标分组下的 api_keys；若活跃用户为空，零次 DB/Redis Key 批查。
+func (c *Catalog) Concurrency(ctx context.Context, db *sql.DB, ops *service.OpsService, groupIDs []int64, withUsers bool) GroupConcurrency {
+	if c == nil || ops == nil || len(groupIDs) == 0 {
+		return GroupConcurrency{
+			GroupSlots:    map[int64]int{},
+			GroupUsers:    map[int64]int{},
+			GroupKeys:     map[int64]int{},
+			AccountLoads:  map[int64]*service.AccountLoadInfo{},
+			RealtimeUsers: map[int64][]RealtimeUserRow{},
+		}
+	}
+	return c.concurrencyWithSource(ctx, opsConcurrencySource{db: db, ops: ops}, groupIDs, withUsers)
+}
+
+func (c *Catalog) concurrencyWithSource(ctx context.Context, src concurrencySource, groupIDs []int64, withUsers bool) GroupConcurrency {
+	out := GroupConcurrency{
+		GroupSlots:    map[int64]int{},
+		GroupUsers:    map[int64]int{},
+		GroupKeys:     map[int64]int{},
+		AccountLoads:  map[int64]*service.AccountLoadInfo{},
+		RealtimeUsers: map[int64][]RealtimeUserRow{},
+	}
+	if c == nil || src == nil || len(groupIDs) == 0 {
+		return out
+	}
+
+	// 1. 读取目标分组关联账号的上游槽位与排队数
+	seenAcc := map[int64]bool{}
+	accReqs := make([]service.AccountWithConcurrency, 0)
+	for _, gid := range groupIDs {
+		g := c.Groups[gid]
+		if g == nil {
+			continue
+		}
+		for _, aid := range g.Accounts {
+			if seenAcc[aid] {
+				continue
+			}
+			seenAcc[aid] = true
+			if a := c.Accounts[aid]; a != nil {
+				accReqs = append(accReqs, service.AccountWithConcurrency{ID: a.ID, MaxConcurrency: a.Concurrency})
+			}
+		}
+	}
+	if len(accReqs) > 0 {
+		if m := src.AccountsLoadBatch(ctx, accReqs); m != nil {
+			out.AccountLoads = m
+		}
+	}
+
+	// 2. 先取活跃用户索引；无活跃用户时直接跳过 api_keys 查询和 Key/User 批查
+	activeUserIDs := src.ActiveUserIDs(ctx)
+	if len(activeUserIDs) == 0 {
+		return out
+	}
+
+	keys, err := src.QueryActiveUserKeys(ctx, activeUserIDs, groupIDs)
+	if err != nil {
+		log.Printf("[plus.dispatch] query active user keys: %v", err)
+		return out
+	}
+	if len(keys) == 0 {
+		return out
+	}
+
+	keyIDs := make([]int64, 0, len(keys))
+	userMax := map[int64]int{}
+	userMeta := map[int64][2]string{}
+	for _, k := range keys {
+		keyIDs = append(keyIDs, k.keyID)
+		userMax[k.userID] = k.maxConc
+		userMeta[k.userID] = [2]string{k.email, k.username}
+	}
+
+	keyConcs := src.APIKeyConcurrencyBatch(ctx, keyIDs)
+	userReqs := make([]service.UserWithConcurrency, 0, len(userMax))
+	for uid, mc := range userMax {
+		userReqs = append(userReqs, service.UserWithConcurrency{ID: uid, MaxConcurrency: mc})
+	}
+	userLoads := src.UsersLoadBatch(ctx, userReqs)
+
+	type groupUserAgg struct {
+		keys        int
+		concurrency int
+	}
+	byGroupUser := map[int64]map[int64]*groupUserAgg{}
+	for _, k := range keys {
+		cval := keyConcs[k.keyID]
+		out.GroupSlots[k.groupID] += cval
+		if cval > 0 {
+			out.GroupKeys[k.groupID]++
+		}
+		gu := byGroupUser[k.groupID]
+		if gu == nil {
+			gu = map[int64]*groupUserAgg{}
+			byGroupUser[k.groupID] = gu
+		}
+		ua := gu[k.userID]
+		if ua == nil {
+			ua = &groupUserAgg{}
+			gu[k.userID] = ua
+		}
+		ua.keys++
+		ua.concurrency += cval
+	}
+
+	for gid, users := range byGroupUser {
+		var rt []RealtimeUserRow
+		for uid, ua := range users {
+			waiting := 0
+			if ul := userLoads[uid]; ul != nil {
+				waiting = ul.WaitingCount
+			}
+			if ua.concurrency == 0 && waiting == 0 {
+				continue
+			}
+			out.GroupUsers[gid]++
+			if withUsers {
+				maxC := userMax[uid]
+				var lr float64
+				if maxC > 0 {
+					lr = round1(float64(ua.concurrency+waiting) * 100 / float64(maxC))
+				}
+				meta := userMeta[uid]
+				rt = append(rt, RealtimeUserRow{
+					UserID:      uid,
+					Email:       meta[0],
+					Username:    meta[1],
+					Keys:        ua.keys,
+					Concurrency: ua.concurrency,
+					Max:         maxC,
+					Waiting:     waiting,
+					LoadRate:    lr,
+				})
+			}
+		}
+		if withUsers && len(rt) > 0 {
+			sort.Slice(rt, func(i, j int) bool {
+				li, lj := rt[i].Concurrency+rt[i].Waiting, rt[j].Concurrency+rt[j].Waiting
+				if li != lj {
+					return li > lj
+				}
+				if rt[i].Waiting != rt[j].Waiting {
+					return rt[i].Waiting > rt[j].Waiting
+				}
+				if rt[i].Concurrency != rt[j].Concurrency {
+					return rt[i].Concurrency > rt[j].Concurrency
+				}
+				return rt[i].UserID < rt[j].UserID
+			})
+			if len(rt) > 20 {
+				rt = rt[:20]
+			}
+			out.RealtimeUsers[gid] = rt
+		}
+	}
+	return out
 }

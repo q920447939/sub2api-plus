@@ -28,7 +28,7 @@ func observeBillingReading(gate *AccountGate, accountID int64, r BillingReading)
 }
 
 // Register 装配（Composition Root）：注册检测器、启动后台任务、挂管理端路由、把钩子接到上游选号。
-func Register(db *sql.DB, v1, admin *gin.RouterGroup) {
+func Register(db *sql.DB, v1, admin *gin.RouterGroup, ops *service.OpsService) {
 	ctx := context.Background()
 	repo := NewRepository(db)
 	llm := newIQCompleter()
@@ -92,9 +92,10 @@ func Register(db *sql.DB, v1, admin *gin.RouterGroup) {
 	sched := &Scheduler{Config: repo, Setup: repo, Runs: repo, Planner: planner, Snap: snap, Exec: exec, Audit: repo, Timeline: repo}
 
 	preview := &Previewer{Store: repo}
-	svc := &Service{Config: repo, Setup: repo, Runs: repo, Ignores: repo, Rules: repo, AuditDB: repo,
+	svc := &Service{DB: db, Ops: ops, Config: repo, Setup: repo, Runs: repo, Ignores: repo, Rules: repo, AuditDB: repo,
 		Channel: channelstatus.NewRepository(db), Registry: registry, Planner: planner, Snap: snap, Detect: detect, Sched: sched,
-		Library: library, Preview: preview, Guard: guard, Policy: policy, GateLayer: gate, Gates: repo, Timeline: repo, Snoozes: repo, Locks: repo, Failures: repo, History: repo, OnRules: runner.Wake, LastSeen: lastSeenQuery(db)}
+		Library: library, Preview: preview, Guard: guard, Policy: policy, GateLayer: gate, Gates: repo, Timeline: repo, Snoozes: repo, Locks: repo, Failures: repo, History: repo, OnRules: runner.Wake, LastSeen: lastSeenQuery(db),
+		diagTTLs: map[string]any{}}
 	// 上游余额和实际倍率：用账号自己的 Key 只读读取它的上游（官方地址不读），到点才读
 	svc.Billing = &BillingService{Store: repo, HTTP: newBillingHTTP(), IsOfficial: service.PlusIsOfficialAPIBaseURL, DB: db,
 		Config: func(ctx context.Context) BillingConfig {

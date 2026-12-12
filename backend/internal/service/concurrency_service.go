@@ -61,6 +61,12 @@ type APIKeyConcurrencyCache interface {
 	GetAPIKeyConcurrencyBatch(ctx context.Context, apiKeyIDs []int64) (map[int64]int, error)
 }
 
+// ActiveUserIndexCache exposes read-only access to the Redis active user index
+// so diagnostic views can inspect only currently active users instead of scanning all keys.
+type ActiveUserIndexCache interface {
+	GetActiveUserIDs(ctx context.Context) ([]int64, error)
+}
+
 // OpenAIWSIngressLeaseCache owns the short-lived distributed lease used to
 // bound live client WebSocket sessions. It is deliberately independent of the
 // request-slot namespace: idle ingress connections do not occupy turn slots.
@@ -224,6 +230,7 @@ const (
 	accountLoadBatchFetchTimeout    = 3 * time.Second
 	maxAccountLoadBatchCacheEntries = 256
 	apiKeyConcurrencyFetchTimeout   = 3 * time.Second
+	activeUserIndexFetchTimeout     = 2 * time.Second
 	apiKeySlotTrackTimeout          = 2 * time.Second
 )
 
@@ -710,6 +717,32 @@ func (s *ConcurrencyService) GetUsersLoadBatch(ctx context.Context, users []User
 		return map[int64]*UserLoadInfo{}, nil
 	}
 	return s.cache.GetUsersLoadBatch(ctx, users)
+}
+
+// GetActiveUserIDs returns sorted, deduplicated active user IDs from Redis active index.
+// Best-effort: returns nil, nil when cache is absent, unsupported, or errors.
+func (s *ConcurrencyService) GetActiveUserIDs(ctx context.Context) ([]int64, error) {
+	if s == nil || s.cache == nil {
+		return nil, nil
+	}
+	cache, ok := s.cache.(ActiveUserIndexCache)
+	if !ok {
+		return nil, nil
+	}
+
+	baseCtx := context.Background()
+	if ctx != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	redisCtx, cancel := context.WithTimeout(baseCtx, activeUserIndexFetchTimeout)
+	defer cancel()
+
+	ids, err := cache.GetActiveUserIDs(redisCtx)
+	if err != nil {
+		logger.LegacyPrintf("service.concurrency", "Warning: get active user ids failed: %v", err)
+		return nil, nil
+	}
+	return ids, nil
 }
 
 // CleanupExpiredAccountSlots removes expired slots for one account (background task).

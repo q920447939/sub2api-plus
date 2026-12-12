@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log"
 	"math"
@@ -17,34 +18,59 @@ import (
 // Agg 一段时间内（分组 × 账号 × 模型）的真实流量汇总
 type Agg struct {
 	Requests   int64   `json:"requests"` // 成功
-	Errors     int64   `json:"errors"`   // 上游 5xx / 超时 / 连接中断（不含用户侧错误、429）
-	Limited    int64   `json:"limited"`  // 上游 429
+	Errors     int64   `json:"errors"`   // 兼容旧口径：account_id > 0 的上游 5xx / 超时 / 连接中断等失败（不含 429、503 无号）
+	Limited    int64   `json:"limited"`  // 兼容旧口径：account_id > 0 的上游 429
 	TTFTP90    float64 `json:"-"`        // 毫秒（近似：按样本数加权合并）
 	TTFTN      int64   `json:"-"`
 	TTFTP50    float64 `json:"-"` // 毫秒（健康分用的口径，和渠道状态一致）
 	P50N       int64   `json:"-"`
 	OutTokens  int64   `json:"-"` // 只统计流式、输出不少于 50 token 的请求（回答太短时「输出 ÷ 用时」没有意义）
 	GenMs      int64   `json:"-"`
+	TPSN       int64   `json:"-"` // 满足 stream AND output_tokens >= 50 AND duration_ms > COALESCE(first_token_ms, 0) 的真实样本数
 	CacheRead  int64   `json:"-"`
 	CacheTotal int64   `json:"-"`
-	// 失败的请求后来怎样了（都已计在 Errors / Limited 里）：换号救回、回答中途断开；其余是客户看到了报错
+	// 失败的请求后来怎样了（对 account_id > 0 都已计在 Errors / Limited 里）：换号救回、回答中途断开；其余是客户看到了报错
 	Rescued   int64 `json:"-"`
 	Midstream int64 `json:"-"`
+	// 诊断新口径：客户有损失败（不含 Rescued/Midstream；包含 account_id=0 的 503 无号拒单）
+	ClientErrors  int64 `json:"-"`
+	ClientLimited int64 `json:"-"`
+	// 多跳尝试失败（解析 upstream_errors JSONB 还原每一跳失败的 account_id > 0，包含 Rescued 记录里的失败跳）
+	AttemptErrors  int64 `json:"-"`
+	AttemptLimited int64 `json:"-"`
+	// 客户有损失败细分类别（供 24h 失败构成和 judge 判定使用）
+	AuthFail      int64 `json:"-"`
+	Upstream5xx   int64 `json:"-"`
+	TimeoutFail   int64 `json:"-"`
+	NoAccountFail int64 `json:"-"`
 }
 
-// Total 所有请求（成功 + 出错 + 限流）
+// Total 所有请求（成功 + 出错 + 限流，保持兼容口径）
 func (a Agg) Total() int64 { return a.Requests + a.Errors + a.Limited }
 
-// Failed 没接住的请求（出错 + 限流）
+// Failed 没接住的请求（出错 + 限流，保持兼容口径）
 func (a Agg) Failed() int64 { return a.Errors + a.Limited }
+
+// ClientFail 客户有损失败总数（不含已救回、不含中途断流，含 503 无号拒单）
+func (a Agg) ClientFail() int64 { return a.ClientErrors + a.ClientLimited }
+
+// ClientTotal 客户请求总数（成功 + 客户有损失败，不双重计入已救回）
+func (a Agg) ClientTotal() int64 { return a.Requests + a.ClientFail() }
+
+// AttemptFails 账号尝试失败总数（多跳展开）
+func (a Agg) AttemptFails() int64 { return a.AttemptErrors + a.AttemptLimited }
 
 // Add 合并（分位数按样本数加权，近似值）
 func (a Agg) Add(b Agg) Agg {
 	out := Agg{
 		Requests: a.Requests + b.Requests, Errors: a.Errors + b.Errors, Limited: a.Limited + b.Limited,
 		TTFTN: a.TTFTN + b.TTFTN, P50N: a.P50N + b.P50N, OutTokens: a.OutTokens + b.OutTokens, GenMs: a.GenMs + b.GenMs,
-		CacheRead: a.CacheRead + b.CacheRead, CacheTotal: a.CacheTotal + b.CacheTotal,
+		TPSN: a.TPSN + b.TPSN, CacheRead: a.CacheRead + b.CacheRead, CacheTotal: a.CacheTotal + b.CacheTotal,
 		Rescued: a.Rescued + b.Rescued, Midstream: a.Midstream + b.Midstream,
+		ClientErrors: a.ClientErrors + b.ClientErrors, ClientLimited: a.ClientLimited + b.ClientLimited,
+		AttemptErrors: a.AttemptErrors + b.AttemptErrors, AttemptLimited: a.AttemptLimited + b.AttemptLimited,
+		AuthFail: a.AuthFail + b.AuthFail, Upstream5xx: a.Upstream5xx + b.Upstream5xx,
+		TimeoutFail: a.TimeoutFail + b.TimeoutFail, NoAccountFail: a.NoAccountFail + b.NoAccountFail,
 	}
 	if out.TTFTN > 0 {
 		out.TTFTP90 = (a.TTFTP90*float64(a.TTFTN) + b.TTFTP90*float64(b.TTFTN)) / float64(out.TTFTN)
@@ -106,8 +132,8 @@ func NewTrafficSet(now time.Time, rows []TRow) *TrafficSet {
 	return t
 }
 
-// NowBucket 当前（不满一小时的）桶
-func (t *TrafficSet) NowBucket() int64 { return t.NowAt.Truncate(time.Hour).Unix() }
+// NowBucket 当前（不满一小时的）桶（UTC 整点对齐）
+func (t *TrafficSet) NowBucket() int64 { return t.NowAt.UTC().Truncate(time.Hour).Unix() }
 
 // Each 遍历符合条件的桶
 func (t *TrafficSet) Each(f TFilter, fn func(r *TRow)) {
@@ -202,7 +228,7 @@ type SQLTraffic struct{ DB *sql.DB }
 var _ TrafficStore = SQLTraffic{}
 
 // 模型口径：用户请求的模型名（requested_model，旧数据回退 model），和计划里选的模型一致。
-// 错误口径：只算上游（provider / platform 侧）的 5xx、超时、网络错误和 429；用户侧业务限制（余额不足等）不算
+// 错误口径：纳入 upstream / network / account_auth 及 503 无号拒单 / cyber_policy，排除用户侧业务限制。
 const trafficSQL = `
 WITH s AS (
   SELECT %[1]s AS b, group_id, account_id, COALESCE(NULLIF(requested_model, ''), model) AS model,
@@ -212,40 +238,283 @@ WITH s AS (
          percentile_cont(0.5) WITHIN GROUP (ORDER BY first_token_ms) FILTER (WHERE stream AND first_token_ms IS NOT NULL) AS p50,
          COALESCE(SUM(output_tokens) FILTER (WHERE stream AND output_tokens >= 50 AND duration_ms > COALESCE(first_token_ms, 0)), 0) AS ot,
          COALESCE(SUM(duration_ms - COALESCE(first_token_ms, 0)) FILTER (WHERE stream AND output_tokens >= 50 AND duration_ms > COALESCE(first_token_ms, 0)), 0) AS gm,
+         COUNT(*) FILTER (WHERE stream AND output_tokens >= 50 AND duration_ms > COALESCE(first_token_ms, 0)) AS tps_n,
          COALESCE(SUM(cache_read_tokens), 0) AS cr,
          COALESCE(SUM(input_tokens + cache_read_tokens + cache_creation_tokens), 0) AS ct
   FROM usage_logs
   WHERE created_at >= $1 AND created_at < $2 AND group_id IS NOT NULL AND account_id > 0
   GROUP BY 1, 2, 3, 4
 )
-SELECT b, group_id, account_id, model, n, COALESCE(p90, 0), tn, COALESCE(p50, 0), ot, gm, cr, ct FROM s`
+SELECT b, group_id, account_id, model, n, COALESCE(p90, 0), tn, COALESCE(p50, 0), ot, gm, tps_n, cr, ct FROM s`
 
-// trafficErrSQL 上游侧的失败，一条一行：在 Go 里按渠道状态同一套分类器归类，「不算失败」的类别不计入
-// （分类器和渠道状态 V2 是同一个函数 service.ClassifyChannelMonitorV2Error，两边口径一致）
-const trafficErrSQL = `
-SELECT %[1]s AS b, group_id, account_id, COALESCE(NULLIF(requested_model, ''), NULLIF(model, ''), '') AS model,
-       COALESCE(status_code, 0), COALESCE(upstream_status_code, 0), COALESCE(error_type, ''), COALESCE(error_owner, ''),
-       COALESCE(error_source, ''),
-       left(CONCAT_WS(' ', error_message, upstream_error_message, upstream_error_detail, error_body), 4000)
-FROM ops_error_logs
-WHERE created_at >= $1 AND created_at < $2 AND group_id IS NOT NULL AND account_id IS NOT NULL AND account_id > 0
-  AND NOT is_business_limited AND COALESCE(error_owner, '') <> 'client' AND NOT COALESCE(is_count_tokens, FALSE)
-  AND (error_phase IN ('upstream', 'network') OR COALESCE(upstream_status_code, status_code) >= 500
-       OR COALESCE(upstream_status_code, status_code) = 429)`
+// opsErrFilterSQL 与 channelstatus/exclusion.go 对齐的用户侧排除 + 平台/上游错误纳入条件（含 503 无号、account_auth、cyber_policy）
+const opsErrFilterSQL = `
+  o.group_id IS NOT NULL
+  AND NOT COALESCE(o.is_count_tokens, FALSE)
+  AND COALESCE(o.error_owner, '') <> 'client'
+  AND lower(COALESCE(o.error_message, '')) NOT LIKE '%not supported by any configured account%'
+  AND lower(COALESCE(o.error_message, '')) NOT LIKE '%pricing restriction%'
+  AND lower(COALESCE(o.error_message, '')) NOT LIKE '%does not support the requested model%'
+  AND (
+    NOT COALESCE(o.is_business_limited, FALSE)
+    OR COALESCE(o.status_code, 0) = 503
+    OR COALESCE(NULLIF(o.upstream_status_code, 0), o.status_code, 0) = 503
+    OR o.error_type = 'cyber_policy'
+    OR o.error_phase IN ('upstream', 'network', 'account_auth')
+  )
+  AND (
+    o.error_phase IN ('upstream', 'network', 'account_auth')
+    OR COALESCE(NULLIF(o.upstream_status_code, 0), o.status_code, 0) >= 500
+    OR COALESCE(NULLIF(o.upstream_status_code, 0), o.status_code, 0) = 429
+    OR COALESCE(o.status_code, 0) = 503
+    OR o.error_type = 'cyber_policy'
+  )`
+
+// trafficErrSQLHead 平台/上游侧失败，一条一行：在 Go 里按 V2 分类器过滤与多跳展开
+const trafficErrSQLHead = `
+SELECT %[1]s AS b, o.group_id, COALESCE(o.account_id, 0),
+       COALESCE(NULLIF(o.requested_model, ''), NULLIF(o.model, ''), '') AS model,
+       COALESCE(o.status_code, 0), COALESCE(o.upstream_status_code, 0),
+       COALESCE(o.error_type, ''), COALESCE(o.error_owner, ''), COALESCE(o.error_source, ''),
+       COALESCE(o.error_phase, ''),
+       left(CONCAT_WS(' ', NULLIF(o.error_message, ''), NULLIF(o.upstream_error_message, ''), NULLIF(o.upstream_error_detail, ''), NULLIF(o.error_body, '')), 4000),
+       COALESCE(o.upstream_error_message, ''), COALESCE(o.error_message, ''),
+       COALESCE(o.upstream_errors, '[]'::jsonb)::text
+FROM ops_error_logs o
+WHERE o.created_at >= $1 AND o.created_at < $2 AND `
+
+type opsErrRow struct {
+	Bucket             time.Time
+	GroupID            int64
+	AccountID          int64
+	Model              string
+	StatusCode         int
+	UpstreamStatusCode int
+	ErrorType          string
+	ErrorOwner         string
+	ErrorSource        string
+	ErrorPhase         string
+	Message            string
+	UpstreamErrMsg     string
+	ErrorMsg           string
+	UpstreamErrorsRaw  string
+}
+
+type upstreamHop struct {
+	AccountID          int64  `json:"account_id"`
+	UpstreamStatusCode int    `json:"upstream_status_code"`
+	Kind               string `json:"kind"`
+	Stage              string `json:"stage"`
+	Scope              string `json:"scope"`
+	Reason             string `json:"reason"`
+	Message            string `json:"message"`
+	Detail             string `json:"detail"`
+	Code               string `json:"code"`
+	Type               string `json:"type"`
+}
+
+type hopOutcome struct {
+	AccountID int64
+	Agg       Agg
+	Status    int
+	Kind      string
+	Scope     string
+	Message   string
+	Code      string
+	Type      string
+}
+
+type classifiedOpsErr struct {
+	Kept         bool
+	CatV2        string
+	ClientAccID  int64
+	ClientAgg    Agg
+	IsClientFail bool
+	Hops         []hopOutcome
+}
+
+func effectiveStatusCode(statusCode, upstreamStatusCode int) int {
+	if upstreamStatusCode != 0 {
+		return upstreamStatusCode
+	}
+	return statusCode
+}
+
+func parseUpstreamHops(raw string) []upstreamHop {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "[]" || s == "null" {
+		return nil
+	}
+	var hops []upstreamHop
+	if err := json.Unmarshal([]byte(s), &hops); err != nil {
+		return nil
+	}
+	out := make([]upstreamHop, 0, len(hops))
+	for _, h := range hops {
+		if h.AccountID <= 0 {
+			continue
+		}
+		sc := strings.ToLower(strings.TrimSpace(h.Scope))
+		if sc == "request" || sc == "provider" {
+			continue
+		}
+		out = append(out, h)
+	}
+	return out
+}
+
+func firstNonEmptyStr(ss ...string) string {
+	for _, s := range ss {
+		if t := strings.TrimSpace(s); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func classifyOpsErrRow(row opsErrRow, ignored map[string]bool) classifiedOpsErr {
+	in := service.ChannelMonitorV2ErrorInput{
+		ErrorType:          row.ErrorType,
+		ErrorOwner:         row.ErrorOwner,
+		ErrorSource:        row.ErrorSource,
+		StatusCode:         row.StatusCode,
+		UpstreamStatusCode: row.UpstreamStatusCode,
+		Message:            row.Message,
+	}
+	catV2 := service.ClassifyChannelMonitorV2Error(in)
+	effStatus := effectiveStatusCode(row.StatusCode, row.UpstreamStatusCode)
+	errType := strings.ToLower(strings.TrimSpace(row.ErrorType))
+	errPhase := strings.ToLower(strings.TrimSpace(row.ErrorPhase))
+
+	if ignored[catV2] && !(catV2 == "account_pool_unavailable" && effStatus == 503) && errType != "cyber_policy" {
+		return classifiedOpsErr{}
+	}
+
+	groupAccID := row.AccountID
+	if groupAccID < 0 {
+		groupAccID = 0
+	}
+	isRecovered := strings.HasPrefix(strings.TrimSpace(row.Message), "Recovered")
+
+	res := classifiedOpsErr{
+		Kept:        true,
+		CatV2:       catV2,
+		ClientAccID: groupAccID,
+	}
+
+	// 严格按 §4.2 优先级判定：
+	// 1. ClientFail (cyber_policy OR status_code >= 400) 在 Rescued / Midstream 之前判定
+	switch {
+	case errType == "cyber_policy" || row.StatusCode >= 400:
+		res.IsClientFail = true
+		isNoAccount503 := row.StatusCode == 503 && (groupAccID == 0 || errPhase == "routing" || catV2 == "account_pool_unavailable")
+		if !isNoAccount503 && effStatus == 429 {
+			res.ClientAgg.ClientLimited = 1
+			if groupAccID > 0 {
+				res.ClientAgg.Limited = 1
+			}
+		} else {
+			res.ClientAgg.ClientErrors = 1
+			if groupAccID > 0 {
+				res.ClientAgg.Errors = 1
+			}
+		}
+		switch {
+		case isNoAccount503:
+			res.ClientAgg.NoAccountFail = 1
+		case effStatus == 429:
+			// 已计入 ClientLimited
+		case errPhase == "account_auth" || effStatus == 401 || effStatus == 402 || effStatus == 403 ||
+			catV2 == "authentication" || catV2 == "quota_or_balance" || catV2 == "upstream_forbidden":
+			res.ClientAgg.AuthFail = 1
+		case errPhase == "network" || catV2 == "timeout" || catV2 == "transport_or_stream":
+			res.ClientAgg.TimeoutFail = 1
+		case effStatus >= 500 || catV2 == "upstream_5xx":
+			res.ClientAgg.Upstream5xx = 1
+		}
+	case row.StatusCode > 0 && row.StatusCode < 400 && isRecovered:
+		res.ClientAgg.Rescued = 1
+		if groupAccID > 0 {
+			if effStatus == 429 {
+				res.ClientAgg.Limited = 1
+			} else {
+				res.ClientAgg.Errors = 1
+			}
+		}
+	case row.StatusCode > 0 && row.StatusCode < 400:
+		res.ClientAgg.Midstream = 1
+		if groupAccID > 0 {
+			if effStatus == 429 {
+				res.ClientAgg.Limited = 1
+			} else {
+				res.ClientAgg.Errors = 1
+			}
+		}
+	}
+
+	// §4.3 多跳 upstream_errors 展开（同时适用于 ClientFail 与 Rescued）
+	validHops := parseUpstreamHops(row.UpstreamErrorsRaw)
+	if len(validHops) > 0 {
+		res.Hops = make([]hopOutcome, 0, len(validHops))
+		for _, h := range validHops {
+			hopStatus := h.UpstreamStatusCode
+			if hopStatus == 0 && (len(validHops) == 1 || strings.ToLower(strings.TrimSpace(h.Stage)) != "account_auth") {
+				hopStatus = effStatus
+			}
+			var ha Agg
+			if hopStatus == 429 {
+				ha.AttemptLimited = 1
+			} else {
+				ha.AttemptErrors = 1
+			}
+			res.Hops = append(res.Hops, hopOutcome{
+				AccountID: h.AccountID,
+				Agg:       ha,
+				Status:    hopStatus,
+				Kind:      h.Kind,
+				Scope:     h.Scope,
+				Message:   firstNonEmptyStr(h.Message, h.Reason, h.Detail, row.UpstreamErrMsg, row.ErrorMsg, row.Message),
+				Code:      h.Code,
+				Type:      h.Type,
+			})
+		}
+	} else if groupAccID > 0 {
+		var ha Agg
+		if effStatus == 429 {
+			ha.AttemptLimited = 1
+		} else {
+			ha.AttemptErrors = 1
+		}
+		res.Hops = []hopOutcome{{
+			AccountID: groupAccID,
+			Agg:       ha,
+			Status:    effStatus,
+			Message:   firstNonEmptyStr(row.UpstreamErrMsg, row.ErrorMsg, row.Message),
+		}}
+	}
+
+	return res
+}
 
 func (t SQLTraffic) Aggregate(ctx context.Context, from, to time.Time, hourly bool, ignored []string) (map[TKey]map[int64]Agg, error) {
-	bucket := "date_trunc('hour', created_at)"
+	bucket := "date_trunc('hour', created_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'"
+	errBucket := "date_trunc('hour', o.created_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'"
 	if !hourly {
 		bucket = "$1::timestamptz"
+		errBucket = "$1::timestamptz"
 	}
 	out := map[TKey]map[int64]Agg{}
 	add := func(b time.Time, k TKey, a Agg) {
+		ts := b.Unix()
+		if hourly {
+			ts = b.UTC().Truncate(time.Hour).Unix()
+		}
 		m := out[k]
 		if m == nil {
 			m = map[int64]Agg{}
 			out[k] = m
 		}
-		m[b.Unix()] = m[b.Unix()].Add(a)
+		m[ts] = m[ts].Add(a)
 	}
 	rows, err := t.DB.QueryContext(ctx, fmt.Sprintf(trafficSQL, bucket), from, to)
 	if err != nil {
@@ -259,7 +528,7 @@ func (t SQLTraffic) Aggregate(ctx context.Context, from, to time.Time, hourly bo
 			a Agg
 		)
 		if err := rows.Scan(&b, &k.Group, &k.Account, &k.Model, &a.Requests, &a.TTFTP90, &a.TTFTN,
-			&a.TTFTP50, &a.OutTokens, &a.GenMs, &a.CacheRead, &a.CacheTotal); err != nil {
+			&a.TTFTP50, &a.OutTokens, &a.GenMs, &a.TPSN, &a.CacheRead, &a.CacheTotal); err != nil {
 			return nil, err
 		}
 		a.P50N = a.TTFTN
@@ -272,42 +541,35 @@ func (t SQLTraffic) Aggregate(ctx context.Context, from, to time.Time, hourly bo
 	for _, c := range ignored {
 		skip[c] = true
 	}
-	erows, err := t.DB.QueryContext(ctx, fmt.Sprintf(trafficErrSQL, bucket), from, to)
+	erows, err := t.DB.QueryContext(ctx, fmt.Sprintf(trafficErrSQLHead, errBucket)+opsErrFilterSQL, from, to)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = erows.Close() }()
 	for erows.Next() {
-		var (
-			b  time.Time
-			k  TKey
-			in service.ChannelMonitorV2ErrorInput
-		)
-		if err := erows.Scan(&b, &k.Group, &k.Account, &k.Model, &in.StatusCode, &in.UpstreamStatusCode, &in.ErrorType,
-			&in.ErrorOwner, &in.ErrorSource, &in.Message); err != nil {
+		var r opsErrRow
+		if err := erows.Scan(&r.Bucket, &r.GroupID, &r.AccountID, &r.Model, &r.StatusCode, &r.UpstreamStatusCode,
+			&r.ErrorType, &r.ErrorOwner, &r.ErrorSource, &r.ErrorPhase, &r.Message,
+			&r.UpstreamErrMsg, &r.ErrorMsg, &r.UpstreamErrorsRaw); err != nil {
 			return nil, err
 		}
-		if skip[service.ClassifyChannelMonitorV2Error(in)] {
+		cl := classifyOpsErrRow(r, skip)
+		if !cl.Kept {
 			continue
 		}
-		a := Agg{Errors: 1}
-		if in.UpstreamStatusCode == 429 || (in.UpstreamStatusCode == 0 && in.StatusCode == 429) {
-			a = Agg{Limited: 1}
+		if cl.ClientAgg != (Agg{}) {
+			add(r.Bucket, TKey{Group: r.GroupID, Account: cl.ClientAccID, Model: r.Model}, cl.ClientAgg)
 		}
-		// 客户最后拿到的不是报错（状态码 < 400）：换号救回了，或者回答已经开始、中途断开
-		if in.StatusCode > 0 && in.StatusCode < 400 {
-			if strings.HasPrefix(in.Message, "Recovered") {
-				a.Rescued = 1
-			} else {
-				a.Midstream = 1
-			}
+		for _, h := range cl.Hops {
+			add(r.Bucket, TKey{Group: r.GroupID, Account: h.AccountID, Model: r.Model}, h.Agg)
 		}
-		add(b, k, a)
 	}
 	return out, erows.Err()
 }
 
 func (t SQLTraffic) SaveHourly(ctx context.Context, from, to time.Time, data map[TKey]map[int64]Agg) error {
+	from = from.UTC().Truncate(time.Hour)
+	to = to.UTC()
 	tx, err := t.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -318,12 +580,18 @@ func (t SQLTraffic) SaveHourly(ctx context.Context, from, to time.Time, data map
 	}
 	stmt, err := tx.PrepareContext(ctx, `INSERT INTO plus_dispatch_traffic_hourly
 		(bucket, group_id, account_id, model, requests, errors, limited, ttft_p90, ttft_n, out_tokens, gen_ms, cache_read, cache_total,
-		 ttft_p50, p50_n, rescued, midstream)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
-		ON CONFLICT (bucket, group_id, account_id, model) DO UPDATE SET requests = EXCLUDED.requests, errors = EXCLUDED.errors,
-		  limited = EXCLUDED.limited, ttft_p90 = EXCLUDED.ttft_p90, ttft_n = EXCLUDED.ttft_n, out_tokens = EXCLUDED.out_tokens,
+		 ttft_p50, p50_n, rescued, midstream, tps_n, client_errors, client_limited, attempt_errors, attempt_limited,
+		 auth_fail, upstream_5xx, timeout_fail, no_account_fail)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
+		ON CONFLICT (bucket, group_id, account_id, model) DO UPDATE SET
+		  requests = EXCLUDED.requests, errors = EXCLUDED.errors, limited = EXCLUDED.limited,
+		  ttft_p90 = EXCLUDED.ttft_p90, ttft_n = EXCLUDED.ttft_n, out_tokens = EXCLUDED.out_tokens,
 		  gen_ms = EXCLUDED.gen_ms, cache_read = EXCLUDED.cache_read, cache_total = EXCLUDED.cache_total,
-		  ttft_p50 = EXCLUDED.ttft_p50, p50_n = EXCLUDED.p50_n, rescued = EXCLUDED.rescued, midstream = EXCLUDED.midstream`)
+		  ttft_p50 = EXCLUDED.ttft_p50, p50_n = EXCLUDED.p50_n, rescued = EXCLUDED.rescued, midstream = EXCLUDED.midstream,
+		  tps_n = EXCLUDED.tps_n, client_errors = EXCLUDED.client_errors, client_limited = EXCLUDED.client_limited,
+		  attempt_errors = EXCLUDED.attempt_errors, attempt_limited = EXCLUDED.attempt_limited,
+		  auth_fail = EXCLUDED.auth_fail, upstream_5xx = EXCLUDED.upstream_5xx,
+		  timeout_fail = EXCLUDED.timeout_fail, no_account_fail = EXCLUDED.no_account_fail`)
 	if err != nil {
 		return err
 	}
@@ -337,8 +605,11 @@ func (t SQLTraffic) SaveHourly(ctx context.Context, from, to time.Time, data map
 			if a.P50N > 0 {
 				p50 = a.TTFTP50
 			}
-			if _, err := stmt.ExecContext(ctx, time.Unix(b, 0), k.Group, k.Account, k.Model, a.Requests, a.Errors, a.Limited,
-				p90, a.TTFTN, a.OutTokens, a.GenMs, a.CacheRead, a.CacheTotal, p50, a.P50N, a.Rescued, a.Midstream); err != nil {
+			bucketUTC := time.Unix(b, 0).UTC().Truncate(time.Hour)
+			if _, err := stmt.ExecContext(ctx, bucketUTC, k.Group, k.Account, k.Model, a.Requests, a.Errors, a.Limited,
+				p90, a.TTFTN, a.OutTokens, a.GenMs, a.CacheRead, a.CacheTotal, p50, a.P50N, a.Rescued, a.Midstream,
+				a.TPSN, a.ClientErrors, a.ClientLimited, a.AttemptErrors, a.AttemptLimited,
+				a.AuthFail, a.Upstream5xx, a.TimeoutFail, a.NoAccountFail); err != nil {
 				return err
 			}
 		}
@@ -348,9 +619,11 @@ func (t SQLTraffic) SaveHourly(ctx context.Context, from, to time.Time, data map
 
 func (t SQLTraffic) LoadHourly(ctx context.Context, from time.Time, groupID int64) (map[TKey]map[int64]Agg, error) {
 	q := `SELECT bucket, group_id, account_id, model, requests, errors, limited, COALESCE(ttft_p90, 0), ttft_n,
-	             out_tokens, gen_ms, cache_read, cache_total, COALESCE(ttft_p50, 0), p50_n, rescued, midstream
+	             out_tokens, gen_ms, cache_read, cache_total, COALESCE(ttft_p50, 0), p50_n, rescued, midstream,
+	             tps_n, client_errors, client_limited, attempt_errors, attempt_limited,
+	             auth_fail, upstream_5xx, timeout_fail, no_account_fail
 	      FROM plus_dispatch_traffic_hourly WHERE bucket >= $1`
-	args := []any{from}
+	args := []any{from.UTC().Truncate(time.Hour)}
 	if groupID > 0 {
 		q += ` AND group_id = $2`
 		args = append(args, groupID)
@@ -368,7 +641,9 @@ func (t SQLTraffic) LoadHourly(ctx context.Context, from time.Time, groupID int6
 			a Agg
 		)
 		if err := rows.Scan(&b, &k.Group, &k.Account, &k.Model, &a.Requests, &a.Errors, &a.Limited, &a.TTFTP90, &a.TTFTN,
-			&a.OutTokens, &a.GenMs, &a.CacheRead, &a.CacheTotal, &a.TTFTP50, &a.P50N, &a.Rescued, &a.Midstream); err != nil {
+			&a.OutTokens, &a.GenMs, &a.CacheRead, &a.CacheTotal, &a.TTFTP50, &a.P50N, &a.Rescued, &a.Midstream,
+			&a.TPSN, &a.ClientErrors, &a.ClientLimited, &a.AttemptErrors, &a.AttemptLimited,
+			&a.AuthFail, &a.Upstream5xx, &a.TimeoutFail, &a.NoAccountFail); err != nil {
 			return nil, err
 		}
 		m := out[k]
@@ -376,7 +651,7 @@ func (t SQLTraffic) LoadHourly(ctx context.Context, from time.Time, groupID int6
 			m = map[int64]Agg{}
 			out[k] = m
 		}
-		m[b.Unix()] = a
+		m[b.UTC().Truncate(time.Hour).Unix()] = a
 	}
 	return out, rows.Err()
 }
@@ -405,7 +680,7 @@ const (
 	trafficWindow    = 31 * 24 * time.Hour // 页面最多看多久（按天的状态条 30 天）
 	trafficRetention = 35 * 24 * time.Hour
 	// trafficBasisVersion 汇总方式的版本：改了 Aggregate 的口径或加了列，就把它加一，下次启动按新口径回填
-	trafficBasisVersion = "2"
+	trafficBasisVersion = "3"
 )
 
 // trafficBasis 口径 = 汇总方式版本 + 不算失败的错误类别
@@ -419,18 +694,20 @@ func trafficBasis(ignored []string) string {
 // 原始日志（请求明细保留天数可以设得很短）已经删掉的小时不重算：重算会把成功数算成 0、页面上那几天变成全失败，
 // 不如保留当时算好的值。
 func backfillFrom(now, since time.Time) time.Time {
-	from := now.Truncate(time.Hour).Add(-trafficBackfill)
+	nowUTC := now.UTC()
+	from := nowUTC.Truncate(time.Hour).Add(-trafficBackfill)
 	if since.IsZero() {
 		return from
 	}
-	first := since.Truncate(time.Hour)
-	if first.Before(since) {
+	sinceUTC := since.UTC()
+	first := sinceUTC.Truncate(time.Hour)
+	if first.Before(sinceUTC) {
 		first = first.Add(time.Hour) // since 所在的小时可能只剩一部分
 	}
 	if first.After(from) {
 		from = first
 	}
-	if latest := now.Truncate(time.Hour).Add(-time.Hour); from.After(latest) {
+	if latest := nowUTC.Truncate(time.Hour).Add(-time.Hour); from.After(latest) {
 		from = latest
 	}
 	return from
@@ -438,6 +715,7 @@ func backfillFrom(now, since time.Time) time.Time {
 
 // Refresh 重算最近两个小时的小时桶（含当前小时）；口径变了（或库里没记过口径）时回填，范围见 backfillFrom
 func (l *TrafficLoader) Refresh(ctx context.Context, now time.Time) error {
+	nowUTC := now.UTC()
 	var ignored []string
 	if l.Ignored != nil {
 		ignored = l.Ignored(ctx)
@@ -450,16 +728,16 @@ func (l *TrafficLoader) Refresh(ctx context.Context, now time.Time) error {
 		}
 		l.applied, l.known = stored, ok && err == nil
 	}
-	from := now.Truncate(time.Hour).Add(-time.Hour)
+	from := nowUTC.Truncate(time.Hour).Add(-time.Hour)
 	if !l.known || basis != l.applied {
 		since, err := l.Store.SourceSince(ctx)
 		if err != nil {
 			return err
 		}
-		from = backfillFrom(now, since)
+		from = backfillFrom(nowUTC, since)
 		log.Printf("[plus.dispatch] 流量口径变了（或第一次记录），从 %s 起按新口径重算", from.Format("2006-01-02 15:04"))
 	}
-	to := now.Truncate(time.Hour).Add(time.Hour)
+	to := nowUTC.Truncate(time.Hour).Add(time.Hour)
 	// 回填按天分段，避免一次扫太多
 	for start := from; start.Before(to); start = start.Add(24 * time.Hour) {
 		end := start.Add(24 * time.Hour)
@@ -484,7 +762,7 @@ func (l *TrafficLoader) Refresh(ctx context.Context, now time.Time) error {
 	l.ready.Store(true)
 	if !l.started {
 		l.started = true
-		if err := l.Store.PruneHourly(ctx, now.Add(-trafficRetention)); err != nil {
+		if err := l.Store.PruneHourly(ctx, nowUTC.Add(-trafficRetention)); err != nil {
 			log.Printf("[plus.dispatch] prune traffic: %v", err)
 		}
 	}
@@ -493,7 +771,7 @@ func (l *TrafficLoader) Refresh(ctx context.Context, now time.Time) error {
 
 // Load 读最近一个月的小时桶
 func (l *TrafficLoader) Load(ctx context.Context, now time.Time) (*TrafficSet, error) {
-	h, err := l.Store.LoadHourly(ctx, now.Truncate(time.Hour).Add(-trafficWindow), 0)
+	h, err := l.Store.LoadHourly(ctx, now.UTC().Truncate(time.Hour).Add(-trafficWindow), 0)
 	if err != nil {
 		return nil, err
 	}

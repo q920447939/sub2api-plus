@@ -2,9 +2,20 @@ package dispatch
 
 import "github.com/gin-gonic/gin"
 
+func windowParam(c *gin.Context) int {
+	switch c.Query("window") {
+	case "3600":
+		return 3600
+	case "86400":
+		return 86400
+	default:
+		return 900
+	}
+}
+
 // 调度总览：平台 → 分组 → 待处理事项（分组页的线路明细在 overviewGroup）
 func (h *Handler) overview(c *gin.Context) {
-	v, err := h.S.Overview(c.Request.Context())
+	v, err := h.S.Overview(c.Request.Context(), windowParam(c))
 	ok(c, v, err)
 }
 
@@ -14,6 +25,6 @@ func (h *Handler) overviewGroup(c *gin.Context) {
 	if !okI {
 		return
 	}
-	v, err := h.S.GroupDetail(c.Request.Context(), id)
+	v, err := h.S.GroupDetail(c.Request.Context(), id, windowParam(c))
 	ok(c, v, err)
 }

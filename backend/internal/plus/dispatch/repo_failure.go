@@ -14,16 +14,23 @@ type TopFailure struct {
 	Total  int64  `json:"total"`  // 这个账号近 24 小时算在账号头上的失败一共多少条（请求本身的问题不算）
 }
 
-// failureSQL 口径和流量汇总里的失败一致（trafficErrSQL）：只算上游侧的失败，不分模型；
+// failureSQL 口径和流量汇总里的失败一致（opsErrFilterSQL）：纳入 upstream / network / account_auth 的失败，不分模型；
 // 保留上游原话的前 80 个字用来认原因（再长会带上请求 ID，同一种原因被拆成很多组）
 const failureSQL = `
-SELECT account_id, COALESCE(upstream_status_code, status_code, 0),
-       left(COALESCE(NULLIF(upstream_error_message, ''), NULLIF(error_message, ''), ''), 80), COUNT(*)
-FROM ops_error_logs
-WHERE created_at >= $1 AND account_id IS NOT NULL AND account_id > 0
-  AND NOT is_business_limited AND COALESCE(error_owner, '') <> 'client' AND NOT COALESCE(is_count_tokens, FALSE)
-  AND (error_phase IN ('upstream', 'network') OR COALESCE(upstream_status_code, status_code) >= 500
-       OR COALESCE(upstream_status_code, status_code) = 429)
+SELECT o.account_id, COALESCE(NULLIF(o.upstream_status_code, 0), o.status_code, 0),
+       left(COALESCE(NULLIF(o.upstream_error_message, ''), NULLIF(o.error_message, ''), ''), 80), COUNT(*)
+FROM ops_error_logs o
+WHERE o.created_at >= $1 AND o.account_id IS NOT NULL AND o.account_id > 0
+  AND NOT COALESCE(o.is_count_tokens, FALSE)
+  AND COALESCE(o.error_owner, '') <> 'client'
+  AND lower(COALESCE(o.error_message, '')) NOT LIKE '%not supported by any configured account%'
+  AND lower(COALESCE(o.error_message, '')) NOT LIKE '%pricing restriction%'
+  AND lower(COALESCE(o.error_message, '')) NOT LIKE '%does not support the requested model%'
+  AND (NOT COALESCE(o.is_business_limited, FALSE) OR o.error_phase IN ('upstream', 'network', 'account_auth') OR o.error_type = 'cyber_policy')
+  AND (o.error_phase IN ('upstream', 'network', 'account_auth')
+       OR COALESCE(NULLIF(o.upstream_status_code, 0), o.status_code, 0) >= 500
+       OR COALESCE(NULLIF(o.upstream_status_code, 0), o.status_code, 0) = 429
+       OR o.error_type = 'cyber_policy')
 GROUP BY 1, 2, 3`
 
 // failureRow 一组状态码和上游原话都相同的失败

@@ -202,3 +202,55 @@ func plusNotifyLaneCooldown(accountID int64, model, upstreamModel, code string, 
 		h.fn(accountID, model, upstreamModel, code, status, until)
 	}
 }
+
+// PlusActiveUserIDs 从 Redis 活跃用户索引读取当前在线活跃用户 ID（score >= now）。
+// 只读；Redis 不可用或不支持活跃索引时返回 nil，由调用方跳过后续批查，避免全表扫休眠 Key。
+func PlusActiveUserIDs(ctx context.Context, ops *OpsService) []int64 {
+	if ops == nil || ops.concurrencyService == nil {
+		return nil
+	}
+	ids, err := ops.concurrencyService.GetActiveUserIDs(ctx)
+	if err != nil || len(ids) == 0 {
+		return nil
+	}
+	return ids
+}
+
+// PlusAccountsLoadBatch 批量读取上游账号当前并发槽位与排队数。
+// 只读；Redis 不可用时返回空表，页面显示 0 而不是整页报错。
+func PlusAccountsLoadBatch(ctx context.Context, ops *OpsService, accounts []AccountWithConcurrency) map[int64]*AccountLoadInfo {
+	if ops == nil || ops.concurrencyService == nil || len(accounts) == 0 {
+		return map[int64]*AccountLoadInfo{}
+	}
+	m, err := ops.concurrencyService.GetAccountsLoadBatch(ctx, accounts)
+	if err != nil || m == nil {
+		return map[int64]*AccountLoadInfo{}
+	}
+	return m
+}
+
+// PlusAPIKeyConcurrencyBatch 读取一组 API Key 当前占用的并发槽位（Redis ZSET 计数）。
+// 只读；Redis 不可用时返回空表，页面显示 0 而不是整页报错。
+func PlusAPIKeyConcurrencyBatch(ctx context.Context, ops *OpsService, keyIDs []int64) map[int64]int {
+	out := map[int64]int{}
+	if ops == nil || ops.concurrencyService == nil || len(keyIDs) == 0 {
+		return out
+	}
+	m, err := ops.concurrencyService.GetAPIKeyConcurrencyBatch(ctx, keyIDs)
+	if err != nil || m == nil {
+		return out
+	}
+	return m
+}
+
+// PlusUsersLoadBatch 用户当前并发、排队数与负载（0-1）。
+func PlusUsersLoadBatch(ctx context.Context, ops *OpsService, users []UserWithConcurrency) map[int64]*UserLoadInfo {
+	if ops == nil || ops.concurrencyService == nil || len(users) == 0 {
+		return map[int64]*UserLoadInfo{}
+	}
+	m, err := ops.concurrencyService.GetUsersLoadBatch(ctx, users)
+	if err != nil || m == nil {
+		return map[int64]*UserLoadInfo{}
+	}
+	return m
+}
