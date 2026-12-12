@@ -25,7 +25,7 @@ PG_CONTAINER="${DISPATCH_PG_CONTAINER:-sub2api-plus-postgres}"
 REDIS_CONTAINER="${DISPATCH_REDIS_CONTAINER:-sub2api-plus-redis}"
 
 run_psql() {
-  if command -v psql >/dev/null 2>&1; then
+  if [ "${DISPATCH_FORCE_CONTAINER:-0}" != "1" ] && command -v psql >/dev/null 2>&1; then
     if [ -n "${DATABASE_URL:-}" ]; then
       psql "$DATABASE_URL" -v ON_ERROR_STOP=1 "$@"
     else
@@ -42,7 +42,7 @@ run_psql() {
 }
 
 run_redis() {
-  if command -v redis-cli >/dev/null 2>&1; then
+  if [ "${DISPATCH_FORCE_CONTAINER:-0}" != "1" ] && command -v redis-cli >/dev/null 2>&1; then
     if [ -n "${REDIS_URL:-}" ]; then
       redis-cli -u "$REDIS_URL" "$@"
     else

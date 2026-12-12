@@ -169,3 +169,6 @@ issues/
 /ui/
 # 本地 E2E / 生产快照，不进仓库
 artifacts/
+
+# 本地验证截图（deploy/tests 下的 .shots*）
+deploy/tests/**/.shots*/

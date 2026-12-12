@@ -129,6 +129,29 @@ try {
     console.log('== Login')
     await page.goto(`${BASE_URL}/login`, { waitUntil: 'commit', timeout: 60000 })
     await page.waitForSelector('#email', { timeout: 60000 })
+    // 有的环境开了「登录条款确认」：等设置加载完——要么输入框可用，要么弹窗出现
+    const agreeRe = /^(同意并继续|Agree and continue)$/
+    await page.waitForFunction(
+      (re) => {
+        const el = document.querySelector('#email')
+        if (el && !el.disabled) return true
+        const rx = new RegExp(re)
+        return Array.from(document.querySelectorAll('button')).some((b) => rx.test((b.textContent || '').trim()))
+      },
+      agreeRe.source,
+      { timeout: 60000 }
+    )
+    const agree = page.getByRole('button', { name: agreeRe })
+    if (await agree.count()) {
+      await agree.first().click()
+      await page.waitForTimeout(300)
+    }
+    // 公共设置加载完成前输入框也是 disabled，慢链路下要等它可用
+    await page.waitForFunction(
+      () => { const el = document.querySelector('#email'); return !!el && !el.disabled },
+      null,
+      { timeout: 60000 }
+    )
     await page.fill('#email', ADMIN_EMAIL)
     await page.fill('#password', ADMIN_PASSWORD)
     await page.click('button[type="submit"]')
