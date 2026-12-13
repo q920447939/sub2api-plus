@@ -15,6 +15,7 @@ interface Props {
   platform?: string
   groupId?: number | null
   accountId?: number | null
+  userId?: number | null
   errorType: 'request' | 'upstream'
   resumeState?: boolean
 }
@@ -129,6 +130,7 @@ async function fetchErrorLogs() {
     if (platform) params.platform = platform
     if (typeof props.groupId === 'number' && props.groupId > 0) params.group_id = props.groupId
     if (typeof props.accountId === 'number' && props.accountId > 0) params.account_id = props.accountId
+    if (typeof props.userId === 'number' && props.userId > 0) params.user_id = props.userId
 
     if (q.value.trim()) params.q = q.value.trim()
     if (statusCode.value === 'other') params.status_codes_other = '1'
@@ -179,7 +181,7 @@ watch(
 )
 
 watch(
-  () => [props.timeRange, props.customStartTime, props.customEndTime, props.platform, props.groupId, props.accountId] as const,
+  () => [props.timeRange, props.customStartTime, props.customEndTime, props.platform, props.groupId, props.accountId, props.userId] as const,
   () => {
     if (!props.show) return
     page.value = 1

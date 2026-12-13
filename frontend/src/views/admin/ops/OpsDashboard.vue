@@ -119,6 +119,7 @@
           :platform="platform"
           :group-id="groupId"
           :account-id="accountId"
+          :user-id="userId"
           :error-type="errorDetailsType"
           :resume-state="resumeListState"
           @update:show="onErrorDetailsShowChange"
@@ -133,6 +134,7 @@
           :preset="requestDetailsPreset"
           :platform="platform"
           :group-id="groupId"
+          :user-id="userId"
           :resume-state="resumeListState"
           @openErrorDetail="openError"
         />
@@ -198,6 +200,7 @@ const timeRange = ref<TimeRange>('1h')
 const platform = ref<string>('')
 const groupId = ref<number | null>(null)
 const accountId = ref<number | null>(null)
+const userId = ref<number | null>(null)
 const queryMode = ref<QueryMode>('auto')
 const customStartTime = ref<string | null>(null)
 const customEndTime = ref<string | null>(null)
@@ -210,6 +213,7 @@ const QUERY_KEYS = {
   platform: 'platform',
   groupId: 'group_id',
   accountId: 'account_id',
+  userId: 'user_id',
   queryMode: 'mode',
   fullscreen: 'fullscreen',
 
@@ -293,6 +297,9 @@ const applyRouteQueryToState = () => {
   const accountIdRaw = readQueryNumber(QUERY_KEYS.accountId)
   accountId.value = typeof accountIdRaw === 'number' && accountIdRaw > 0 ? accountIdRaw : null
 
+  const userIdRaw = readQueryNumber(QUERY_KEYS.userId)
+  userId.value = typeof userIdRaw === 'number' && userIdRaw > 0 ? userIdRaw : null
+
   const nextMode = readQueryString(QUERY_KEYS.queryMode)
   if (nextMode && allowedQueryModes.has(nextMode as QueryMode)) {
     queryMode.value = nextMode as QueryMode
@@ -331,6 +338,7 @@ const buildQueryFromState = () => {
   if (platform.value) next[QUERY_KEYS.platform] = platform.value
   if (typeof groupId.value === 'number' && groupId.value > 0) next[QUERY_KEYS.groupId] = String(groupId.value)
   if (typeof accountId.value === 'number' && accountId.value > 0) next[QUERY_KEYS.accountId] = String(accountId.value)
+  if (typeof userId.value === 'number' && userId.value > 0) next[QUERY_KEYS.userId] = String(userId.value)
   if (queryMode.value !== 'auto') next[QUERY_KEYS.queryMode] = queryMode.value
 
   return next
@@ -484,6 +492,7 @@ function onErrorDetailsShowChange(show: boolean) {
   showErrorDetails.value = show
   if (!show) {
     accountId.value = null
+    userId.value = null
   }
 }
 
@@ -799,6 +808,11 @@ watch(accountId, () => {
   syncQueryToRoute()
 })
 
+watch(userId, () => {
+  if (isApplyingRouteQuery.value) return
+  syncQueryToRoute()
+})
+
 watch(
   () => route.query,
   () => {
@@ -808,6 +822,7 @@ watch(
     const prevPlatform = platform.value
     const prevGroupId = groupId.value
     const prevAccountId = accountId.value
+    const prevUserId = userId.value
 
     isApplyingRouteQuery.value = true
     applyRouteQueryToState()
@@ -817,7 +832,8 @@ watch(
       prevTimeRange !== timeRange.value ||
       prevPlatform !== platform.value ||
       prevGroupId !== groupId.value ||
-      prevAccountId !== accountId.value
+      prevAccountId !== accountId.value ||
+      prevUserId !== userId.value
     if (changed) {
       if (opsEnabled.value) {
         fetchData()
