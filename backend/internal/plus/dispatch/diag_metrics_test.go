@@ -74,12 +74,15 @@ func TestClassifyOpsErr_RescuedNotDoubleCountedAndAutoCompatible(t *testing.T) {
 		t.Fatalf("account_id=0 的 503 不得污染 auto.go 账号证据: %+v", ev[evKey{0, "a"}])
 	}
 
-	// 验证 RescueRate 与 ClientTotal 公式
+	// 验证 ClientTotal / ClientFailRate 公式（不再暴露 RescueRate）
 	gAgg := Agg{Requests: 19, ClientErrors: 1, Rescued: 4}
 	var g OverviewGroup
-	populateOverviewGroupMetrics(&g, gAgg, 0, 0)
-	if g.ClientTotal != 20 || g.ClientFail != 1 || !near(g.ClientFailRate, 5.0) || !near(g.RescueRate, 80.0) {
-		t.Fatalf("ClientTotal=20, ClientFail=1, FailRate=5.0%%, RescueRate=80.0%%, got %+v", g)
+	populateOverviewGroupMetrics(&g, overviewMetricsInput{
+		Cur:        gAgg,
+		CurByModel: map[string]Agg{"a": gAgg},
+	})
+	if g.ClientTotal != 20 || g.ClientFail != 1 || !near(g.ClientFailRate, 5.0) {
+		t.Fatalf("ClientTotal=20, ClientFail=1, FailRate=5.0%%, got %+v", g)
 	}
 }
 
@@ -327,9 +330,9 @@ func TestTrulyServingExclusions_AndDisabledGroupsFiltered(t *testing.T) {
 	if g1 == nil || g3 == nil {
 		t.Fatalf("缺少分组 1 或 3: %+v", ov.Groups)
 	}
-	// 分组 1：10 与 14 在岗 (Serving=2, Capacity=5+4=9), 11/12/13 受阻 (BlockedAccounts=3), 14 为软零权重 (ZeroAccounts=1)
-	if g1.Serving != 2 || g1.BlockedAccounts != 3 || g1.ZeroAccounts != 1 || g1.Capacity != 9 || g1.Accounts != 5 {
-		t.Fatalf("分组 1 TrulyServing/Blocked/Zero/Capacity 口径错误: %+v", g1)
+	// 分组 1：10 与 14 在岗 (Serving=2), 11/12/13 受阻 (BlockedAccounts=3), 14 为软零权重 (ZeroAccounts=1)
+	if g1.Serving != 2 || g1.BlockedAccounts != 3 || g1.ZeroAccounts != 1 || g1.Accounts != 5 {
+		t.Fatalf("分组 1 TrulyServing/Blocked/Zero 口径错误: %+v", g1)
 	}
 	// 平台卡片应包含 composite 平台
 	var hasComposite bool
@@ -352,26 +355,50 @@ func TestCacheRateTokenWeighted_BaselineAlertAndTPSN(t *testing.T) {
 	var g OverviewGroup
 	// 当前窗口：50,000 tokens，命中 25,000 -> 50.0%
 	// 基线窗口：60,000 tokens，命中 48,000 -> 80.0%
-	// 差值：-30.0 个百分点 -> bad 骤降告警
-	cur := Agg{Requests: 100, OutTokens: 5000, GenMs: 100000, TPSN: 80, TTFTN: 100, TTFTP90: 1500, CacheRead: 25000, CacheTotal: 50000}
-	populateOverviewGroupMetrics(&g, cur, 48000, 60000)
-	if !near(g.CacheRate, 50.0) || g.CacheDelta == nil || !near(*g.CacheDelta, -30.0) || !g.CacheAlert {
-		t.Fatalf("Token 加权缓存与 1h 环比告警错误: %+v", g)
+	// 差值：-30.0 个百分点 (> 15pp) -> warn 缓存率下降 + culprit 文案
+	cur := Agg{Requests: 100, OutTokens: 5000, GenMs: 100000, TPSN: 80, TTFTN: 100, P50N: 100, TTFTP50: 1500, CacheRead: 25000, CacheTotal: 50000}
+	base := Agg{CacheRead: 48000, CacheTotal: 60000}
+	populateOverviewGroupMetrics(&g, overviewMetricsInput{
+		Cur:            cur,
+		CurByModel:     map[string]Agg{"claude-sonnet": cur},
+		BaseByModel:    map[string]Agg{"claude-sonnet": base},
+		CurTTFTAll:     []weightedSample{{val: 1500, weight: 100}},
+		CurTTFTByModel: map[string][]weightedSample{"claude-sonnet": {{val: 1500, weight: 100}}},
+	})
+	if g.CacheRate == nil || !near(*g.CacheRate, 50.0) || g.CacheDelta == nil || !near(*g.CacheDelta, -30.0) || !g.CacheAlert {
+		t.Fatalf("Token 加权缓存与 24h 基线告警错误: %+v", g)
+	}
+	if g.CacheAlertModel != "claude-sonnet" || g.CacheAlertText != "claude-sonnet 跌至 50.0%（平时 80.0%）" {
+		t.Fatalf("缓存告警归因文案错误: %+v", g)
 	}
 	if g.TPS == nil || !near(*g.TPS, 50.0) || g.TPSSamples != 80 || g.TTFTSamples != 100 {
 		t.Fatalf("TPS / TPSSamples 不得混用 TTFTN: %+v", g)
 	}
-	g.Serving = 1
+	g.Serving = 2
+	g.Accounts = 2
 	judgeOverviewGroup(&g)
-	if g.Level != "bad" || g.Verdict != "缓存率下降" {
-		t.Fatalf("缓存降幅 >= 20pp 应判 bad 缓存率下降: %+v", g)
+	if g.Level != "warn" || g.Verdict != "缓存率下降" {
+		t.Fatalf("缓存降幅 > 15pp 应判 warn 缓存率下降: %+v", g)
 	}
 
-	// 小样本基线 (< 50,000) 必须抑制告警
+	// 基线不足 50,000 tokens 时抑制单模型点名告警；不足 10,000 时抑制整组基线对比
 	var gSmall OverviewGroup
-	populateOverviewGroupMetrics(&gSmall, cur, 40000, 49999)
-	if gSmall.CacheDelta != nil || gSmall.CacheAlert {
-		t.Fatalf("基线不足 50,000 tokens 时应抑制告警: %+v", gSmall)
+	populateOverviewGroupMetrics(&gSmall, overviewMetricsInput{
+		Cur:         cur,
+		CurByModel:  map[string]Agg{"claude-sonnet": cur},
+		BaseByModel: map[string]Agg{"claude-sonnet": {CacheRead: 40000, CacheTotal: 49999}},
+	})
+	if gSmall.CacheAlertModel != "" {
+		t.Fatalf("基线不足 50,000 tokens 时应抑制单模型点名告警: %+v", gSmall)
+	}
+	var gTiny OverviewGroup
+	populateOverviewGroupMetrics(&gTiny, overviewMetricsInput{
+		Cur:         cur,
+		CurByModel:  map[string]Agg{"claude-sonnet": cur},
+		BaseByModel: map[string]Agg{"claude-sonnet": {CacheRead: 8000, CacheTotal: 9999}},
+	})
+	if gTiny.CacheDelta != nil || gTiny.CacheAlert {
+		t.Fatalf("基线不足 10,000 tokens 时应抑制全部缓存对比告警: %+v", gTiny)
 	}
 }
 
@@ -619,5 +646,224 @@ func TestHandlerOverview_WindowParamAndErrorPropagation(t *testing.T) {
 	rOK.ServeHTTP(rec404, httptest.NewRequest(http.MethodGet, "/overview/groups/999?window=3600", nil))
 	if rec404.Code != http.StatusNotFound {
 		t.Fatalf("不存在分组应返回 404, got %d: %s", rec404.Code, rec404.Body.String())
+	}
+}
+
+func TestWeightedMedianTTFT_SlowReasoningTailDoesNotPullMedian(t *testing.T) {
+	// 85% 请求为 1500ms，15% 慢推理模型为 50000ms（或 300000ms）→ 加权中位数必须仍为 1500ms (1.5s)
+	med := weightedMedianMs([]weightedSample{
+		{val: 50000, weight: 15},
+		{val: 1500, weight: 85},
+	})
+	if med == nil || !near(*med, 1500.0) {
+		t.Fatalf("85%% 1.5s + 15%% 50s 加权中位数应为 1500ms，实际=%v", med)
+	}
+
+	// 验证 24h st.tr 直接按 (bucket, account, model) 汇总，不被 Agg.Add 均值污染
+	now := time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
+	nb := now.UTC().Truncate(time.Hour).Unix()
+	cat := testCatalog()
+	tr := NewTrafficSet(now, []TRow{
+		{Bucket: nb, TKey: TKey{Group: 1, Account: 10, Model: "claude-sonnet"}, Agg: Agg{Requests: 85, TTFTN: 85, P50N: 85, TTFTP50: 1500}},
+		{Bucket: nb - 3600, TKey: TKey{Group: 1, Account: 10, Model: "claude-opus-thinking"}, Agg: Agg{Requests: 15, TTFTN: 15, P50N: 15, TTFTP50: 300000}},
+	})
+	st := diagTestState(now, cat, tr)
+	ov, err := (&Service{}).overviewOf(context.Background(), st, 86400)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ov.Groups) != 1 || ov.Groups[0].TTFTMs == nil || !near(*ov.Groups[0].TTFTMs, 1500.0) {
+		t.Fatalf("OverviewGroup.TTFTMs 应为 1500ms 而非被慢模型拉高: %+v", ov.Groups)
+	}
+}
+
+func TestCacheRate_ExcludesNonCacheable_NilWhenZero_CatchesDropAndSpread(t *testing.T) {
+	// 1. 纯不可缓存模型 (24h CacheRead == 0 && cur CacheRead == 0) 必须排除，CacheRate 必须为 nil (JSON null)
+	var gNonCache OverviewGroup
+	populateOverviewGroupMetrics(&gNonCache, overviewMetricsInput{
+		Cur:         Agg{Requests: 40, CacheRead: 0, CacheTotal: 80000},
+		CurByModel:  map[string]Agg{"o1-pro": {Requests: 40, CacheRead: 0, CacheTotal: 80000}},
+		BaseByModel: map[string]Agg{"o1-pro": {Requests: 100, CacheRead: 0, CacheTotal: 200000}},
+	})
+	if gNonCache.CacheRate != nil || gNonCache.CacheTotal != 0 || gNonCache.CacheAlert {
+		t.Fatalf("不可缓存模型应排除且 CacheRate=nil: %+v", gNonCache)
+	}
+	rawNonCache, err := json.Marshal(gNonCache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(string(rawNonCache), `"cache_rate":null`) {
+		t.Fatalf("CacheTotal==0 时 cache_rate 必须序列化为 null: %s", string(rawNonCache))
+	}
+
+	// 2. 混合场景：o1 不可缓存 (0/100k)，sonnet 可缓存 (80k/100k -> 80%) → 组命中率应为 80%，不能被 o1 稀释成 40%
+	var gMixed OverviewGroup
+	populateOverviewGroupMetrics(&gMixed, overviewMetricsInput{
+		Cur: Agg{Requests: 100, CacheRead: 80000, CacheTotal: 200000},
+		CurByModel: map[string]Agg{
+			"o1":     {Requests: 50, CacheRead: 0, CacheTotal: 100000},
+			"sonnet": {Requests: 50, CacheRead: 80000, CacheTotal: 100000},
+		},
+		BaseByModel: map[string]Agg{
+			"o1":     {Requests: 50, CacheRead: 0, CacheTotal: 100000},
+			"sonnet": {Requests: 50, CacheRead: 80000, CacheTotal: 100000},
+		},
+	})
+	if gMixed.CacheRate == nil || !near(*gMixed.CacheRate, 80.0) || gMixed.CacheTotal != 100000 || gMixed.CacheAlert {
+		t.Fatalf("不可缓存模型不应稀释可缓存模型的命中率: %+v", gMixed)
+	}
+
+	// 3. 24h CacheRead > 0 但当前跌到 0% (CacheTotal >= 50k) -> 不能排除，必须报跌至 0.0%
+	var gDropZero OverviewGroup
+	populateOverviewGroupMetrics(&gDropZero, overviewMetricsInput{
+		Cur:         Agg{Requests: 40, CacheRead: 0, CacheTotal: 60000},
+		CurByModel:  map[string]Agg{"sonnet": {Requests: 40, CacheRead: 0, CacheTotal: 60000}},
+		BaseByModel: map[string]Agg{"sonnet": {Requests: 100, CacheRead: 45000, CacheTotal: 60000}},
+	})
+	if gDropZero.CacheRate == nil || !near(*gDropZero.CacheRate, 0.0) || !gDropZero.CacheAlert || gDropZero.CacheAlertModel != "sonnet" {
+		t.Fatalf("平时有缓存但当前跌至 0%% 必须保留并触发告警: %+v", gDropZero)
+	}
+	if !contains(gDropZero.CacheAlertText, "sonnet 跌至 0.0%（平时 75.0%）") {
+		t.Fatalf("CacheAlertText 不符: %q", gDropZero.CacheAlertText)
+	}
+
+	// 4. 组内差异 > 25pp 且无跌落告警时显示「主力 <topModel> <pct>%」
+	var gSpread OverviewGroup
+	populateOverviewGroupMetrics(&gSpread, overviewMetricsInput{
+		Cur: Agg{Requests: 100, CacheRead: 110000, CacheTotal: 200000},
+		CurByModel: map[string]Agg{
+			"claude-sonnet": {Requests: 70, CacheRead: 96000, CacheTotal: 120000}, // 80%
+			"claude-haiku":  {Requests: 30, CacheRead: 16000, CacheTotal: 80000},  // 20%
+		},
+		BaseByModel: map[string]Agg{
+			"claude-sonnet": {Requests: 70, CacheRead: 96000, CacheTotal: 120000},
+			"claude-haiku":  {Requests: 30, CacheRead: 16000, CacheTotal: 80000},
+		},
+	})
+	if gSpread.CacheAlert || gSpread.CacheSpreadText != "主力 claude-sonnet 80.0%" {
+		t.Fatalf("组内缓存差异 > 25pp 应提示主力模型: %+v", gSpread)
+	}
+}
+
+func TestPerModelBaseline_NoFalseAlarmOnMixShift_AndCulpritNaming(t *testing.T) {
+	// 1. 模型结构切换（Mix Shift）：model-a 平时 90%缓存/1s TTFT/60 tok/s，model-b 平时 10%缓存/4s TTFT/25 tok/s
+	// 当前流量从 80/20 切换为 20/80，但每个模型自身指标完全未变 → 不得误报 CacheAlert / TTFTAlert / TPSAlert
+	var gMix OverviewGroup
+	populateOverviewGroupMetrics(&gMix, overviewMetricsInput{
+		Cur: Agg{
+			Requests: 100, OutTokens: 5000, GenMs: 166667, TPSN: 100,
+			TTFTN: 100, P50N: 100, CacheRead: 260000, CacheTotal: 1000000,
+		},
+		CurByModel: map[string]Agg{
+			"model-a": {Requests: 20, OutTokens: 1200, GenMs: 20000, TPSN: 20, TTFTN: 20, P50N: 20, TTFTP50: 1000, CacheRead: 180000, CacheTotal: 200000},
+			"model-b": {Requests: 80, OutTokens: 4000, GenMs: 160000, TPSN: 80, TTFTN: 80, P50N: 80, TTFTP50: 4000, CacheRead: 80000, CacheTotal: 800000},
+		},
+		BaseByModel: map[string]Agg{
+			"model-a": {Requests: 80, OutTokens: 4800, GenMs: 80000, TPSN: 80, TTFTN: 80, P50N: 80, TTFTP50: 1000, CacheRead: 720000, CacheTotal: 800000},
+			"model-b": {Requests: 20, OutTokens: 1000, GenMs: 40000, TPSN: 20, TTFTN: 20, P50N: 20, TTFTP50: 4000, CacheRead: 20000, CacheTotal: 200000},
+		},
+		CurTTFTAll: []weightedSample{{val: 1000, weight: 20}, {val: 4000, weight: 80}},
+		CurTTFTByModel: map[string][]weightedSample{
+			"model-a": {{val: 1000, weight: 20}},
+			"model-b": {{val: 4000, weight: 80}},
+		},
+		BaseTTFTByModel: map[string][]weightedSample{
+			"model-a": {{val: 1000, weight: 80}},
+			"model-b": {{val: 4000, weight: 20}},
+		},
+	})
+	if gMix.CacheAlert || gMix.TTFTAlert || gMix.TPSAlert {
+		t.Fatalf("模型流量占比变化但各模型自身指标未退化时不得误报: %+v", gMix)
+	}
+
+	// 2. 真实退化：model-b TTFT >= 2x && +3s, TPS 降 > 35%, Cache 跌 > 15pp → 准确点名 model-b
+	var gReg OverviewGroup
+	populateOverviewGroupMetrics(&gReg, overviewMetricsInput{
+		Cur: Agg{
+			Requests: 100, OutTokens: 4000, GenMs: 200000, TPSN: 100,
+			TTFTN: 100, P50N: 100, CacheRead: 190000, CacheTotal: 300000,
+		},
+		CurByModel: map[string]Agg{
+			"model-a": {Requests: 70, OutTokens: 3000, GenMs: 50000, TPSN: 70, TTFTN: 70, P50N: 70, TTFTP50: 1000, CacheRead: 180000, CacheTotal: 200000},
+			"model-b": {Requests: 30, OutTokens: 1000, GenMs: 100000, TPSN: 30, TTFTN: 30, P50N: 30, TTFTP50: 9500, CacheRead: 10000, CacheTotal: 100000}, // 10 tok/s, 10% cache, 9.5s TTFT
+		},
+		BaseByModel: map[string]Agg{
+			"model-a": {Requests: 70, OutTokens: 3000, GenMs: 50000, TPSN: 70, TTFTN: 70, P50N: 70, TTFTP50: 1000, CacheRead: 180000, CacheTotal: 200000},
+			"model-b": {Requests: 30, OutTokens: 3000, GenMs: 100000, TPSN: 30, TTFTN: 30, P50N: 30, TTFTP50: 2000, CacheRead: 80000, CacheTotal: 100000}, // 30 tok/s, 80% cache, 2.0s TTFT
+		},
+		CurTTFTAll: []weightedSample{{val: 1000, weight: 70}, {val: 9500, weight: 30}},
+		CurTTFTByModel: map[string][]weightedSample{
+			"model-a": {{val: 1000, weight: 70}},
+			"model-b": {{val: 9500, weight: 30}},
+		},
+		BaseTTFTByModel: map[string][]weightedSample{
+			"model-a": {{val: 1000, weight: 70}},
+			"model-b": {{val: 2000, weight: 30}},
+		},
+	})
+	if !gReg.TTFTAlert || gReg.TTFTAlertModel != "model-b" || gReg.TTFTAlertText != "model-b 慢至 9.5s" {
+		t.Fatalf("TTFT 退化归因错误: %+v", gReg)
+	}
+	if !gReg.TPSAlert || gReg.TPSAlertModel != "model-b" || gReg.TPSAlertText != "model-b 降至 10.0 tok/s" {
+		t.Fatalf("TPS 退化归因错误: %+v", gReg)
+	}
+	if !gReg.CacheAlert || gReg.CacheAlertModel != "model-b" || gReg.CacheAlertText != "model-b 跌至 10.0%（平时 80.0%）" {
+		t.Fatalf("Cache 退化归因错误: %+v", gReg)
+	}
+}
+
+func TestOverviewGroup_NoPseudoMetrics_DeadAndFallbackLanes_ReasonsDedup(t *testing.T) {
+	// 1. JSON 不得包含 rescued, rescue_rate, capacity, ttft_p90_ms；数组字段不为 null
+	g := OverviewGroup{
+		ID:              1,
+		Name:            "grp",
+		Platform:        "anthropic",
+		Serving:         2,
+		Accounts:        2,
+		DeadLanes:       1,
+		DeadModels:      []string{"claude-opus"},
+		ClientTotal:     100,
+		ClientFail:      15,
+		ClientFailRate:  15.0,
+		GuardedAccounts: []GuardedAcc{},
+		TopModels:       []OverviewModelStat{},
+	}
+	judgeOverviewGroup(&g)
+	if g.Level != "bad" || g.Verdict != "线路无可用账号" || !contains(g.Summary, "claude-opus") {
+		t.Fatalf("DeadLanes > 0 应判 bad 线路无可用账号: %+v", g)
+	}
+	raw, err := json.Marshal(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	for _, forbidden := range []string{`"rescued"`, `"rescue_rate"`, `"capacity"`, `"ttft_p90_ms"`} {
+		if contains(s, forbidden) {
+			t.Fatalf("OverviewGroup JSON 不得包含伪指标 %s: %s", forbidden, s)
+		}
+	}
+	for _, nullField := range []string{`"guarded_accounts":null`, `"top_models":null`, `"reasons":null`} {
+		if contains(s, nullField) {
+			t.Fatalf("OverviewGroup JSON 数组字段不得为 null (%s): %s", nullField, s)
+		}
+	}
+
+	// 2. FallbackLanes > 0 应判 warn 仅零权重兜底
+	gFallback := OverviewGroup{ID: 2, Serving: 1, Accounts: 1, FallbackLanes: 1, ClientTotal: 5}
+	judgeOverviewGroup(&gFallback)
+	if gFallback.Level != "warn" || gFallback.Verdict != "仅零权重兜底" {
+		t.Fatalf("FallbackLanes > 0 应判 warn 仅零权重兜底: %+v", gFallback)
+	}
+
+	// 3. Summary 和 Reasons 不得重复「失败率 X%（a/b）」
+	gFail := OverviewGroup{ID: 3, Serving: 2, Accounts: 2, ClientTotal: 100, ClientFail: 12, ClientFailRate: 12.0}
+	judgeOverviewGroup(&gFail)
+	if gFail.Summary != "失败率 12.0%（12/100）" {
+		t.Fatalf("Summary 不符: %q", gFail.Summary)
+	}
+	for _, r := range gFail.Reasons {
+		if r == gFail.Summary || contains(r, "失败率 12.0%（12/100）") {
+			t.Fatalf("Reasons 不得与 Summary 重复: summary=%q reasons=%v", gFail.Summary, gFail.Reasons)
+		}
 	}
 }

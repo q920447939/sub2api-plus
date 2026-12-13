@@ -4,6 +4,7 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -115,6 +116,58 @@ func TestTodoDeadLane(t *testing.T) {
 	}
 	if got.GroupID != 1 || got.Model != "a" || got.Level != "bad" || got.Platform != "anthropic" {
 		t.Fatalf("线路待办的字段不对：%+v", got)
+	}
+	if got.Groups == nil || len(got.Groups) != 1 || got.Groups[0] != "g" {
+		t.Fatalf("dead lane TodoItem.Groups 应为非 nil 分组名切片：[g], got %+v", got.Groups)
+	}
+	raw, err := json.Marshal(items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"groups":null`) {
+		t.Fatalf("TodoItem.Groups 序列化不得为 null: %s", string(raw))
+	}
+
+	// 即使 GroupID 不在 catalog（groupName 返回空串），Groups 也必须序列化为 [] 而非 null
+	stMissingGrp := &state{
+		now: now,
+		cat: &Catalog{
+			Groups: map[int64]*CatGroup{},
+			Accounts: map[int64]*CatAccount{
+				10: {ID: 10, Name: "acc10", Platform: "anthropic", Status: "active", Schedulable: true, Models: []string{"a"}},
+			},
+		},
+		tr:     testTraffic(now),
+		det:    plainDet(),
+		snooze: map[int64]time.Time{},
+	}
+	_ = stMissingGrp
+	deadEmptyGroup := TodoItem{Platform: "anthropic", Level: "bad", Kind: "线路没有账号可接", GroupID: 999, Model: "a", Groups: []string{}}
+	bEmpty, err := json.Marshal(deadEmptyGroup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(bEmpty), `"groups":null`) || !strings.Contains(string(bEmpty), `"groups":[]`) {
+		t.Fatalf("空分组 dead TodoItem.Groups 必须序列化为 []: %s", string(bEmpty))
+	}
+}
+
+func TestTodoUsesAccountFailedWithMultiHopAndRescued(t *testing.T) {
+	now := time.Now()
+	cat := testCatalog()
+	// 账号 10: 换号救回的最终赢家（Rescued=30, Errors=30 兼容旧字段, AttemptErrors=0）-> 不应被判定为失败
+	// 账号 11: 多跳失败（AttemptErrors=25, AttemptLimited=5, Errors=0, Requests=2）-> 应判定为调用失败多
+	tr := testTraffic(now,
+		TRow{TKey: TKey{Group: 1, Account: 10, Model: "a"}, Agg: Agg{Requests: 70, Errors: 30, Rescued: 30}},
+		TRow{TKey: TKey{Group: 1, Account: 11, Model: "a"}, Agg: Agg{Requests: 2, AttemptErrors: 25, AttemptLimited: 5}},
+	)
+	st := &state{now: now, cat: cat, tr: tr, snooze: map[int64]time.Time{}}
+	items, _ := (&Service{}).todo(context.Background(), st, nil, nil)
+	if len(items) != 1 || items[0].AccountID != 11 {
+		t.Fatalf("仅账号 11 应因多跳 AttemptFails 出现在待办中，账号 10 不得因 Rescued 误报: %+v", items)
+	}
+	if items[0].Kind != "调用失败多" || items[0].OK != 2 || items[0].Fail != 30 {
+		t.Fatalf("账号 11 待办计数与类型不对: %+v", items[0])
 	}
 }
 

@@ -39,20 +39,20 @@ type GroupLaneRow struct {
 	Fail       int64       `json:"fail"`
 }
 
-// GroupLane 一条线路（只列近 24 小时有流量的）
+// GroupLane 一条线路（只列近 24 小时或当前窗口有流量的）
 type GroupLane struct {
 	Model          string         `json:"model"`
 	OK             int64          `json:"ok"`
 	Fail           int64          `json:"fail"`
 	ClientFailRate float64        `json:"client_fail_rate"`
-	TTFTP90Ms      *float64       `json:"ttft_p90_ms,omitempty"`
+	TTFTMs         *float64       `json:"ttft_ms,omitempty"`
 	TPS            *float64       `json:"tps,omitempty"`
-	CacheRate      float64        `json:"cache_rate"`
+	CacheRate      *float64       `json:"cache_rate"`
 	Rows           []GroupLaneRow `json:"rows"`
 	Idle           []int64        `json:"idle"`                // 零权重又没有流量的账号，不占一行
 	IdleRows       []GroupLaneRow `json:"idle_rows"`           // 这些账号的明细（权重来源、状态），页面用来写「为什么没流量」
 	OnlyZero       bool           `json:"only_zero"`           // 只有零权重的账号在接
-	Dead           bool           `json:"dead"`                // 整条线路没有成功请求
+	Dead           bool           `json:"dead"`                // 整条线路没有成功请求或无可用账号
 	Failing        int            `json:"failing"`             // 调用失败多的账号数
 	Guarded        int            `json:"guarded"`             // 被故障保护暂停或压低的账号数
 	MaxDev         float64        `json:"max_dev"`             // 份额偏差最大的那个账号偏了多少（样本不够时为 0）
@@ -101,8 +101,8 @@ type TrendPoint struct {
 	Limited        int64    `json:"limited"`
 	ClientTotal    int64    `json:"client_total"`
 	ClientFailRate float64  `json:"client_fail_rate"`
-	TTFTP90Ms      *float64 `json:"ttft_p90_ms"`
-	CacheRate      float64  `json:"cache_rate"`
+	TTFTMs         *float64 `json:"ttft_ms"`
+	CacheRate      *float64 `json:"cache_rate"`
 	CacheRead      int64    `json:"cache_read"`
 	CacheTotal     int64    `json:"cache_total"`
 	TPS            *float64 `json:"tps"`
@@ -143,9 +143,9 @@ type AccountAttributionRow struct {
 	Requests        int64              `json:"requests"`
 	AttemptFails    int64              `json:"attempt_fails"`
 	AttemptFailRate float64            `json:"attempt_fail_rate"`
-	TTFTP90Ms       *float64           `json:"ttft_p90_ms"`
+	TTFTMs          *float64           `json:"ttft_ms"`
 	TPS             *float64           `json:"tps"`
-	CacheRate       float64            `json:"cache_rate"`
+	CacheRate       *float64           `json:"cache_rate"`
 	TopModel        string             `json:"top_model"`
 	TopReason       string             `json:"top_reason"`
 	BlockReason     string             `json:"block_reason"`
@@ -199,9 +199,9 @@ func rowState(st *state, r AllocRow, lane, day Agg) (string, bool) {
 		return g, false
 	}
 	switch {
-	case isFailing(lane.Requests, lane.Failed()):
+	case isFailing(lane.Requests, lane.accountFailed()):
 		return StateFailing, false
-	case r.Weight > 0 && isFailing(day.Requests, day.Failed()):
+	case r.Weight > 0 && isFailing(day.Requests, day.accountFailed()):
 		return StateFailing, true
 	case r.Weight <= 0:
 		return StateZero, false
@@ -239,15 +239,42 @@ func buildGroupTrend(tr *TrafficSet, now time.Time, groupID int64) *GroupTrend {
 	toUTC := curUTC.Add(time.Hour)
 
 	byBucket := map[int64]Agg{}
+	ttftByBucket := map[int64][]weightedSample{}
+	modelCacheRead24h := map[string]int64{}
+	type modelCache struct{ read, total int64 }
+	bucketModelCache := map[int64]map[string]modelCache{}
+
 	if tr != nil {
 		tr.Each(TFilter{Group: groupID, From: fromUTC.Unix(), To: toUTC.Unix()}, func(r *TRow) {
 			byBucket[r.Bucket] = byBucket[r.Bucket].Add(r.Agg)
+			if r.P50N > 0 && r.TTFTP50 > 0 {
+				ttftByBucket[r.Bucket] = append(ttftByBucket[r.Bucket], weightedSample{val: r.TTFTP50, weight: r.P50N})
+			}
+			if r.Model != "" {
+				modelCacheRead24h[r.Model] += r.CacheRead
+				bm := bucketModelCache[r.Bucket]
+				if bm == nil {
+					bm = map[string]modelCache{}
+					bucketModelCache[r.Bucket] = bm
+				}
+				mc := bm[r.Model]
+				mc.read += r.CacheRead
+				mc.total += r.CacheTotal
+				bm[r.Model] = mc
+			}
 		})
 	}
 	points := make([]TrendPoint, 24)
 	for i := 0; i < 24; i++ {
 		ts := fromUTC.Add(time.Duration(i) * time.Hour).Unix()
 		a := byBucket[ts]
+		var cacheRead, cacheTotal int64
+		for m, mc := range bucketModelCache[ts] {
+			if modelCacheRead24h[m] > 0 {
+				cacheRead += mc.read
+				cacheTotal += mc.total
+			}
+		}
 		pt := TrendPoint{
 			T:              ts,
 			Requests:       a.Requests,
@@ -255,16 +282,13 @@ func buildGroupTrend(tr *TrafficSet, now time.Time, groupID int64) *GroupTrend {
 			Limited:        a.ClientLimited,
 			ClientTotal:    a.ClientTotal(),
 			ClientFailRate: ratePct(a.ClientFail(), a.ClientTotal()),
-			CacheRead:      a.CacheRead,
-			CacheTotal:     a.CacheTotal,
-			CacheRate:      ratePct(a.CacheRead, a.CacheTotal),
+			TTFTMs:         weightedMedianMs(ttftByBucket[ts]),
+			CacheRead:      cacheRead,
+			CacheTotal:     cacheTotal,
+			CacheRate:      ratePctPtr(cacheRead, cacheTotal),
 			TPSN:           a.TPSN,
 		}
-		if a.TTFTN > 0 {
-			v := round1(a.TTFTP90)
-			pt.TTFTP90Ms = &v
-		}
-		if a.GenMs > 0 && a.OutTokens > 0 {
+		if a.TPSN > 0 && a.GenMs > 0 && a.OutTokens > 0 {
 			v := round1(float64(a.OutTokens) / (float64(a.GenMs) / 1000.0))
 			pt.TPS = &v
 		}
@@ -428,13 +452,11 @@ func (s *Service) groupDetailWithWindow(ctx context.Context, st *state, groupID 
 	l := NewLanes(st.cat, st.tr, st.rules, sys...).WithLocks(st.locks)
 	al := s.allocationOf(st)
 
-	var from, near, prevFrom, prevTo int64
+	var from, near int64
 	if st.tr != nil {
 		nb := st.tr.NowBucket()
 		from = nb - 23*3600
 		near = nb - 3600
-		prevFrom = nb - 47*3600
-		prevTo = nb - 23*3600
 	}
 	_, byGroup := ruleCounts(st.rules)
 	day := map[int64]Agg{}
@@ -507,7 +529,8 @@ func (s *Service) groupDetailWithWindow(ctx context.Context, st *state, groupID 
 	byAccAgg := map[int64]Agg{}
 	byModelAgg := map[string]Agg{}
 	byAccModelN := map[int64]map[string]int64{}
-	var prevCacheRead, prevCacheTotal int64
+	byAccModelAgg := map[int64]map[string]Agg{}
+	byAccTTFT := map[int64][]weightedSample{}
 
 	recordWindowAgg := func(gid, aid int64, model string, a Agg) {
 		if gid != groupID {
@@ -519,6 +542,9 @@ func (s *Service) groupDetailWithWindow(ctx context.Context, st *state, groupID 
 		}
 		if aid > 0 {
 			byAccAgg[aid] = byAccAgg[aid].Add(a)
+			if a.P50N > 0 && a.TTFTP50 > 0 {
+				byAccTTFT[aid] = append(byAccTTFT[aid], weightedSample{val: a.TTFTP50, weight: a.P50N})
+			}
 			if model != "" {
 				mm := byAccModelN[aid]
 				if mm == nil {
@@ -526,24 +552,23 @@ func (s *Service) groupDetailWithWindow(ctx context.Context, st *state, groupID 
 					byAccModelN[aid] = mm
 				}
 				mm[model] += a.Requests + a.AttemptFails()
+				ma := byAccModelAgg[aid]
+				if ma == nil {
+					ma = map[string]Agg{}
+					byAccModelAgg[aid] = ma
+				}
+				ma[model] = ma[model].Add(a)
 			}
 		}
 	}
 
-	if narrow != nil {
+	if win != 86400 && narrow != nil {
 		for k, a := range narrow.ByKey {
 			recordWindowAgg(k.Group, k.Account, k.Model, a)
-		}
-		if pc, ok := narrow.PrevCache[groupID]; ok {
-			prevCacheRead, prevCacheTotal = pc[0], pc[1]
 		}
 	} else if st.tr != nil {
 		st.tr.Each(TFilter{Group: groupID, From: from}, func(r *TRow) {
 			recordWindowAgg(r.Group, r.Account, r.Model, r.Agg)
-		})
-		st.tr.Each(TFilter{Group: groupID, From: prevFrom, To: prevTo}, func(r *TRow) {
-			prevCacheRead += r.CacheRead
-			prevCacheTotal += r.CacheTotal
 		})
 	}
 
@@ -552,13 +577,17 @@ func (s *Service) groupDetailWithWindow(ctx context.Context, st *state, groupID 
 		ID:              groupID,
 		Name:            g.Name,
 		Platform:        g.Platform,
+		Strategy:        out.Strategy,
 		Accounts:        len(g.Accounts),
 		Guarded:         len(guarded[groupID]),
 		GuardedAccounts: guardedList(guarded[groupID]),
 		Concurrency:     conc.GroupSlots[groupID],
 		Users:           conc.GroupUsers[groupID],
 		Keys:            conc.GroupKeys[groupID],
+		TopModels:       []OverviewModelStat{},
+		Reasons:         []string{},
 	}
+	populateGroupLanesSummary(&out.Group, al, groupID)
 	for _, id := range g.Accounts {
 		a := st.cat.Accounts[id]
 		if a == nil || !a.Serving() {
@@ -570,74 +599,125 @@ func (s *Service) groupDetailWithWindow(ctx context.Context, st *state, groupID 
 			continue
 		}
 		out.Group.Serving++
-		if a.Concurrency > 0 {
-			out.Group.Capacity += a.Concurrency
-		}
 		if byGroup[groupAcc{groupID, id}].mostlyZero() {
 			out.Group.ZeroAccounts++
 		}
 	}
-	populateOverviewGroupMetrics(&out.Group, groupAgg, prevCacheRead, prevCacheTotal)
+	metricsIn := collectGroupMetricsInput(st, narrow, groupID, win)
+	populateOverviewGroupMetrics(&out.Group, metricsIn)
 	judgeOverviewGroup(&out.Group)
 	out.Failures = buildFailureComposition(groupAgg)
 
-	// 原有线路份额表（保留近 24h/1h Actual 偏差口径）并补充窗口延迟/速度/缓存
+	// 线路份额表与窗口指标（严格同步 windowSec：900 | 3600 | 86400）
+	populateLaneWindowMetrics := func(lane *GroupLane, ma Agg, ttftSamples []weightedSample, baseAgg Agg) {
+		lane.OK = ma.Requests
+		lane.Fail = ma.ClientFail()
+		lane.ClientFailRate = ratePct(ma.ClientFail(), ma.ClientTotal())
+		lane.TTFTMs = weightedMedianMs(ttftSamples)
+		if ma.TPSN > 0 && ma.GenMs > 0 && ma.OutTokens > 0 {
+			lane.TPS = round1Ptr(float64(ma.OutTokens) / (float64(ma.GenMs) / 1000.0))
+		}
+		if ma.CacheTotal > 0 && !(ma.CacheRead == 0 && baseAgg.CacheRead == 0) {
+			lane.CacheRate = ratePctPtr(ma.CacheRead, ma.CacheTotal)
+		}
+	}
+
+	seenModel := map[string]bool{}
+	groupModels := l.GroupModels(groupID)
+	models := make([]laneModel, 0, len(groupModels)+len(byModelAgg))
+	for _, lm := range groupModels {
+		if lm.Model == "" || seenModel[lm.Model] {
+			continue
+		}
+		seenModel[lm.Model] = true
+		models = append(models, lm)
+	}
+	var extraModels []string
+	for m := range byModelAgg {
+		if m != "" && !seenModel[m] {
+			seenModel[m] = true
+			extraModels = append(extraModels, m)
+		}
+	}
+	sort.Strings(extraModels)
+	for _, m := range extraModels {
+		models = append(models, laneModel{Model: m, N: byModelAgg[m].ClientTotal()})
+	}
+
 	sum := map[int64]*tally{}
-	var sumTotal, sumNear int64
-	for _, m := range l.GroupModels(groupID) {
+	var sumTotal, sumWin int64
+	for _, m := range models {
+		ma := byModelAgg[m.Model]
 		alLane, found := l.explain(groupID, m)
 		if !found {
+			if ma.ClientTotal() <= 0 {
+				continue
+			}
+			lane := GroupLane{
+				Model:    m.Model,
+				Rows:     []GroupLaneRow{},
+				Idle:     []int64{},
+				IdleRows: []GroupLaneRow{},
+				Dead:     true,
+				Bad:      true,
+			}
+			populateLaneWindowMetrics(&lane, ma, metricsIn.CurTTFTByModel[m.Model], metricsIn.BaseByModel[m.Model])
+			out.Lanes = append(out.Lanes, lane)
 			continue
 		}
 		lane := GroupLane{Model: alLane.Model, Rows: []GroupLaneRow{}, Idle: []int64{}, IdleRows: []GroupLaneRow{}, OnlyZero: alLane.Mode == "fallback"}
-		if ma, ok := byModelAgg[alLane.Model]; ok {
-			lane.ClientFailRate = ratePct(ma.ClientFail(), ma.ClientTotal())
-			lane.CacheRate = ratePct(ma.CacheRead, ma.CacheTotal)
-			if ma.TTFTN > 0 {
-				v := round1(ma.TTFTP90)
-				lane.TTFTP90Ms = &v
-			}
-			if ma.GenMs > 0 && ma.OutTokens > 0 {
-				v := round1(float64(ma.OutTokens) / (float64(ma.GenMs) / 1000.0))
-				lane.TPS = &v
-			}
-		}
+		populateLaneWindowMetrics(&lane, ma, metricsIn.CurTTFTByModel[alLane.Model], metricsIn.BaseByModel[alLane.Model])
 
 		per := make(map[int64]Agg, len(alLane.Rows))
-		perNear := make(map[int64]int64, len(alLane.Rows))
-		var nearTotal int64
+		perWin := make(map[int64]int64, len(alLane.Rows))
+		var ok24, fail24, winTotal int64
 		for _, r := range alLane.Rows {
 			var d Agg
-			var n int64
 			if st.tr != nil {
 				d = st.tr.Sum(TFilter{Account: r.AccountID, Group: groupID, Model: alLane.Model, From: from})
-				n = st.tr.Sum(TFilter{Account: r.AccountID, Group: groupID, Model: alLane.Model, From: near}).Total()
+			}
+			var n int64
+			switch {
+			case win != 86400 && narrow != nil:
+				ka := narrow.ByKey[TKey{Group: groupID, Account: r.AccountID, Model: alLane.Model}]
+				n = ka.Requests + ka.AttemptFails()
+			case win == 86400:
+				n = d.Requests + d.accountFailed()
+			case st.tr != nil:
+				nearAgg := st.tr.Sum(TFilter{Account: r.AccountID, Group: groupID, Model: alLane.Model, From: near})
+				n = nearAgg.Requests + nearAgg.accountFailed()
 			}
 			per[r.AccountID] = d
-			lane.OK += d.Requests
-			lane.Fail += d.Failed()
-			perNear[r.AccountID] = n
-			nearTotal += n
+			ok24 += d.Requests
+			fail24 += d.accountFailed()
+			perWin[r.AccountID] = n
+			winTotal += n
 		}
-		lane.NoRecent = nearTotal == 0
-		total := lane.OK + lane.Fail
+		lane.NoRecent = winTotal == 0
+		total24 := ok24 + fail24
 		recent := false
 		for _, r := range alLane.Rows {
 			recent = recent || recentRule(st.rules, groupID, alLane.Model, r.AccountID, st.now)
 		}
-		sumTotal += total
-		sumNear += nearTotal
+		sumTotal += total24
+		sumWin += winTotal
 		for _, r := range alLane.Rows {
 			d := per[r.AccountID]
+			rowOK, rowFail := d.Requests, d.accountFailed()
+			if win != 86400 && narrow != nil {
+				ka := narrow.ByKey[TKey{Group: groupID, Account: r.AccountID, Model: alLane.Model}]
+				rowOK = ka.Requests
+				rowFail = ka.AttemptFails()
+			}
 			row := GroupLaneRow{AccountID: r.AccountID, Weight: r.Weight, BaseSource: r.BaseSource, Auto: r.Auto, ExpiresAt: r.ExpiresAt, Locked: r.Locked, Hard: r.Weight <= 0 && r.Gate == "block",
-				BasePct: r.BasePct, Target: r.Pct, OK: d.Requests, Fail: d.Failed()}
-			if total > 0 {
-				row.Actual24 = round1(float64(d.Total()) * 100 / float64(total))
+				BasePct: r.BasePct, Target: r.Pct, OK: rowOK, Fail: rowFail}
+			if total24 > 0 {
+				row.Actual24 = round1(float64(d.Requests+d.accountFailed()) * 100 / float64(total24))
 			}
-			if nearTotal > 0 {
-				row.Actual = round1(float64(perNear[r.AccountID]) * 100 / float64(nearTotal))
+			if winTotal > 0 {
+				row.Actual = round1(float64(perWin[r.AccountID]) * 100 / float64(winTotal))
+				row.Dev = round1(row.Actual - row.Target)
 			}
-			row.Dev = round1(row.Actual - row.Target)
 			row.State, row.Inherited = rowState(st, r, d, dayOf(r.AccountID))
 			row.Recent = recent
 
@@ -646,25 +726,25 @@ func (s *Service) groupDetailWithWindow(ctx context.Context, st *state, groupID 
 				t = &tally{states: map[string]int{}}
 				sum[r.AccountID] = t
 			}
-			t.t += row.Target * float64(nearTotal) / 100
-			t.recentN += perNear[r.AccountID]
+			t.t += row.Target * float64(winTotal) / 100
+			t.recentN += perWin[r.AccountID]
 			t.ok += d.Requests
-			t.fail += d.Failed()
+			t.fail += d.accountFailed()
 			t.lanes++
 			t.states[row.State]++
 			if row.Recent {
 				t.recent++
 			}
-			if nearTotal >= devMinReq && !row.Recent && math.Abs(row.Dev) >= devWarn {
+			if winTotal > 0 && winTotal >= devMinReq && !row.Recent && math.Abs(row.Dev) >= devWarn {
 				t.off++
 			}
 
-			if r.Weight <= 0 && d.Total() == 0 {
+			if r.Weight <= 0 && d.Requests+d.accountFailed() == 0 {
 				lane.Idle = append(lane.Idle, r.AccountID)
 				lane.IdleRows = append(lane.IdleRows, row)
 				continue
 			}
-			if nearTotal >= devMinReq && !row.Recent {
+			if winTotal > 0 && winTotal >= devMinReq && !row.Recent {
 				lane.MaxDev = math.Max(lane.MaxDev, math.Abs(row.Dev))
 			}
 			switch row.State {
@@ -675,7 +755,7 @@ func (s *Service) groupDetailWithWindow(ctx context.Context, st *state, groupID 
 			}
 			lane.Rows = append(lane.Rows, row)
 		}
-		lane.Dead = lane.OK == 0 && total >= deadMin
+		lane.Dead = alLane.Mode == "dead" || (lane.OK == 0 && lane.OK+lane.Fail >= deadMin) || (ok24 == 0 && total24 >= deadMin)
 		lane.OnlyZero = alLane.Mode == "fallback"
 		lane.Bad = lane.Dead || lane.Failing > 0 || lane.MaxDev >= devWarn
 		out.Lanes = append(out.Lanes, lane)
@@ -696,9 +776,9 @@ func (s *Service) groupDetailWithWindow(ctx context.Context, st *state, groupID 
 		if sumTotal > 0 {
 			ga.Actual24 = round1(float64(t.ok+t.fail) * 100 / float64(sumTotal))
 		}
-		if sumNear > 0 {
-			ga.Target = round1(t.t * 100 / float64(sumNear))
-			ga.Actual = round1(float64(t.recentN) * 100 / float64(sumNear))
+		if sumWin > 0 {
+			ga.Target = round1(t.t * 100 / float64(sumWin))
+			ga.Actual = round1(float64(t.recentN) * 100 / float64(sumWin))
 			ga.Dev = round1(ga.Actual - ga.Target)
 		} else {
 			ga.NoRecent = true
@@ -798,6 +878,15 @@ func (s *Service) groupDetailWithWindow(ctx context.Context, st *state, groupID 
 			blockReason = "zero_weight"
 		}
 
+		var accCacheRead, accCacheTotal int64
+		for m, am := range byAccModelAgg[id] {
+			if m != "" && metricsIn.CurByModel[m].CacheRead == 0 && metricsIn.BaseByModel[m].CacheRead == 0 {
+				continue
+			}
+			accCacheRead += am.CacheRead
+			accCacheTotal += am.CacheTotal
+		}
+
 		row := AccountAttributionRow{
 			AccountID:       id,
 			Name:            a.Name,
@@ -808,18 +897,15 @@ func (s *Service) groupDetailWithWindow(ctx context.Context, st *state, groupID 
 			Requests:        aa.Requests,
 			AttemptFails:    attempts,
 			AttemptFailRate: ratePct(attempts, aa.Requests+attempts),
-			CacheRate:       ratePct(aa.CacheRead, aa.CacheTotal),
+			TTFTMs:          weightedMedianMs(byAccTTFT[id]),
+			CacheRate:       ratePctPtr(accCacheRead, accCacheTotal),
 			TopModel:        topModel,
 			TopReason:       topReasons[id],
 			BlockReason:     blockReason,
 			MaxConcurrency:  a.Concurrency,
 			ProbeItemID:     probeItemIDForAccount(st, a),
 		}
-		if aa.TTFTN > 0 {
-			v := round1(aa.TTFTP90)
-			row.TTFTP90Ms = &v
-		}
-		if aa.GenMs > 0 && aa.OutTokens > 0 {
+		if aa.TPSN > 0 && aa.GenMs > 0 && aa.OutTokens > 0 {
 			v := round1(float64(aa.OutTokens) / (float64(aa.GenMs) / 1000.0))
 			row.TPS = &v
 		}

@@ -1,4 +1,4 @@
-<!-- [plus] 上游调度台 · 调度总览：窗口切换（15m / 1h / 24h）+ 平台健康卡片 + 待处理事项 + 9 列分组诊断矩阵 -->
+<!-- [plus] 上游调度台 · 调度总览：窗口切换（15m / 1h / 24h）+ 平台健康卡片 + 8 列分组诊断矩阵 + 待处理事项与故障保护 -->
 <template>
   <AppLayout>
     <div class="space-y-4" data-testid="dispatch-overview">
@@ -93,7 +93,7 @@
         <!-- 平台卡片（含 composite 混合路由） -->
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <button
-            v-for="p in data.platforms"
+            v-for="p in data.platforms ?? []"
             :key="p.platform"
             type="button"
             class="card px-5 py-4 text-left transition-shadow hover:shadow-sm"
@@ -142,7 +142,7 @@
               <Tag
                 v-for="k in statesOf(p)"
                 :key="k"
-                :text="`${STATE_META[k].label} ${p.states[k]}`"
+                :text="`${STATE_META[k].label} ${p.states?.[k] ?? 0}`"
                 :tone="STATE_META[k].tone"
                 :tip="STATE_META[k].tip"
               />
@@ -150,102 +150,123 @@
           </button>
         </div>
 
-        <DetectHealthCard v-if="health" :health="health" />
-
-        <!-- 待处理事项 -->
-        <div class="flex items-center gap-2 px-1 pt-2 text-sm text-gray-500">
-          {{ t('plus.dispatchDiag.overview.todoTitle') }} · {{ platformLabel(platform) }}
-          <span class="badge" :class="todo.length ? 'badge-danger' : 'badge-success'">{{ todo.length }}</span>
-          <span v-if="data.snoozed" class="text-xs text-gray-400">
-            {{ t('plus.dispatchDiag.overview.snoozedTip', { count: data.snoozed }) }}
-          </span>
-        </div>
-        <div class="card divide-y divide-gray-100 p-0 dark:divide-dark-700">
-          <div
-            v-for="item in todo"
-            :key="`${item.account_id}-${item.kind}-${item.model ?? ''}`"
-            class="flex items-center gap-4 px-5 py-3"
-            data-testid="dispatch-todo"
-          >
-            <div class="w-36 shrink-0">
-              <Tag :text="item.kind" :tone="item.level === 'bad' ? 'red' : 'amber'" />
-            </div>
-            <div class="min-w-0 flex-1">
-              <div class="font-semibold">
-                {{ item.name }}
-                <span class="ml-2 text-sm font-normal text-gray-500">{{ groupsText(item.groups) }}</span>
-              </div>
-              <div class="text-xs text-gray-500">{{ item.detail }}</div>
-            </div>
+        <!-- 待处理事项（位于平台卡片下方、分组表上方；无待办时完全隐藏不占空间） -->
+        <template v-if="todo.length">
+          <div class="flex items-center gap-2 px-1 pt-1 text-sm text-gray-500">
+            {{ t('plus.dispatchDiag.overview.todoTitle') }} · {{ platformLabel(platform) }}
+            <span class="badge badge-danger">{{ todo.length }}</span>
+            <span v-if="data.snoozed" class="text-xs text-gray-400">
+              {{ t('plus.dispatchDiag.overview.snoozedTip', { count: data.snoozed }) }}
+            </span>
+            <span class="flex-1" />
             <router-link
-              :to="
-                item.group_id && !item.account_id
-                  ? { path: `${DISPATCH_BASE}/group/${item.group_id}`, query: { window: String(win) } }
-                  : `${DISPATCH_BASE}/account/${item.account_id}`
-              "
-              class="btn btn-secondary btn-sm"
+              :to="`${DISPATCH_BASE}/board`"
+              class="text-xs font-medium text-primary-600 hover:underline dark:text-primary-400"
+              data-testid="dispatch-todo-board-link"
             >
-              {{ item.group_id && !item.account_id ? t('plus.dispatchDiag.overview.viewLane') : t('plus.dispatchDiag.overview.handleNow') }}
+              {{ t('plus.dispatchDiag.overview.viewAccounts') }}
             </router-link>
           </div>
-          <div v-if="!todo.length" class="py-8 text-center text-sm text-gray-400">
-            {{ t('plus.dispatchDiag.overview.noTodo') }}
+          <div class="card divide-y divide-gray-100 p-0 dark:divide-dark-700" data-testid="dispatch-todo-card">
+            <div
+              v-for="item in visibleTodos"
+              :key="`${item.account_id}-${item.group_id ?? 0}-${item.kind}-${item.model ?? ''}`"
+              class="flex items-center gap-3 px-4 py-2"
+              data-testid="dispatch-todo"
+            >
+              <div class="w-36 shrink-0">
+                <Tag :text="item.kind" :tone="item.level === 'bad' ? 'red' : 'amber'" />
+              </div>
+              <div class="min-w-0 flex-1">
+                <div class="truncate text-sm font-semibold">
+                  {{ item.name }}
+                  <span class="ml-2 text-xs font-normal text-gray-500">{{ groupsText(item.groups) }}</span>
+                </div>
+                <div class="truncate text-xs text-gray-500">{{ item.detail }}</div>
+              </div>
+              <div class="flex shrink-0 items-center gap-2">
+                <button
+                  v-if="item.account_id > 0"
+                  type="button"
+                  class="btn btn-secondary btn-sm"
+                  :disabled="snoozingId === item.account_id"
+                  data-testid="dispatch-todo-snooze"
+                  @click="snoozeTodo(item.account_id)"
+                >
+                  {{ t('plus.dispatchDiag.overview.snoozeTodo') }}
+                </button>
+                <router-link
+                  :to="
+                    item.group_id && !item.account_id
+                      ? { path: `${DISPATCH_BASE}/group/${item.group_id}`, query: { window: String(win) } }
+                      : `${DISPATCH_BASE}/account/${item.account_id}`
+                  "
+                  class="btn btn-secondary btn-sm"
+                >
+                  {{ item.group_id && !item.account_id ? t('plus.dispatchDiag.overview.viewLane') : t('plus.dispatchDiag.overview.handleNow') }}
+                </router-link>
+              </div>
+            </div>
+            <div v-if="todo.length > 5" class="px-4 py-2 text-center">
+              <button
+                type="button"
+                class="text-xs font-medium text-primary-600 hover:underline dark:text-primary-400"
+                data-testid="dispatch-todo-expand"
+                @click="todoExpanded = !todoExpanded"
+              >
+                {{
+                  todoExpanded
+                    ? t('plus.dispatchDiag.overview.collapseTodo')
+                    : t('plus.dispatchDiag.overview.expandAllTodo', { count: todo.length })
+                }}
+              </button>
+            </div>
           </div>
-        </div>
+        </template>
 
-        <!-- 故障保护中的账号（按账号去重） -->
-        <div class="px-1 pt-2 text-sm text-gray-500">
-          {{ t('plus.dispatchDiag.overview.groupsTitle') }} · {{ platformLabel(platform) }}
-        </div>
-        <div v-if="guardedHere.length" class="card px-5 py-3 text-sm" data-testid="dispatch-guarded">
-          <div class="mb-1.5 text-gray-500">
-            {{ t('plus.dispatchDiag.overview.guardedTitle', { count: guardedHere.length }) }}
-            <span class="ml-2 text-xs text-gray-400">{{ t('plus.dispatchDiag.overview.guardedSubtitle') }}</span>
-          </div>
-          <div
-            v-for="g in guardedHere"
-            :key="g.account_id"
-            class="flex flex-wrap items-center gap-x-2 gap-y-1 py-0.5"
-            data-testid="dispatch-guarded-row"
+        <!-- 8 列分组诊断矩阵 -->
+        <div class="flex flex-wrap items-center justify-between gap-2 px-1 pt-2 text-sm text-gray-500">
+          <div>{{ t('plus.dispatchDiag.overview.groupsTitle') }} · {{ platformLabel(platform) }}</div>
+          <button
+            type="button"
+            role="switch"
+            :aria-checked="hideIdleGroups"
+            class="inline-flex items-center gap-2 rounded-lg border border-gray-200 px-2.5 py-1 text-xs font-medium transition-colors hover:bg-gray-50 dark:border-dark-700 dark:hover:bg-dark-800"
+            :class="hideIdleGroups ? 'text-primary-600 dark:text-primary-400' : 'text-gray-500 dark:text-dark-300'"
+            data-testid="dispatch-toggle-hide-idle"
+            @click="hideIdleGroups = !hideIdleGroups"
           >
-            <router-link :to="`${DISPATCH_BASE}/account/${g.account_id}`" class="font-semibold hover:underline">
-              {{ aname(g.account_id) }}
-            </router-link>
-            <Tag
-              :text="g.paused ? STATE_META.paused.label : STATE_META.reduced.label"
-              :tone="g.paused ? STATE_META.paused.tone : STATE_META.reduced.tone"
-              :tip="g.paused ? STATE_META.paused.tip : STATE_META.reduced.tip"
+            <span
+              class="inline-block h-2 w-2 rounded-full"
+              :class="hideIdleGroups ? 'bg-primary-500' : 'bg-gray-300 dark:bg-dark-500'"
             />
-            <span class="font-mono text-xs text-gray-600 dark:text-dark-300">{{ g.models.join('、') }}</span>
-            <span class="text-xs text-gray-400">· {{ t('plus.dispatchDiag.overview.involvingGroups', { count: g.groups ?? 0 }) }}</span>
-          </div>
+            {{ t('plus.dispatchDiag.overview.hideIdleToggle', { count: hiddenIdleCount }) }}
+          </button>
         </div>
 
-        <!-- 9 列分组诊断矩阵 -->
         <div class="card overflow-x-auto p-0">
           <table class="table min-w-[960px]" data-testid="dispatch-diag-matrix">
             <thead>
               <tr>
-                <th>{{ t('plus.dispatchDiag.overview.colGroup') }}</th>
-                <th>{{ t('plus.dispatchDiag.overview.colFailRate') }}</th>
-                <th>{{ t('plus.dispatchDiag.overview.colRescued') }}</th>
-                <th>{{ t('plus.dispatchDiag.overview.colTtft') }}</th>
-                <th>{{ t('plus.dispatchDiag.overview.colTps') }}</th>
-                <th>{{ t('plus.dispatchDiag.overview.colCache') }}</th>
-                <th>{{ t('plus.dispatchDiag.overview.colServing') }}</th>
-                <th>{{ t('plus.dispatchDiag.overview.colConcurrency') }}</th>
-                <th>{{ t('plus.dispatchDiag.overview.colVerdict') }}</th>
+                <th class="whitespace-nowrap">{{ t('plus.dispatchDiag.overview.colGroup') }}</th>
+                <th class="whitespace-nowrap">{{ t('plus.dispatchDiag.overview.colRequests') }}</th>
+                <th class="whitespace-nowrap">{{ t('plus.dispatchDiag.overview.colFailRate') }}</th>
+                <th class="whitespace-nowrap">{{ t('plus.dispatchDiag.overview.colTtft') }}</th>
+                <th class="whitespace-nowrap">{{ t('plus.dispatchDiag.overview.colTps') }}</th>
+                <th class="whitespace-nowrap">{{ t('plus.dispatchDiag.overview.colCache') }}</th>
+                <th class="whitespace-nowrap">{{ t('plus.dispatchDiag.overview.colServing') }}</th>
+                <th class="whitespace-nowrap">{{ t('plus.dispatchDiag.overview.colVerdict') }}</th>
               </tr>
             </thead>
             <tbody>
               <tr
-                v-for="g in groups"
+                v-for="g in visibleGroups"
                 :key="g.id"
                 class="cursor-pointer transition-colors hover:bg-gray-50 dark:hover:bg-dark-800/70"
                 data-testid="dispatch-group-row"
                 @click="openGroup(g.id)"
               >
-                <!-- 1. 分组名 + 等级色条 + 账号在岗概况 -->
+                <!-- 1. 分组名 + 策略标签 + 可用账号概况 -->
                 <td class="relative pl-4">
                   <span
                     class="absolute bottom-2 left-1.5 top-2 w-1 rounded-full"
@@ -253,6 +274,9 @@
                   />
                   <div class="font-semibold text-gray-900 dark:text-white">{{ g.name }}</div>
                   <div class="text-xs text-gray-400">
+                    <template v-if="strategyLabel(g.strategy)">
+                      {{ strategyLabel(g.strategy) }} ·
+                    </template>
                     {{ t('plus.dispatchDiag.overview.servingBrief', { accounts: groupAccountsTotal(g), serving: g.serving }) }}
                     <template v-if="g.zero_accounts > 0">
                       · {{ t('plus.dispatchDiag.overview.zeroBrief', { count: g.zero_accounts }) }}
@@ -260,10 +284,39 @@
                   </div>
                 </td>
 
-                <!-- 2. 客户失败率 -->
+                <!-- 2. 请求量 -->
                 <td class="tabular-nums">
-                  <div class="font-semibold" :class="failRateTone(g.client_fail_rate)">
-                    {{ formatPct1(g.client_fail_rate) }}
+                  <div class="font-semibold">{{ num(groupClientTotal(g)) }}</div>
+                  <div class="text-xs text-gray-400">
+                    <template v-if="(g.concurrency ?? 0) > 0 || (g.users ?? 0) > 0">
+                      {{
+                        t('plus.dispatchDiag.overview.requestsActiveSub', {
+                          concurrency: num(g.concurrency ?? 0),
+                          users: num(g.users ?? 0)
+                        })
+                      }}
+                    </template>
+                    <template v-else-if="groupClientTotal(g) > 0">
+                      {{
+                        t('plus.dispatchDiag.overview.requestsOkFailSub', {
+                          ok: num(g.ok),
+                          fail: num(g.fail)
+                        })
+                      }}
+                    </template>
+                    <template v-else>
+                      {{ t('plus.dispatchDiag.overview.requestsIdleSub') }}
+                    </template>
+                  </div>
+                </td>
+
+                <!-- 3. 客户失败率 -->
+                <td class="tabular-nums">
+                  <div
+                    class="font-semibold"
+                    :class="groupClientTotal(g) === 0 ? 'text-gray-400' : failRateTone(g.client_fail_rate)"
+                  >
+                    {{ groupClientTotal(g) === 0 ? '—' : formatPct1(g.client_fail_rate) }}
                   </div>
                   <div class="text-xs text-gray-400">
                     {{
@@ -276,80 +329,73 @@
                   </div>
                 </td>
 
-                <!-- 3. 已救回 -->
-                <td class="tabular-nums">
-                  <div class="font-semibold">{{ formatPct1(g.rescue_rate) }}</div>
-                  <div class="text-xs text-gray-400">
-                    {{ t('plus.dispatchDiag.common.times', { count: num(g.rescued ?? 0) }) }}
+                <!-- 4. 首字耗时 -->
+                <td class="tabular-nums" :title="formatModelTooltip(g.top_models)">
+                  <div class="font-semibold" :class="ttftTone(g.ttft_ms, g.ttft_alert)">
+                    {{ formatTtftMs(g.ttft_ms) }}
                   </div>
-                </td>
-
-                <!-- 4. 首字 P90 -->
-                <td class="tabular-nums">
-                  <div class="font-semibold" :class="ttftTone(g.ttft_p90_ms)">
-                    {{ formatTtftMs(g.ttft_p90_ms) }}
+                  <div
+                    v-if="g.ttft_alert && g.ttft_alert_text"
+                    class="text-xs text-amber-600 dark:text-amber-400"
+                  >
+                    {{ g.ttft_alert_text }}
                   </div>
-                  <div class="text-xs text-gray-400">
+                  <div v-else class="text-xs text-gray-400">
                     {{ t('plus.dispatchDiag.common.samples', { count: num(g.ttft_samples ?? 0) }) }}
                   </div>
                 </td>
 
-                <!-- 5. 生成速度 -->
-                <td class="tabular-nums">
-                  <div class="font-semibold" :class="tpsTone(g.tps, g.tps_samples)">
-                    {{ formatTps(g.tps, g.tps_samples) }}
+                <!-- 5. 输出速度 -->
+                <td class="tabular-nums" :title="formatModelTooltip(g.top_models)">
+                  <div class="font-semibold" :class="tpsTone(g.tps, g.tps_samples, g.tps_alert)">
+                    {{ formatTpsWithUnit(g.tps, g.tps_samples) }}
                   </div>
-                  <div class="text-xs text-gray-400">
+                  <div
+                    v-if="g.tps_alert && g.tps_alert_text"
+                    class="text-xs text-amber-600 dark:text-amber-400"
+                  >
+                    {{ g.tps_alert_text }}
+                  </div>
+                  <div v-else class="text-xs text-gray-400">
                     {{ t('plus.dispatchDiag.common.samples', { count: num(g.tps_samples ?? 0) }) }}
                   </div>
                 </td>
 
-                <!-- 6. 缓存率 + 1h ΔCache -->
-                <td class="tabular-nums">
-                  <div class="font-semibold">{{ formatPct1(g.cache_rate) }}</div>
+                <!-- 6. 缓存命中率 -->
+                <td class="tabular-nums" :title="formatModelTooltip(g.top_models)">
+                  <div class="font-semibold" :class="g.cache_rate == null ? 'text-gray-400' : ''">
+                    {{ formatPct1(g.cache_rate) }}
+                  </div>
                   <div
-                    v-if="g.cache_delta != null"
-                    class="text-xs"
-                    :class="cacheDeltaTone(g.cache_delta, g.cache_alert)"
+                    v-if="g.cache_alert && g.cache_alert_text"
+                    class="text-xs text-amber-600 dark:text-amber-400"
                   >
-                    {{
-                      Math.abs(g.cache_delta) < 0.05
-                        ? t('plus.dispatchDiag.overview.cacheFlat')
-                        : t('plus.dispatchDiag.overview.cacheDelta1h', { delta: cacheDeltaText(g.cache_delta) })
-                    }}
+                    {{ g.cache_alert_text }}
+                  </div>
+                  <div v-else-if="g.cache_spread_text" class="text-xs text-gray-400">
+                    {{ g.cache_spread_text }}
+                  </div>
+                  <div v-else-if="(g.cache_read ?? 0) > 0" class="text-xs text-gray-400">
+                    {{ t('plus.dispatchDiag.overview.cacheReadSub', { read: tok(g.cache_read ?? 0) }) }}
                   </div>
                   <div v-else class="text-xs text-gray-400">—</div>
                 </td>
 
-                <!-- 7. 真正在岗 / 总账号 -->
+                <!-- 7. 可用账号 -->
                 <td class="tabular-nums">
-                  <div class="font-semibold">{{ g.serving }} / {{ groupAccountsTotal(g) }}</div>
+                  <div
+                    class="font-semibold"
+                    :class="g.serving === 0 ? 'text-red-600 dark:text-red-400' : ''"
+                  >
+                    {{ g.serving }} / {{ groupAccountsTotal(g) }}
+                  </div>
                   <div class="text-xs text-gray-400">
-                    {{ t('plus.dispatchDiag.overview.zeroAccountsCount', { count: g.zero_accounts }) }}
-                    <template v-if="(g.blocked_accounts ?? 0) > 0">
-                      · {{ t('plus.dispatchDiag.overview.blockedAccountsCount', { count: g.blocked_accounts }) }}
-                    </template>
+                    {{ servingSubtitle(g) }}
                   </div>
                 </td>
 
-                <!-- 8. 并发 / 容量 -->
-                <td class="tabular-nums">
-                  <div class="font-semibold" :class="concurrencyTone(g.concurrency ?? 0, g.capacity ?? 0)">
-                    {{ num(g.concurrency ?? 0) }} / {{ num(g.capacity ?? 0) }}
-                  </div>
-                  <div class="text-xs text-gray-400">
-                    {{
-                      t('plus.dispatchDiag.overview.concurrencyMeta', {
-                        pct: groupLoadPct(g),
-                        users: num(g.users ?? 0),
-                        keys: num(g.keys ?? 0)
-                      })
-                    }}
-                  </div>
-                </td>
-
-                <!-- 9. 结论 + 病因摘要 -->
-                <td class="max-w-[220px]">
+                <!-- 8. 状态结论 -->
+                <td class="max-w-[240px]">
                   <div class="flex items-center gap-1.5">
                     <Tag :text="g.verdict || t('plus.dispatchDiag.common.noData')" :tone="diagLevelTone(g.level)" />
                   </div>
@@ -357,7 +403,7 @@
                     {{ g.summary }}
                   </div>
                   <div
-                    v-if="g.guarded_accounts.length"
+                    v-if="(g.guarded_accounts ?? []).length"
                     class="mt-0.5 truncate text-[11px] text-amber-700 dark:text-amber-400"
                     :title="guardedTip(g.guarded_accounts)"
                     data-testid="dispatch-group-guarded"
@@ -368,13 +414,65 @@
               </tr>
 
               <tr v-if="!groups.length">
-                <td colspan="9" class="py-10 text-center text-sm text-gray-400">
+                <td colspan="8" class="py-10 text-center text-sm text-gray-400">
                   {{ t('plus.dispatchDiag.overview.emptyGroups') }}
+                </td>
+              </tr>
+              <tr v-else-if="!visibleGroups.length" data-testid="dispatch-hidden-idle-empty">
+                <td colspan="8" class="py-10 text-center text-sm text-gray-400">
+                  <span>{{ t('plus.dispatchDiag.overview.hiddenIdleNotice', { count: hiddenIdleCount }) }}</span>
+                  <button
+                    type="button"
+                    class="ml-2 font-medium text-primary-600 hover:underline dark:text-primary-400"
+                    data-testid="dispatch-show-all-groups"
+                    @click="hideIdleGroups = false"
+                  >
+                    {{ t('plus.dispatchDiag.overview.showAllGroups') }}
+                  </button>
                 </td>
               </tr>
             </tbody>
           </table>
         </div>
+
+        <!-- 故障保护中的账号（默认折叠） -->
+        <template v-if="guardedHere.length">
+          <div class="flex items-center justify-between px-1 pt-2 text-sm text-gray-500">
+            <div>
+              {{ t('plus.dispatchDiag.overview.guardedTitle', { count: guardedHere.length }) }}
+              <span class="ml-2 text-xs text-gray-400">{{ t('plus.dispatchDiag.overview.guardedSubtitle') }}</span>
+            </div>
+            <button
+              type="button"
+              class="text-xs font-medium text-primary-600 hover:underline dark:text-primary-400"
+              data-testid="dispatch-guarded-toggle"
+              @click="guardedExpanded = !guardedExpanded"
+            >
+              {{ guardedExpanded ? t('plus.dispatchDiag.overview.collapseGuarded') : t('plus.dispatchDiag.overview.expandGuarded') }}
+            </button>
+          </div>
+          <div v-if="guardedExpanded" class="card px-5 py-3 text-sm" data-testid="dispatch-guarded">
+            <div
+              v-for="g in guardedHere"
+              :key="g.account_id"
+              class="flex flex-wrap items-center gap-x-2 gap-y-1 py-0.5"
+              data-testid="dispatch-guarded-row"
+            >
+              <router-link :to="`${DISPATCH_BASE}/account/${g.account_id}`" class="font-semibold hover:underline">
+                {{ aname(g.account_id) }}
+              </router-link>
+              <Tag
+                :text="g.paused ? STATE_META.paused.label : STATE_META.reduced.label"
+                :tone="g.paused ? STATE_META.paused.tone : STATE_META.reduced.tone"
+                :tip="g.paused ? STATE_META.paused.tip : STATE_META.reduced.tip"
+              />
+              <span class="font-mono text-xs text-gray-600 dark:text-dark-300">{{ (g.models ?? []).join('、') }}</span>
+              <span class="text-xs text-gray-400">· {{ t('plus.dispatchDiag.overview.involvingGroups', { count: g.groups ?? 0 }) }}</span>
+            </div>
+          </div>
+        </template>
+
+        <DetectHealthCard v-if="health" :health="health" />
       </template>
     </div>
   </AppLayout>
@@ -387,9 +485,11 @@ import { useRoute, useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAutoRefresh } from '@/composables/useAutoRefresh'
+import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import {
   dispatchApi,
+  type AutoStrategy,
   type DetectHealth,
   type GuardedAcc,
   type Overview,
@@ -404,20 +504,20 @@ import MasterSwitch from '../shared/MasterSwitch.vue'
 import Tag from '../shared/Tag.vue'
 import {
   DIAG_WINDOWS,
-  cacheDeltaText,
-  cacheDeltaTone,
-  concurrencyTone,
   diagLevelTone,
   diagStripeClass,
   failRateTone,
+  formatModelTooltip,
   formatPct1,
-  formatTps,
+  formatTpsWithUnit,
   formatTtftMs,
+  isHideableIdleGroup,
   normalizeWindowSec,
   tpsTone,
   ttftTone
 } from '../shared/diagText'
-import { STATUS_META, dt, num, platformName } from '../shared/format'
+import { STATUS_META, dt, num, platformName, tok } from '../shared/format'
+import { STRATEGY_TEXT } from '../shared/laneText'
 import { okRate, rateStatus, rateText, rateTone } from '../shared/rate'
 import { STATE_META, STATE_ORDER } from '../shared/stateMeta'
 
@@ -426,11 +526,16 @@ const PLATFORM_KEY = 'plus-dispatch-overview-platform'
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
+const appStore = useAppStore()
 
 const data = ref<Overview | null>(null)
 const health = ref<DetectHealth | null>(null)
 const error = ref('')
 const loading = ref(false)
+const snoozingId = ref<number | null>(null)
+const hideIdleGroups = ref(true)
+const todoExpanded = ref(false)
+const guardedExpanded = ref(false)
 const win = ref<WindowSec>(normalizeWindowSec(route.query.window))
 const platform = ref(typeof route.query.platform === 'string' ? route.query.platform : (readPlatform() ?? ''))
 
@@ -453,13 +558,46 @@ function platformLabel(p: string): string {
   return platformName(p)
 }
 
+function strategyLabel(strategy?: string): string {
+  if (!strategy) return ''
+  return STRATEGY_TEXT[strategy as AutoStrategy] ?? strategy
+}
+
 function groupAccountsTotal(g: OverviewGroup): number {
   return g.accounts != null ? g.accounts : g.serving
 }
 
-function groupLoadPct(g: OverviewGroup): number {
-  if (!g.capacity || g.capacity <= 0) return 0
-  return Math.round(((g.concurrency ?? 0) * 100) / g.capacity)
+function groupClientTotal(g: OverviewGroup): number {
+  return g.client_total ?? g.ok + g.fail
+}
+
+function servingSubtitle(g: OverviewGroup): string {
+  const parts: string[] = []
+  const blocked = g.blocked_accounts ?? 0
+  const zero = g.zero_accounts ?? 0
+  const dead = g.dead_lanes ?? 0
+  if (blocked > 0) parts.push(t('plus.dispatchDiag.overview.blockedAccountsCount', { count: blocked }))
+  if (zero > 0) parts.push(t('plus.dispatchDiag.overview.zeroAccountsCount', { count: zero }))
+  if (dead > 0) parts.push(t('plus.dispatchDiag.overview.deadLanesCount', { count: dead }))
+  if (parts.length > 0) return parts.join(' · ')
+  const total = groupAccountsTotal(g)
+  if (total === 0) return t('plus.dispatchDiag.overview.noBoundAccounts')
+  if (g.serving < total) return t('plus.dispatchDiag.overview.disabledAccountsCount', { count: total - g.serving })
+  return t('plus.dispatchDiag.overview.allAccountsServing')
+}
+
+async function snoozeTodo(accountId: number) {
+  if (accountId <= 0 || snoozingId.value === accountId) return
+  snoozingId.value = accountId
+  try {
+    await dispatchApi.snooze(accountId, true)
+    appStore.showSuccess('已记下，24 小时内不再提醒')
+    await load()
+  } catch (e) {
+    appStore.showError(extractApiErrorMessage(e))
+  } finally {
+    snoozingId.value = null
+  }
 }
 
 async function load() {
@@ -473,8 +611,9 @@ async function load() {
     if (reqWin !== win.value) return
     data.value = ov
     health.value = h
-    if (!data.value.platforms.some((p) => p.platform === platform.value)) {
-      platform.value = data.value.platforms[0]?.platform ?? ''
+    const plats = data.value.platforms ?? []
+    if (!plats.some((p) => p.platform === platform.value)) {
+      platform.value = plats[0]?.platform ?? ''
     }
     error.value = ''
   } catch (e) {
@@ -535,35 +674,44 @@ function pick(p: string) {
 }
 
 const rateOf = (x: { ok: number; fail: number }) => okRate(x.ok, x.fail)
-const statesOf = (p: OverviewPlatform) => STATE_ORDER.filter((k) => p.states[k])
-const todo = computed(() => data.value?.todo.filter((item) => item.platform === platform.value) ?? [])
-const groups = computed(() => data.value?.groups.filter((g) => g.platform === platform.value) ?? [])
-const guardedHere = computed(() => data.value?.guarded.filter((g) => g.platform === platform.value) ?? [])
-const aname = (id: number) => data.value?.names.accounts[String(id)] ?? `#${id}`
+const statesOf = (p: OverviewPlatform) => STATE_ORDER.filter((k) => Boolean(p.states?.[k]))
+const todo = computed(() => (data.value?.todo ?? []).filter((item) => item.platform === platform.value))
+const visibleTodos = computed(() => (todoExpanded.value ? todo.value : todo.value.slice(0, 5)))
+const groups = computed(() => (data.value?.groups ?? []).filter((g) => g.platform === platform.value))
+const hiddenIdleCount = computed(() => groups.value.filter(isHideableIdleGroup).length)
+const visibleGroups = computed(() =>
+  hideIdleGroups.value ? groups.value.filter((g) => !isHideableIdleGroup(g)) : groups.value
+)
+const guardedHere = computed(() => (data.value?.guarded ?? []).filter((g) => g.platform === platform.value))
+const aname = (id: number) => data.value?.names?.accounts?.[String(id)] ?? `#${id}`
 
-const guardedNames = (list: GuardedAcc[]) =>
-  list.length > 2
+const guardedNames = (list?: GuardedAcc[] | null) => {
+  const items = list ?? []
+  return items.length > 2
     ? t('plus.dispatchDiag.overview.moreCount', {
-        names: list
+        names: items
           .slice(0, 2)
           .map((g) => aname(g.account_id))
           .join('、'),
-        count: list.length
+        count: items.length
       })
-    : list.map((g) => aname(g.account_id)).join('、')
+    : items.map((g) => aname(g.account_id)).join('、')
+}
 
-const guardedTip = (list: GuardedAcc[]) =>
-  list
+const guardedTip = (list?: GuardedAcc[] | null) =>
+  (list ?? [])
     .map(
       (g) =>
-        `${aname(g.account_id)}（${g.paused ? t('plus.dispatchDiag.overview.guardedPaused') : t('plus.dispatchDiag.overview.guardedReduced')}）：${g.models.join('、')}`
+        `${aname(g.account_id)}（${g.paused ? t('plus.dispatchDiag.overview.guardedPaused') : t('plus.dispatchDiag.overview.guardedReduced')}）：${(g.models ?? []).join('、')}`
     )
     .join('\n')
 
-const groupsText = (names: string[]) =>
-  names.length > 1
-    ? t('plus.dispatchDiag.overview.moreGroups', { first: names[0], count: names.length })
-    : (names[0] ?? t('plus.dispatchDiag.overview.noGroupName'))
+const groupsText = (names?: string[] | null) => {
+  const list = names ?? []
+  return list.length > 1
+    ? t('plus.dispatchDiag.overview.moreGroups', { first: list[0], count: list.length })
+    : (list[0] ?? t('plus.dispatchDiag.overview.noGroupName'))
+}
 
 const openGroup = (id: number) =>
   router.push({ path: `${DISPATCH_BASE}/group/${id}`, query: { window: String(win.value) } })

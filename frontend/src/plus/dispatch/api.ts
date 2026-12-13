@@ -111,6 +111,9 @@ export interface AccountRow {
   id: number
   name: string
   platform: string
+  serving?: boolean
+  schedulable?: boolean
+  account_status?: string
   group_ids: number[]
   created_at: string
   is_new: boolean
@@ -703,10 +706,20 @@ export interface OverviewPlatform {
   warn_groups?: number
 }
 
+export interface OverviewModelStat {
+  model: string
+  requests: number
+  share: number
+  ttft_ms: number | null
+  tps: number | null
+  cache_rate: number | null
+}
+
 export interface OverviewGroup {
   id: number
   name: string
   platform: string
+  strategy?: string
   /** 在岗账号数 */
   serving: number
   ok: number
@@ -720,7 +733,9 @@ export interface OverviewGroup {
   // 分组诊断扩展字段
   accounts?: number
   blocked_accounts?: number
-  capacity?: number
+  dead_lanes?: number
+  dead_models?: string[]
+  fallback_lanes?: number
   concurrency?: number
   users?: number
   keys?: number
@@ -731,17 +746,25 @@ export interface OverviewGroup {
   client_total?: number
   client_fail?: number
   client_fail_rate?: number
-  rescued?: number
-  rescue_rate?: number
-  ttft_p90_ms?: number | null
+  ttft_ms?: number | null
   ttft_samples?: number
+  ttft_alert?: boolean
+  ttft_alert_model?: string
+  ttft_alert_text?: string
   tps?: number | null
   tps_samples?: number
-  cache_rate?: number
+  tps_alert?: boolean
+  tps_alert_model?: string
+  tps_alert_text?: string
+  cache_rate?: number | null
   cache_read?: number
   cache_total?: number
   cache_delta?: number | null
   cache_alert?: boolean
+  cache_alert_model?: string
+  cache_alert_text?: string
+  cache_spread_text?: string
+  top_models?: OverviewModelStat[]
   level?: DiagLevel
   verdict?: string
   summary?: string
@@ -770,8 +793,8 @@ export interface TrendPoint {
   limited: number
   client_total: number
   client_fail_rate: number
-  ttft_p90_ms?: number | null
-  cache_rate: number
+  ttft_ms?: number | null
+  cache_rate: number | null
   cache_read: number
   cache_total: number
   tps: number | null
@@ -808,9 +831,9 @@ export interface AccountAttributionRow {
   requests: number
   attempt_fails: number
   attempt_fail_rate: number
-  ttft_p90_ms?: number | null
+  ttft_ms?: number | null
   tps: number | null
-  cache_rate: number
+  cache_rate: number | null
   top_model?: string
   top_reason?: string
   block_reason?: string
@@ -1002,9 +1025,9 @@ export interface GroupLane {
   ok: number
   fail: number
   client_fail_rate?: number
-  ttft_p90_ms?: number | null
+  ttft_ms?: number | null
   tps?: number | null
-  cache_rate?: number
+  cache_rate?: number | null
   rows: GroupLaneRow[]
   /** 零权重又没有流量的账号，不占一行 */
   idle: number[]

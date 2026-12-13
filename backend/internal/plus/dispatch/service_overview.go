@@ -3,8 +3,10 @@ package dispatch
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -102,7 +104,7 @@ func accountStates(st *state, al *AllocationView, rc map[int64]ruleCount) map[in
 	for _, a := range st.serving("") {
 		d := st.tr.Sum(TFilter{Account: a.ID, From: from})
 		switch {
-		case isFailing(d.Requests, d.Failed()):
+		case isFailing(d.Requests, d.accountFailed()):
 			set(a.ID, StateFailing)
 		case rc[a.ID].mostlyZero():
 			set(a.ID, StateZero)
@@ -180,6 +182,12 @@ func guardedList(m map[int64]*GuardedAcc) []GuardedAcc {
 const (
 	diagMinSamples         = 20
 	cacheBaselineMinTokens = 50000
+	cacheDropThresholdPP   = 15.0
+	cacheMixMinBaseTokens  = 10000
+	cacheSpreadThresholdPP = 25.0
+	ttftMultiplier         = 2.0
+	ttftAddMs              = 3000.0
+	tpsDropRatio           = 0.35
 )
 
 // OverviewPlatform 一个平台：近窗口成败、各调度状态账号数、以及分组告警统计
@@ -194,45 +202,66 @@ type OverviewPlatform struct {
 	WarnGroups  int            `json:"warn_groups"`
 }
 
+// OverviewModelStat 分组当前窗口按流量排名的模型摘要（用于 hover 浮层）
+type OverviewModelStat struct {
+	Model     string   `json:"model"`
+	Requests  int64    `json:"requests"`
+	Share     float64  `json:"share"`
+	TTFTMs    *float64 `json:"ttft_ms"`
+	TPS       *float64 `json:"tps"`
+	CacheRate *float64 `json:"cache_rate"`
+}
+
 // OverviewGroup 一个分组（含 0 流量异常分组与 composite 复合分组）
 type OverviewGroup struct {
-	ID              int64        `json:"id"`
-	Name            string       `json:"name"`
-	Platform        string       `json:"platform"`
-	Serving         int          `json:"serving"`          // 真正在岗账号数（排除未启用、Gate Block、Hard Block、StatePaused）
-	Accounts        int          `json:"accounts"`         // 绑定账号总数
-	ZeroAccounts    int          `json:"zero_accounts"`    // 多数线路权重为 0 的账号数（不含 Hard Block）
-	BlockedAccounts int          `json:"blocked_accounts"` // 被 Gate Block / Hard Block / StatePaused 拦截的账号数
-	Guarded         int          `json:"guarded"`          // 被故障保护暂停或压低的账号数
-	GuardedAccounts []GuardedAcc `json:"guarded_accounts"`
-	Capacity        int          `json:"capacity"` // 真正在岗账号并发上限之和
-	Concurrency     int          `json:"concurrency"`
-	Users           int          `json:"users"`
-	Keys            int          `json:"keys"`
-	OK              int64        `json:"ok"`
-	Fail            int64        `json:"fail"`
-	Requests        int64        `json:"requests"`
-	Errors          int64        `json:"errors"`
-	Limited         int64        `json:"limited"`
-	NoAccount503    int64        `json:"no_account_503"`
-	ClientTotal     int64        `json:"client_total"`
-	ClientFail      int64        `json:"client_fail"`
-	ClientFailRate  float64      `json:"client_fail_rate"`
-	Rescued         int64        `json:"rescued"`
-	RescueRate      float64      `json:"rescue_rate"`
-	TTFTP90Ms       *float64     `json:"ttft_p90_ms"`
-	TTFTSamples     int64        `json:"ttft_samples"`
-	TPS             *float64     `json:"tps"`
-	TPSSamples      int64        `json:"tps_samples"`
-	CacheRate       float64      `json:"cache_rate"`
-	CacheRead       int64        `json:"cache_read"`
-	CacheTotal      int64        `json:"cache_total"`
-	CacheDelta      *float64     `json:"cache_delta"`
-	CacheAlert      bool         `json:"cache_alert"`
-	Level           string       `json:"level"`   // bad | warn | good | idle
-	Verdict         string       `json:"verdict"` // 简洁短标签
-	Summary         string       `json:"summary"`
-	Reasons         []string     `json:"reasons"`
+	ID              int64               `json:"id"`
+	Name            string              `json:"name"`
+	Platform        string              `json:"platform"`
+	Strategy        string              `json:"strategy,omitempty"`
+	Serving         int                 `json:"serving"`          // 真正在岗账号数（排除未启用、Gate Block、Hard Block、StatePaused）
+	Accounts        int                 `json:"accounts"`         // 绑定账号总数
+	ZeroAccounts    int                 `json:"zero_accounts"`    // 多数线路权重为 0 的账号数（不含 Hard Block）
+	BlockedAccounts int                 `json:"blocked_accounts"` // 被 Gate Block / Hard Block / StatePaused 拦截的账号数
+	DeadLanes       int                 `json:"dead_lanes"`
+	DeadModels      []string            `json:"dead_models,omitempty"`
+	FallbackLanes   int                 `json:"fallback_lanes"`
+	Guarded         int                 `json:"guarded"` // 被故障保护暂停或压低的账号数
+	GuardedAccounts []GuardedAcc        `json:"guarded_accounts"`
+	Concurrency     int                 `json:"concurrency"`
+	Users           int                 `json:"users"`
+	Keys            int                 `json:"keys"`
+	OK              int64               `json:"ok"`
+	Fail            int64               `json:"fail"`
+	Requests        int64               `json:"requests"`
+	Errors          int64               `json:"errors"`
+	Limited         int64               `json:"limited"`
+	NoAccount503    int64               `json:"no_account_503"`
+	ClientTotal     int64               `json:"client_total"`
+	ClientFail      int64               `json:"client_fail"`
+	ClientFailRate  float64             `json:"client_fail_rate"`
+	TTFTMs          *float64            `json:"ttft_ms"`
+	TTFTSamples     int64               `json:"ttft_samples"`
+	TTFTAlert       bool                `json:"ttft_alert"`
+	TTFTAlertModel  string              `json:"ttft_alert_model,omitempty"`
+	TTFTAlertText   string              `json:"ttft_alert_text,omitempty"`
+	TPS             *float64            `json:"tps"`
+	TPSSamples      int64               `json:"tps_samples"`
+	TPSAlert        bool                `json:"tps_alert"`
+	TPSAlertModel   string              `json:"tps_alert_model,omitempty"`
+	TPSAlertText    string              `json:"tps_alert_text,omitempty"`
+	CacheRate       *float64            `json:"cache_rate"`
+	CacheRead       int64               `json:"cache_read"`
+	CacheTotal      int64               `json:"cache_total"`
+	CacheDelta      *float64            `json:"cache_delta"`
+	CacheAlert      bool                `json:"cache_alert"`
+	CacheAlertModel string              `json:"cache_alert_model,omitempty"`
+	CacheAlertText  string              `json:"cache_alert_text,omitempty"`
+	CacheSpreadText string              `json:"cache_spread_text,omitempty"`
+	TopModels       []OverviewModelStat `json:"top_models"`
+	Level           string              `json:"level"`   // bad | warn | good | idle
+	Verdict         string              `json:"verdict"` // 简洁短标签
+	Summary         string              `json:"summary"`
+	Reasons         []string            `json:"reasons"`
 
 	authFail    int64
 	upstream5xx int64
@@ -326,7 +355,169 @@ func (s *Service) groupAccountStatus(st *state, al *AllocationView, groupID int6
 	return true, fallbackReason
 }
 
-func populateOverviewGroupMetrics(row *OverviewGroup, cur Agg, prevCacheRead, prevCacheTotal int64) {
+type weightedSample struct {
+	val    float64
+	weight int64
+}
+
+type overviewMetricsInput struct {
+	Cur             Agg
+	CurByModel      map[string]Agg
+	BaseByModel     map[string]Agg
+	CurTTFTAll      []weightedSample
+	CurTTFTByModel  map[string][]weightedSample
+	BaseTTFTByModel map[string][]weightedSample
+}
+
+func round1Ptr(v float64) *float64 {
+	r := round1(v)
+	return &r
+}
+
+func ratePctPtr(n, d int64) *float64 {
+	if d <= 0 {
+		return nil
+	}
+	v := ratePct(n, d)
+	return &v
+}
+
+func formatMsLabel(ms float64) string {
+	if ms >= 1000 {
+		return fmt.Sprintf("%.1fs", ms/1000.0)
+	}
+	return fmt.Sprintf("%.0fms", ms)
+}
+
+func limitStrings(ss []string, n int) []string {
+	if len(ss) <= n {
+		return ss
+	}
+	return ss[:n]
+}
+
+func sumSampleWeights(samples []weightedSample) int64 {
+	var sum int64
+	for _, s := range samples {
+		if s.weight > 0 && s.val >= 0 && !math.IsNaN(s.val) {
+			sum += s.weight
+		}
+	}
+	return sum
+}
+
+func weightedMedianMs(samples []weightedSample) *float64 {
+	filtered := make([]weightedSample, 0, len(samples))
+	var totalWeight int64
+	for _, s := range samples {
+		if s.weight > 0 && s.val >= 0 && !math.IsNaN(s.val) {
+			filtered = append(filtered, s)
+			totalWeight += s.weight
+		}
+	}
+	if len(filtered) == 0 || totalWeight <= 0 {
+		return nil
+	}
+	sort.Slice(filtered, func(i, j int) bool {
+		if filtered[i].val != filtered[j].val {
+			return filtered[i].val < filtered[j].val
+		}
+		return filtered[i].weight > filtered[j].weight
+	})
+	half := float64(totalWeight) / 2.0
+	var cum int64
+	for i, s := range filtered {
+		cum += s.weight
+		if float64(cum) > half {
+			return round1Ptr(s.val)
+		}
+		if float64(cum) == half {
+			if i+1 < len(filtered) {
+				return round1Ptr((s.val + filtered[i+1].val) / 2.0)
+			}
+			return round1Ptr(s.val)
+		}
+	}
+	return nil
+}
+
+func collectGroupMetricsInput(st *state, narrow *narrowWindowData, groupID int64, win int) overviewMetricsInput {
+	in := overviewMetricsInput{
+		CurByModel:      map[string]Agg{},
+		BaseByModel:     map[string]Agg{},
+		CurTTFTByModel:  map[string][]weightedSample{},
+		BaseTTFTByModel: map[string][]weightedSample{},
+	}
+	recordCur := func(model string, a Agg) {
+		in.Cur = in.Cur.Add(a)
+		if model != "" {
+			in.CurByModel[model] = in.CurByModel[model].Add(a)
+		}
+		if a.P50N > 0 && a.TTFTP50 > 0 {
+			ws := weightedSample{val: a.TTFTP50, weight: a.P50N}
+			in.CurTTFTAll = append(in.CurTTFTAll, ws)
+			if model != "" {
+				in.CurTTFTByModel[model] = append(in.CurTTFTByModel[model], ws)
+			}
+		}
+	}
+	if win != 86400 && narrow != nil {
+		for k, a := range narrow.ByKey {
+			if k.Group == groupID {
+				recordCur(k.Model, a)
+			}
+		}
+	} else if st != nil && st.tr != nil {
+		nb := st.tr.NowBucket()
+		from := nb - 23*3600
+		st.tr.Each(TFilter{Group: groupID, From: from}, func(r *TRow) {
+			recordCur(r.Model, r.Agg)
+		})
+	}
+	if st != nil && st.tr != nil {
+		nb := st.tr.NowBucket()
+		baseFrom := nb - 24*3600
+		baseTo := nb
+		if win == 86400 {
+			baseFrom = nb - 47*3600
+			baseTo = nb - 23*3600
+		}
+		st.tr.Each(TFilter{Group: groupID, From: baseFrom, To: baseTo}, func(r *TRow) {
+			if r.Model == "" {
+				return
+			}
+			in.BaseByModel[r.Model] = in.BaseByModel[r.Model].Add(r.Agg)
+			if r.P50N > 0 && r.TTFTP50 > 0 {
+				in.BaseTTFTByModel[r.Model] = append(in.BaseTTFTByModel[r.Model], weightedSample{val: r.TTFTP50, weight: r.P50N})
+			}
+		})
+	}
+	return in
+}
+
+func populateGroupLanesSummary(row *OverviewGroup, al *AllocationView, groupID int64) {
+	row.DeadLanes = 0
+	row.DeadModels = nil
+	row.FallbackLanes = 0
+	if al == nil {
+		return
+	}
+	for _, lane := range al.Lanes {
+		if lane.GroupID != groupID {
+			continue
+		}
+		switch lane.Mode {
+		case "dead":
+			row.DeadLanes++
+			row.DeadModels = append(row.DeadModels, lane.Model)
+		case "fallback":
+			row.FallbackLanes++
+		}
+	}
+}
+
+func populateOverviewGroupMetrics(row *OverviewGroup, in overviewMetricsInput) {
+	cur := in.Cur
 	row.OK = cur.Requests
 	row.Requests = cur.Requests
 	row.Errors = cur.ClientErrors
@@ -336,32 +527,285 @@ func populateOverviewGroupMetrics(row *OverviewGroup, cur Agg, prevCacheRead, pr
 	row.ClientTotal = cur.ClientTotal()
 	row.ClientFailRate = ratePct(row.ClientFail, row.ClientTotal)
 	row.NoAccount503 = cur.NoAccountFail
-	row.Rescued = cur.Rescued
-	row.RescueRate = ratePct(row.Rescued, row.ClientFail+row.Rescued)
-	row.TTFTSamples = cur.TTFTN
-	if cur.TTFTN > 0 {
-		v := round1(cur.TTFTP90)
-		row.TTFTP90Ms = &v
-	}
-	row.TPSSamples = cur.TPSN
-	if cur.GenMs > 0 && cur.OutTokens > 0 {
-		v := round1(float64(cur.OutTokens) / (float64(cur.GenMs) / 1000.0))
-		row.TPS = &v
-	}
-	row.CacheRead = cur.CacheRead
-	row.CacheTotal = cur.CacheTotal
-	row.CacheRate = ratePct(cur.CacheRead, cur.CacheTotal)
-	row.CacheDelta = nil
-	row.CacheAlert = false
-	if cur.CacheTotal >= cacheBaselineMinTokens && prevCacheTotal >= cacheBaselineMinTokens {
-		prevRate := ratePct(prevCacheRead, prevCacheTotal)
-		delta := round1(row.CacheRate - prevRate)
-		row.CacheDelta = &delta
-		row.CacheAlert = delta <= -10
-	}
 	row.authFail = cur.AuthFail
 	row.upstream5xx = cur.Upstream5xx
 	row.timeoutFail = cur.TimeoutFail
+
+	row.TTFTMs = weightedMedianMs(in.CurTTFTAll)
+	row.TTFTSamples = cur.P50N
+	if row.TTFTSamples == 0 {
+		row.TTFTSamples = cur.TTFTN
+	}
+	row.TTFTAlert = false
+	row.TTFTAlertModel = ""
+	row.TTFTAlertText = ""
+
+	var (
+		ttftCulprit   string
+		ttftBestDiff  float64
+		ttftBestN     int64
+		ttftBestCurMs float64
+	)
+	for m, curSamples := range in.CurTTFTByModel {
+		if m == "" {
+			continue
+		}
+		curN := sumSampleWeights(curSamples)
+		baseSamples := in.BaseTTFTByModel[m]
+		baseN := sumSampleWeights(baseSamples)
+		if curN < diagMinSamples || baseN < diagMinSamples {
+			continue
+		}
+		curMed := weightedMedianMs(curSamples)
+		baseMed := weightedMedianMs(baseSamples)
+		if curMed == nil || baseMed == nil || *baseMed <= 0 {
+			continue
+		}
+		if *curMed >= *baseMed*ttftMultiplier && *curMed >= *baseMed+ttftAddMs {
+			diff := *curMed - *baseMed
+			if ttftCulprit == "" || diff > ttftBestDiff ||
+				(diff == ttftBestDiff && curN > ttftBestN) ||
+				(diff == ttftBestDiff && curN == ttftBestN && m < ttftCulprit) {
+				ttftCulprit = m
+				ttftBestDiff = diff
+				ttftBestN = curN
+				ttftBestCurMs = *curMed
+			}
+		}
+	}
+	if ttftCulprit != "" {
+		row.TTFTAlert = true
+		row.TTFTAlertModel = ttftCulprit
+		row.TTFTAlertText = fmt.Sprintf("%s 慢至 %s", ttftCulprit, formatMsLabel(ttftBestCurMs))
+	}
+
+	row.TPSSamples = cur.TPSN
+	row.TPS = nil
+	if cur.TPSN > 0 && cur.GenMs > 0 && cur.OutTokens > 0 {
+		v := round1(float64(cur.OutTokens) / (float64(cur.GenMs) / 1000.0))
+		row.TPS = &v
+	}
+	row.TPSAlert = false
+	row.TPSAlertModel = ""
+	row.TPSAlertText = ""
+
+	var (
+		tpsCulprit    string
+		tpsBestDrop   float64
+		tpsBestN      int64
+		tpsBestCurTPS float64
+	)
+	for m, curM := range in.CurByModel {
+		if m == "" {
+			continue
+		}
+		baseM := in.BaseByModel[m]
+		if curM.TPSN < diagMinSamples || baseM.TPSN < diagMinSamples ||
+			curM.GenMs <= 0 || curM.OutTokens <= 0 || baseM.GenMs <= 0 || baseM.OutTokens <= 0 {
+			continue
+		}
+		curTPS := float64(curM.OutTokens) / (float64(curM.GenMs) / 1000.0)
+		baseTPS := float64(baseM.OutTokens) / (float64(baseM.GenMs) / 1000.0)
+		if baseTPS <= 0 {
+			continue
+		}
+		dropRatio := (baseTPS - curTPS) / baseTPS
+		if dropRatio > tpsDropRatio {
+			if tpsCulprit == "" || dropRatio > tpsBestDrop ||
+				(dropRatio == tpsBestDrop && curM.TPSN > tpsBestN) ||
+				(dropRatio == tpsBestDrop && curM.TPSN == tpsBestN && m < tpsCulprit) {
+				tpsCulprit = m
+				tpsBestDrop = dropRatio
+				tpsBestN = curM.TPSN
+				tpsBestCurTPS = curTPS
+			}
+		}
+	}
+	if tpsCulprit != "" {
+		row.TPSAlert = true
+		row.TPSAlertModel = tpsCulprit
+		row.TPSAlertText = fmt.Sprintf("%s 降至 %.1f tok/s", tpsCulprit, round1(tpsBestCurTPS))
+	}
+
+	// 缓存命中率：排除 24h 基线和当前窗口 CacheRead 均为 0 的不可缓存模型
+	var validRead, validTotal int64
+	excluded := map[string]bool{}
+	for m, curM := range in.CurByModel {
+		if m == "" {
+			continue
+		}
+		baseM := in.BaseByModel[m]
+		if curM.CacheRead == 0 && baseM.CacheRead == 0 {
+			excluded[m] = true
+			continue
+		}
+		validRead += curM.CacheRead
+		validTotal += curM.CacheTotal
+	}
+	row.CacheRead = validRead
+	row.CacheTotal = validTotal
+	row.CacheRate = ratePctPtr(validRead, validTotal)
+	row.CacheDelta = nil
+	row.CacheAlert = false
+	row.CacheAlertModel = ""
+	row.CacheAlertText = ""
+	row.CacheSpreadText = ""
+
+	var (
+		cacheCulprit      string
+		cacheBestDrop     float64
+		cacheBestTokens   int64
+		cacheBestCurRate  float64
+		cacheBestBaseRate float64
+	)
+	for m, curM := range in.CurByModel {
+		if m == "" || excluded[m] {
+			continue
+		}
+		baseM := in.BaseByModel[m]
+		if curM.CacheTotal < cacheBaselineMinTokens || baseM.CacheTotal < cacheBaselineMinTokens {
+			continue
+		}
+		curRate := float64(curM.CacheRead) * 100 / float64(curM.CacheTotal)
+		baseRate := float64(baseM.CacheRead) * 100 / float64(baseM.CacheTotal)
+		drop := baseRate - curRate
+		if drop > cacheDropThresholdPP {
+			if cacheCulprit == "" || drop > cacheBestDrop ||
+				(drop == cacheBestDrop && curM.CacheTotal > cacheBestTokens) ||
+				(drop == cacheBestDrop && curM.CacheTotal == cacheBestTokens && m < cacheCulprit) {
+				cacheCulprit = m
+				cacheBestDrop = drop
+				cacheBestTokens = curM.CacheTotal
+				cacheBestCurRate = curRate
+				cacheBestBaseRate = baseRate
+			}
+		}
+	}
+	if cacheCulprit != "" {
+		row.CacheAlert = true
+		delta := round1(-cacheBestDrop)
+		row.CacheDelta = &delta
+		row.CacheAlertModel = cacheCulprit
+		row.CacheAlertText = fmt.Sprintf("%s 跌至 %.1f%%（平时 %.1f%%）", cacheCulprit, cacheBestCurRate, cacheBestBaseRate)
+	}
+
+	// Step B: Mix-adjusted group fallback
+	var (
+		mixCurRead      int64
+		mixCurTotal     int64
+		mixExpectedRead float64
+	)
+	for m, curM := range in.CurByModel {
+		if m == "" || excluded[m] {
+			continue
+		}
+		baseM := in.BaseByModel[m]
+		if curM.CacheTotal > 0 && baseM.CacheTotal >= cacheMixMinBaseTokens {
+			mixCurRead += curM.CacheRead
+			mixCurTotal += curM.CacheTotal
+			mixExpectedRead += float64(curM.CacheTotal) * (float64(baseM.CacheRead) / float64(baseM.CacheTotal))
+		}
+	}
+	if mixCurTotal >= cacheBaselineMinTokens {
+		mixActualRate := float64(mixCurRead) * 100 / float64(mixCurTotal)
+		mixExpectedRate := mixExpectedRead * 100 / float64(mixCurTotal)
+		mixDelta := round1(mixActualRate - mixExpectedRate)
+		if !row.CacheAlert {
+			row.CacheDelta = &mixDelta
+		}
+		if !row.CacheAlert && validTotal >= cacheBaselineMinTokens && mixExpectedRate-mixActualRate > cacheDropThresholdPP {
+			row.CacheAlert = true
+			row.CacheAlertText = fmt.Sprintf("整组较平时跌 %.1f%%", mixExpectedRate-mixActualRate)
+		}
+	}
+
+	// Intra-group spread callout (> 25pp) when no cache alert
+	if !row.CacheAlert && row.CacheRate != nil {
+		var (
+			eligibleCount int
+			minRate       float64
+			maxRate       float64
+			topModel      string
+			topCur        Agg
+		)
+		for m, curM := range in.CurByModel {
+			if m == "" || excluded[m] || curM.CacheTotal <= 0 {
+				continue
+			}
+			eligible := curM.CacheTotal >= cacheMixMinBaseTokens || (validTotal > 0 && float64(curM.CacheTotal)*100/float64(validTotal) >= 5.0)
+			if !eligible {
+				continue
+			}
+			r := float64(curM.CacheRead) * 100 / float64(curM.CacheTotal)
+			if eligibleCount == 0 {
+				minRate, maxRate = r, r
+			} else {
+				if r < minRate {
+					minRate = r
+				}
+				if r > maxRate {
+					maxRate = r
+				}
+			}
+			eligibleCount++
+			if topModel == "" || curM.CacheTotal > topCur.CacheTotal || (curM.CacheTotal == topCur.CacheTotal && m < topModel) {
+				topModel = m
+				topCur = curM
+			}
+		}
+		if eligibleCount >= 2 && maxRate-minRate > cacheSpreadThresholdPP && topModel != "" {
+			topPct := ratePct(topCur.CacheRead, topCur.CacheTotal)
+			row.CacheSpreadText = fmt.Sprintf("主力 %s %.1f%%", topModel, topPct)
+		}
+	}
+
+	// Top 3 models by current-window traffic
+	type modelEntry struct {
+		model string
+		reqs  int64
+		agg   Agg
+	}
+	var entries []modelEntry
+	var totalModelReqs int64
+	for m, curM := range in.CurByModel {
+		if m == "" {
+			continue
+		}
+		reqs := curM.ClientTotal()
+		if reqs == 0 {
+			reqs = curM.Requests + curM.AttemptFails()
+		}
+		if reqs <= 0 {
+			continue
+		}
+		totalModelReqs += reqs
+		entries = append(entries, modelEntry{model: m, reqs: reqs, agg: curM})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].reqs != entries[j].reqs {
+			return entries[i].reqs > entries[j].reqs
+		}
+		return entries[i].model < entries[j].model
+	})
+	if len(entries) > 3 {
+		entries = entries[:3]
+	}
+	row.TopModels = make([]OverviewModelStat, 0, len(entries))
+	for _, e := range entries {
+		stat := OverviewModelStat{
+			Model:    e.model,
+			Requests: e.reqs,
+			Share:    ratePct(e.reqs, totalModelReqs),
+			TTFTMs:   weightedMedianMs(in.CurTTFTByModel[e.model]),
+		}
+		if e.agg.TPSN > 0 && e.agg.GenMs > 0 && e.agg.OutTokens > 0 {
+			stat.TPS = round1Ptr(float64(e.agg.OutTokens) / (float64(e.agg.GenMs) / 1000.0))
+		}
+		if !excluded[e.model] && e.agg.CacheTotal > 0 {
+			stat.CacheRate = ratePctPtr(e.agg.CacheRead, e.agg.CacheTotal)
+		}
+		row.TopModels = append(row.TopModels, stat)
+	}
 }
 
 func dominantFailVerdict(r *OverviewGroup, fallback string) string {
@@ -380,33 +824,6 @@ func dominantFailVerdict(r *OverviewGroup, fallback string) string {
 }
 
 func judgeOverviewGroup(r *OverviewGroup) {
-	reasons := make([]string, 0, 4)
-	if r.NoAccount503 > 0 {
-		reasons = append(reasons, fmt.Sprintf("503 无可用账号 %d 次", r.NoAccount503))
-	}
-	if r.Serving == 0 && (r.Keys > 0 || r.Users > 0 || r.ClientTotal > 0) {
-		reasons = append(reasons, fmt.Sprintf("可用账号 0 / %d（暂停或受限 %d）", r.Accounts, r.BlockedAccounts))
-	}
-	if r.ClientTotal >= diagMinSamples && r.ClientFail > 0 {
-		reasons = append(reasons, fmt.Sprintf("失败率 %.1f%%（%d/%d）", r.ClientFailRate, r.ClientFail, r.ClientTotal))
-	}
-	if r.TTFTP90Ms != nil && *r.TTFTP90Ms >= 6000 {
-		reasons = append(reasons, fmt.Sprintf("首字 P90 %.1fs", *r.TTFTP90Ms/1000))
-	}
-	if r.CacheDelta != nil && *r.CacheDelta <= -10 {
-		reasons = append(reasons, fmt.Sprintf("缓存命中率变化 %.1f%%", *r.CacheDelta))
-	}
-	if r.Rescued >= 5 && r.ClientTotal+r.Rescued > 0 && float64(r.Rescued)*100/float64(r.ClientTotal+r.Rescued) >= 5 {
-		reasons = append(reasons, fmt.Sprintf("自动重试成功 %d 次（%.1f%%）", r.Rescued, r.RescueRate))
-	}
-	if r.Capacity > 0 && float64(r.Concurrency)/float64(r.Capacity) >= 0.85 {
-		reasons = append(reasons, fmt.Sprintf("并发 %d/%d", r.Concurrency, r.Capacity))
-	}
-	if r.ZeroAccounts > 0 {
-		reasons = append(reasons, fmt.Sprintf("零权重账号 %d 个", r.ZeroAccounts))
-	}
-	r.Reasons = reasons
-
 	switch {
 	case r.NoAccount503 > 0:
 		r.Level = "bad"
@@ -416,47 +833,96 @@ func judgeOverviewGroup(r *OverviewGroup) {
 		r.Level = "bad"
 		r.Verdict = "无可用账号"
 		r.Summary = "当前分组没有可用账号"
+	case r.DeadLanes > 0:
+		r.Level = "bad"
+		r.Verdict = "线路无可用账号"
+		if len(r.DeadModels) > 0 {
+			r.Summary = fmt.Sprintf("%d 条模型线路无可用账号（%s）", r.DeadLanes, strings.Join(limitStrings(r.DeadModels, 3), "、"))
+		} else {
+			r.Summary = fmt.Sprintf("%d 条模型线路无可用账号", r.DeadLanes)
+		}
+	case r.ClientTotal >= diagMinSamples && r.ClientFailRate >= 10:
+		r.Level = "bad"
+		r.Verdict = dominantFailVerdict(r, "失败率过高")
+		r.Summary = fmt.Sprintf("失败率 %.1f%%（%d/%d）", r.ClientFailRate, r.ClientFail, r.ClientTotal)
+	case r.ClientTotal >= diagMinSamples && r.ClientFailRate >= 3:
+		r.Level = "warn"
+		r.Verdict = dominantFailVerdict(r, "失败率偏高")
+		r.Summary = fmt.Sprintf("失败率 %.1f%%（%d/%d）", r.ClientFailRate, r.ClientFail, r.ClientTotal)
+	case r.FallbackLanes > 0:
+		r.Level = "warn"
+		r.Verdict = "仅零权重兜底"
+		r.Summary = fmt.Sprintf("%d 条模型线路仅剩零权重账号兜底", r.FallbackLanes)
+	case r.Serving == 1 && r.Accounts > 1 && (r.Keys > 0 || r.Users > 0 || r.ClientTotal > 0):
+		r.Level = "warn"
+		r.Verdict = "仅单账号可用"
+		r.Summary = fmt.Sprintf("绑定 %d 个账号，当前仅剩 1 个可用", r.Accounts)
+	case r.TTFTAlert:
+		r.Level = "warn"
+		r.Verdict = "首字耗时变慢"
+		r.Summary = r.TTFTAlertText
+	case r.TPSAlert:
+		r.Level = "warn"
+		r.Verdict = "输出速度变慢"
+		r.Summary = r.TPSAlertText
+	case r.CacheAlert:
+		r.Level = "warn"
+		r.Verdict = "缓存率下降"
+		r.Summary = r.CacheAlertText
 	case r.ClientTotal < diagMinSamples:
 		r.Level = "idle"
 		r.Verdict = "样本少"
 		r.Summary = "当前时间段请求不足 20 次"
-	case r.ClientFailRate >= 10:
-		r.Level = "bad"
-		r.Verdict = dominantFailVerdict(r, "失败率过高")
-		r.Summary = fmt.Sprintf("失败率 %.1f%%（%d/%d）", r.ClientFailRate, r.ClientFail, r.ClientTotal)
-	case r.TTFTP90Ms != nil && *r.TTFTP90Ms >= 12000:
-		r.Level = "bad"
-		r.Verdict = "首字响应过慢"
-		r.Summary = fmt.Sprintf("首字耗时 P90 达到 %.1fs，响应明显偏慢", *r.TTFTP90Ms/1000)
-	case r.CacheDelta != nil && *r.CacheDelta <= -20:
-		r.Level = "bad"
-		r.Verdict = "缓存率下降"
-		r.Summary = fmt.Sprintf("缓存命中率较前 1 小时下降 %.1f 个百分点", -*r.CacheDelta)
-	case r.ClientFailRate >= 3:
-		r.Level = "warn"
-		r.Verdict = dominantFailVerdict(r, "失败率偏高")
-		r.Summary = fmt.Sprintf("失败率 %.1f%%（%d/%d）", r.ClientFailRate, r.ClientFail, r.ClientTotal)
-	case r.TTFTP90Ms != nil && *r.TTFTP90Ms >= 6000:
-		r.Level = "warn"
-		r.Verdict = "首字偏慢"
-		r.Summary = fmt.Sprintf("首字耗时 P90 达到 %.1fs", *r.TTFTP90Ms/1000)
-	case r.CacheDelta != nil && *r.CacheDelta <= -10:
-		r.Level = "warn"
-		r.Verdict = "缓存率下降"
-		r.Summary = fmt.Sprintf("缓存命中率较前 1 小时下降 %.1f 个百分点", -*r.CacheDelta)
-	case r.Rescued >= 5 && r.ClientTotal+r.Rescued > 0 && float64(r.Rescued)*100/float64(r.ClientTotal+r.Rescued) >= 5:
-		r.Level = "warn"
-		r.Verdict = "重试偏多"
-		r.Summary = fmt.Sprintf("自动换号重试成功 %d 次（占比 %.1f%%）", r.Rescued, r.RescueRate)
-	case r.Capacity > 0 && float64(r.Concurrency)/float64(r.Capacity) >= 0.85:
-		r.Level = "warn"
-		r.Verdict = "并发接近上限"
-		r.Summary = fmt.Sprintf("当前并发 %d / %d（%.0f%%）", r.Concurrency, r.Capacity, float64(r.Concurrency)*100/float64(r.Capacity))
 	default:
 		r.Level = "good"
 		r.Verdict = "运行正常"
 		r.Summary = fmt.Sprintf("失败率 %.1f%%，可用账号 %d 个", r.ClientFailRate, r.Serving)
 	}
+
+	reasons := make([]string, 0, 6)
+	appendReason := func(cand string) {
+		if cand == "" || cand == r.Summary || strings.Contains(r.Summary, cand) {
+			return
+		}
+		if !slices.Contains(reasons, cand) {
+			reasons = append(reasons, cand)
+		}
+	}
+	if r.NoAccount503 > 0 {
+		appendReason(fmt.Sprintf("503 无可用账号 %d 次", r.NoAccount503))
+	}
+	if r.Serving == 0 && (r.Keys > 0 || r.Users > 0 || r.ClientTotal > 0) {
+		appendReason(fmt.Sprintf("可用账号 0 / %d（暂停或受限 %d）", r.Accounts, r.BlockedAccounts))
+	}
+	if r.DeadLanes > 0 {
+		if len(r.DeadModels) > 0 {
+			appendReason(fmt.Sprintf("%d 条模型线路无可用账号（%s）", r.DeadLanes, strings.Join(limitStrings(r.DeadModels, 3), "、")))
+		} else {
+			appendReason(fmt.Sprintf("%d 条模型线路无可用账号", r.DeadLanes))
+		}
+	}
+	if r.ClientTotal >= diagMinSamples && r.ClientFail > 0 {
+		appendReason(fmt.Sprintf("失败率 %.1f%%（%d/%d）", r.ClientFailRate, r.ClientFail, r.ClientTotal))
+	}
+	if r.FallbackLanes > 0 {
+		appendReason(fmt.Sprintf("%d 条模型线路仅剩零权重账号兜底", r.FallbackLanes))
+	}
+	if r.Serving == 1 && r.Accounts > 1 && (r.Keys > 0 || r.Users > 0 || r.ClientTotal > 0) {
+		appendReason(fmt.Sprintf("绑定 %d 个账号，当前仅剩 1 个可用", r.Accounts))
+	}
+	if r.TTFTAlert {
+		appendReason(r.TTFTAlertText)
+	}
+	if r.TPSAlert {
+		appendReason(r.TPSAlertText)
+	}
+	if r.CacheAlert {
+		appendReason(r.CacheAlertText)
+	}
+	if r.ZeroAccounts > 0 {
+		appendReason(fmt.Sprintf("零权重账号 %d 个", r.ZeroAccounts))
+	}
+	r.Reasons = reasons
 }
 
 func tierRank(level string) int {
@@ -508,14 +974,6 @@ func (s *Service) overviewOf(ctx context.Context, st *state, windowSec int) (*Ov
 	states := accountStates(st, al, byAcc)
 	now := effectiveNow(st)
 
-	var from, prevFrom, prevTo int64
-	if st.tr != nil {
-		nb := st.tr.NowBucket()
-		from = nb - 23*3600
-		prevFrom = nb - 47*3600
-		prevTo = nb - 23*3600
-	}
-
 	out := &Overview{
 		Apply:     st.cfg.Apply,
 		AsOf:      st.now,
@@ -560,30 +1018,6 @@ func (s *Service) overviewOf(ctx context.Context, st *state, windowSec int) (*Ov
 
 	for _, gid := range activeGroupIDs {
 		g := st.cat.Groups[gid]
-		var (
-			curAgg         Agg
-			prevCacheRead  int64
-			prevCacheTotal int64
-		)
-		if narrow != nil {
-			for k, a := range narrow.ByKey {
-				if k.Group == gid {
-					curAgg = curAgg.Add(a)
-				}
-			}
-			if pc, ok := narrow.PrevCache[gid]; ok {
-				prevCacheRead, prevCacheTotal = pc[0], pc[1]
-			}
-		} else if st.tr != nil {
-			st.tr.Each(TFilter{Group: gid, From: from}, func(r *TRow) {
-				curAgg = curAgg.Add(r.Agg)
-			})
-			st.tr.Each(TFilter{Group: gid, From: prevFrom, To: prevTo}, func(r *TRow) {
-				prevCacheRead += r.CacheRead
-				prevCacheTotal += r.CacheTotal
-			})
-		}
-
 		row := OverviewGroup{
 			ID:              gid,
 			Name:            g.Name,
@@ -594,7 +1028,13 @@ func (s *Service) overviewOf(ctx context.Context, st *state, windowSec int) (*Ov
 			Concurrency:     conc.GroupSlots[gid],
 			Users:           conc.GroupUsers[gid],
 			Keys:            conc.GroupKeys[gid],
+			TopModels:       []OverviewModelStat{},
+			Reasons:         []string{},
 		}
+		if st.cfg.Auto.Enabled {
+			row.Strategy = st.cfg.Auto.StrategyFor(gid)
+		}
+		populateGroupLanesSummary(&row, al, gid)
 		for id, x := range guarded[gid] {
 			y := all[id]
 			if y == nil {
@@ -623,14 +1063,12 @@ func (s *Service) overviewOf(ctx context.Context, st *state, windowSec int) (*Ov
 				continue
 			}
 			row.Serving++
-			if a.Concurrency > 0 {
-				row.Capacity += a.Concurrency
-			}
 			if byGroup[groupAcc{gid, id}].mostlyZero() {
 				row.ZeroAccounts++
 			}
 		}
-		populateOverviewGroupMetrics(&row, curAgg, prevCacheRead, prevCacheTotal)
+		metricsIn := collectGroupMetricsInput(st, narrow, gid, win)
+		populateOverviewGroupMetrics(&row, metricsIn)
 		judgeOverviewGroup(&row)
 		out.Groups = append(out.Groups, row)
 	}

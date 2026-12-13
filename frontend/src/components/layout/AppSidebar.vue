@@ -30,7 +30,7 @@
     </div>
 
     <!-- Navigation -->
-    <nav ref="sidebarNavRef" class="sidebar-nav scrollbar-hide">
+    <nav ref="sidebarNavRef" class="sidebar-nav sidebar-nav-scroll">
       <!-- Admin View: Admin menu first, then personal menu -->
       <template v-if="isAdmin">
         <!-- Admin Section -->
@@ -64,7 +64,11 @@
                 </span>
               </button>
               <!-- Children -->
-              <div v-if="!sidebarCollapsed && isGroupExpanded(item)" class="mb-1 ml-4 border-l border-gray-200 pl-2 dark:border-dark-600">
+              <div
+                v-if="!sidebarCollapsed && isGroupExpanded(item)"
+                :data-group-children="item.path"
+                class="mb-1 ml-4 border-l border-gray-200 pl-2 dark:border-dark-600"
+              >
                 <!-- [plus] 子菜单高亮多认 route.meta.plusNav：上游调度台的分组详情、账号详情归到所属菜单 -->
                 <router-link
                   v-for="child in item.children"
@@ -874,6 +878,7 @@ const adminNavItems = computed((): NavItem[] => {
     // 「仅充值」站点连管理端的「订阅管理」入口也一并收起（路由本身不拦截）。
     { path: '/admin/subscriptions', label: t('nav.subscriptions'), icon: CreditCardIcon, hideInSimpleMode: true, featureFlag: flagSubscription },
     { path: '/admin/accounts', label: t('nav.accounts'), icon: GlobeIcon },
+    dispatchAdminNav, // [plus]
     { path: '/admin/plugins', label: t('nav.plugins'), icon: PluginIcon, featureFlag: flagPluginManagement },
     { path: '/admin/announcements', label: t('nav.announcements'), icon: BellIcon },
     { path: '/admin/proxies', label: t('nav.proxies'), icon: ServerIcon },
@@ -920,7 +925,6 @@ const adminNavItems = computed((): NavItem[] => {
     { path: '/admin/account-usage', label: '账号用量对账', icon: ChartIcon }, // [plus]
     pointsParkAdminNav, // [plus]
     iqAdminNav, // [plus]
-    dispatchAdminNav, // [plus]
     feedbackAdminNav, // [plus]
     outreachAdminNav, // [plus]
     { path: '/admin/audit-logs', label: t('nav.auditLogs'), icon: ShieldIcon, hideInSimpleMode: true }
@@ -996,28 +1000,61 @@ function isGroupExpanded(item: NavItem): boolean {
   return isGroupActive(item)
 }
 
+function scrollExpandedGroupIntoView(groupPath: string) {
+  void nextTick(() => {
+    const nav = sidebarNavRef.value
+    if (!nav) return
+    const containers = nav.querySelectorAll<HTMLElement>('[data-group-children]')
+    for (const el of containers) {
+      if (el.getAttribute('data-group-children') === groupPath) {
+        el?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+        break
+      }
+    }
+  })
+}
+
 function toggleGroup(item: NavItem) {
-  groupExpandOverrides.value.set(item.path, !isGroupExpanded(item))
+  const nextExpanded = !isGroupExpanded(item)
+  groupExpandOverrides.value.set(item.path, nextExpanded)
+  if (nextExpanded) {
+    scrollExpandedGroupIntoView(item.path)
+  }
 }
 
 /**
  * Click handler for collapsible parent items.
- * - When sidebar is collapsed: do nothing (children are not visible).
- * - When `expandOnly` is true: only toggle expand state.
+ * - When sidebar is collapsed: navigate to the item's target route
+ *   (`children[0].path` for `expandOnly`, else `item.path || children[0].path`)
+ *   since child items are not visible in collapsed mode.
+ * - When `expandOnly` is true (expanded sidebar): only toggle expand state.
  * - Otherwise (default, e.g. /admin/orders): navigate to the parent path
  *   (router-link semantics) and ensure the group is expanded.
  */
 function handleGroupClick(item: NavItem) {
-  if (sidebarCollapsed.value) return
+  if (sidebarCollapsed.value) {
+    const target = item.expandOnly ? item.children?.[0]?.path : (item.path || item.children?.[0]?.path)
+    if (target) {
+      if (route.path !== target) {
+        void router.push(target)
+      }
+      handleMenuItemClick(target)
+    }
+    return
+  }
   if (item.expandOnly) {
     toggleGroup(item)
     return
   }
+  const wasExpanded = isGroupExpanded(item)
   // Push to path and ensure expanded
   if (route.path !== item.path) {
     router.push(item.path)
   }
   groupExpandOverrides.value.set(item.path, true)
+  if (!wasExpanded) {
+    scrollExpandedGroupIntoView(item.path)
+  }
 }
 
 // Initialize theme

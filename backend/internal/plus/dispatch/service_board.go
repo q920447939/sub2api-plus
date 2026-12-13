@@ -26,21 +26,44 @@ type Cols struct {
 func (st *state) cols(f TFilter) Cols {
 	cur := st.health.Current(st.tr, f)
 	f.From = st.tr.NowBucket() - 23*3600
-	d := st.tr.Sum(f)
-	c := Cols{Score: cur.Score, Status: cur.Status, Hours: cur.Hours, N24: d.Total(), Failed: d.Failed(), CacheRead: d.CacheRead}
-	put := func(dst **float64, key string) {
-		if v, ok := metricVal(key, d); ok {
-			v = round1(v)
-			*dst = &v
+	var d Agg
+	var ttftSamples []weightedSample
+	modelCacheRead := map[string]int64{}
+	modelCacheTotal := map[string]int64{}
+	st.tr.Each(f, func(r *TRow) {
+		d = d.Add(r.Agg)
+		if r.P50N > 0 && r.TTFTP50 > 0 {
+			ttftSamples = append(ttftSamples, weightedSample{val: r.TTFTP50, weight: r.P50N})
+		}
+		modelCacheRead[r.Model] += r.CacheRead
+		modelCacheTotal[r.Model] += r.CacheTotal
+	})
+	failed := d.accountFailed()
+	total := d.Requests + failed
+	var effectiveCacheRead, effectiveCacheTotal int64
+	for m, cr := range modelCacheRead {
+		if cr > 0 {
+			effectiveCacheRead += cr
+			effectiveCacheTotal += modelCacheTotal[m]
 		}
 	}
-	if d.Total() > 0 {
-		v := round1(float64(d.Failed()) * 100 / float64(d.Total()))
+	c := Cols{Score: cur.Score, Status: cur.Status, Hours: cur.Hours, N24: total, Failed: failed, CacheRead: effectiveCacheRead}
+	if total > 0 {
+		v := round1(float64(failed) * 100 / float64(total))
 		c.ErrPct = &v
 	}
-	put(&c.TTFT, "ttft")
-	put(&c.TPS, "tps")
-	put(&c.Cache, "cache")
+	if medMs := weightedMedianMs(ttftSamples); medMs != nil {
+		v := round1(*medMs / 1000.0)
+		c.TTFT = &v
+	}
+	if v, ok := metricVal("tps", d); ok {
+		v = round1(v)
+		c.TPS = &v
+	}
+	if effectiveCacheTotal > 0 && effectiveCacheRead > 0 {
+		v := round1(float64(effectiveCacheRead) * 100 / float64(effectiveCacheTotal))
+		c.Cache = &v
+	}
 	return c
 }
 
@@ -78,23 +101,23 @@ func (st *state) failModel(a *CatAccount, model string) *FailModel {
 	var last int64
 	for b, x := range per {
 		sum = sum.Add(x)
-		if x.Total() > 0 && b > last {
+		if x.Requests+x.accountFailed() > 0 && b > last {
 			last = b
 		}
 	}
-	if last == 0 || per[last].Failed() == 0 {
+	if last == 0 || per[last].accountFailed() == 0 {
 		return nil
 	}
-	if st.health.StatusOf(st.health.Score(sum, st.health.Rules.MinSample)) != channelstatus.StatusDown {
+	if st.health.StatusOf(st.health.ScoreAccount(sum, st.health.Rules.MinSample)) != channelstatus.StatusDown {
 		return nil
 	}
-	return &FailModel{Model: model, Failed: sum.Failed(), Total: sum.Total(), Hours: failWindowHours}
+	return &FailModel{Model: model, Failed: sum.accountFailed(), Total: sum.Requests + sum.accountFailed(), Hours: failWindowHours}
 }
 
 // accountModels 账号近 24 小时有流量的模型 + 测过的模型（按请求数从多到少）
 func (st *state) accountModels(a *CatAccount) []laneModel {
 	per := map[string]int64{}
-	st.tr.Each(TFilter{Account: a.ID, From: st.tr.NowBucket() - 23*3600}, func(r *TRow) { per[r.Model] += r.Total() })
+	st.tr.Each(TFilter{Account: a.ID, From: st.tr.NowBucket() - 23*3600}, func(r *TRow) { per[r.Model] += r.Requests + r.accountFailed() })
 	for _, it := range st.det.Items {
 		for _, m := range a.ModelsSeenIn(st.det, it.ID) {
 			if _, ok := per[m]; !ok {
@@ -187,10 +210,13 @@ func (st *state) accountProbes(a *CatAccount, models []laneModel) []ProbeTag {
 
 // AccountRow 账号列表的一行（一份运营摘要）
 type AccountRow struct {
-	ID          int64       `json:"id"`
-	Name        string      `json:"name"`
-	Platform    string      `json:"platform"`
-	Groups      []int64     `json:"group_ids"`
+	ID            int64       `json:"id"`
+	Name          string      `json:"name"`
+	Platform      string      `json:"platform"`
+	Serving       bool        `json:"serving"`
+	Schedulable   bool        `json:"schedulable"`
+	AccountStatus string      `json:"account_status"`
+	Groups        []int64     `json:"group_ids"`
 	CreatedAt   time.Time   `json:"created_at"`
 	IsNew       bool        `json:"is_new"`
 	LastAt      *time.Time  `json:"last_at"`   // 最近一次请求（近 2 小时内才有精确时间）
@@ -238,7 +264,9 @@ const newAccountDays = 3
 
 func (s *Service) accountRow(ctx context.Context, st *state, a *CatAccount, g Gran, slots int, marks []time.Time) AccountRow {
 	models := st.accountModels(a)
-	r := AccountRow{ID: a.ID, Name: a.Name, Platform: a.Platform, Groups: a.Groups, CreatedAt: a.CreatedAt,
+	r := AccountRow{ID: a.ID, Name: a.Name, Platform: a.Platform,
+		Serving: a.Serving(), Schedulable: a.Schedulable, AccountStatus: a.Status,
+		Groups: a.Groups, CreatedAt: a.CreatedAt,
 		IsNew: a.IsNew(newAccountDays, st.now), Cols: st.cols(TFilter{Account: a.ID}),
 		Bars: st.health.Timeline(st.tr, TFilter{Account: a.ID}, g, slots), Probes: st.accountProbes(a, models),
 		FailModels: []FailModel{}, Rules: []Rule{}, Marks: marks}
@@ -251,14 +279,16 @@ func (s *Service) accountRow(ctx context.Context, st *state, a *CatAccount, g Gr
 	if t, ok := s.lastSeen(ctx)[a.ID]; ok {
 		r.LastAt = &t
 	}
+	var weekAgg Agg
 	var lastB int64
 	st.tr.Each(TFilter{Account: a.ID, From: st.tr.NowBucket() - 7*24*3600}, func(x *TRow) {
-		r.WeekOK += x.Requests
-		r.WeekFail += x.Failed()
-		if x.Total() > 0 && x.Bucket > lastB {
+		weekAgg = weekAgg.Add(x.Agg)
+		if (x.Requests+x.accountFailed()) > 0 && x.Bucket > lastB {
 			lastB = x.Bucket
 		}
 	})
+	r.WeekOK = weekAgg.Requests
+	r.WeekFail = weekAgg.accountFailed()
 	if lastB > 0 {
 		r.LastHour = &lastB
 	}
@@ -327,7 +357,17 @@ func slotsFor(g Gran, hourly int) int {
 	return hourly
 }
 
-// Board 上游账号列表：调度开着的账号，每个一行
+// allAccounts 所有未删除账号（按 id 升序）
+func (st *state) allAccounts() []*CatAccount {
+	out := make([]*CatAccount, 0, len(st.cat.Accounts))
+	for _, a := range st.cat.Accounts {
+		out = append(out, a)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// Board 上游账号列表：含未启用调度/已停用账号（由前端默认折叠显示）
 func (s *Service) Board(ctx context.Context, g Gran) (*Board, error) {
 	st, err := s.load(ctx)
 	if err != nil {
@@ -340,7 +380,7 @@ func (s *Service) Board(ctx context.Context, g Gran) (*Board, error) {
 	plat := map[string]*PlatformSum{}
 	platAcc := map[string]map[int64]bool{}
 	used := map[int64]bool{}
-	for _, a := range st.serving("") {
+	for _, a := range st.allAccounts() {
 		row := s.accountRow(ctx, st, a, g, n, marks[a.ID])
 		b.Accounts = append(b.Accounts, row)
 		p := plat[a.Platform]
@@ -349,13 +389,15 @@ func (s *Service) Board(ctx context.Context, g Gran) (*Board, error) {
 			plat[a.Platform] = p
 			platAcc[a.Platform] = map[int64]bool{}
 		}
-		p.Accounts++
-		platAcc[a.Platform][a.ID] = true
-		if row.Cols.Status == channelstatus.StatusDown {
-			p.Bad++
-		}
-		if statusRank(row.Cols.Status) > statusRank(p.Worst) {
-			p.Worst = row.Cols.Status
+		if a.Serving() {
+			p.Accounts++
+			platAcc[a.Platform][a.ID] = true
+			if row.Cols.Status == channelstatus.StatusDown {
+				p.Bad++
+			}
+			if statusRank(row.Cols.Status) > statusRank(p.Worst) {
+				p.Worst = row.Cols.Status
+			}
 		}
 		for _, gid := range a.Groups {
 			used[gid] = true
@@ -368,7 +410,12 @@ func (s *Service) Board(ctx context.Context, g Gran) (*Board, error) {
 		p.Cols = st.cols(TFilter{Accounts: platAcc[k]})
 		b.Platforms = append(b.Platforms, *p)
 	}
-	sort.Slice(b.Platforms, func(i, j int) bool { return b.Platforms[i].Cols.N24 > b.Platforms[j].Cols.N24 })
+	sort.Slice(b.Platforms, func(i, j int) bool {
+		if b.Platforms[i].Cols.N24 != b.Platforms[j].Cols.N24 {
+			return b.Platforms[i].Cols.N24 > b.Platforms[j].Cols.N24
+		}
+		return b.Platforms[i].Platform < b.Platforms[j].Platform
+	})
 	for _, gid := range st.cat.GroupIDs {
 		if used[gid] {
 			b.Groups = append(b.Groups, st.cat.Groups[gid])
@@ -519,7 +566,7 @@ func (s *Service) accountGroups(st *state, a *CatAccount) []GroupRow {
 		cur := st.health.Current(st.tr, f)
 		day := st.tr.Sum(TFilter{Account: id, Group: gid, From: from})
 		row := GroupRow{GroupID: gid, Name: st.groupName(gid), Bars: st.health.Timeline(st.tr, f, GranHour, 24),
-			Score: cur.Score, Status: cur.Status, OK: day.Requests, Fail: day.Failed(), States: []string{}, Lanes: []AccountLane{}}
+			Score: cur.Score, Status: cur.Status, OK: day.Requests, Fail: day.accountFailed(), States: []string{}, Lanes: []AccountLane{}}
 		if st.cfg.Auto.Enabled {
 			row.Strategy = st.cfg.Auto.StrategyFor(gid)
 			row.StrategyInherited = st.cfg.Auto.Strategies[gid] == ""

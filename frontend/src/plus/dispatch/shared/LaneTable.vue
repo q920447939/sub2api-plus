@@ -27,11 +27,17 @@
               <div v-if="Math.abs(r.base_pct - r.target) >= 0.5" class="text-xs tabular-nums text-gray-500">基准 {{ shareText(r.base_pct) }}</div>
             </td>
             <td>
-              <span class="mr-2 inline-block h-1.5 w-14 overflow-hidden rounded-full bg-gray-100 align-middle dark:bg-dark-700"><i class="block h-full rounded-full bg-gray-400" :style="{ width: `${Math.min(100, r.actual)}%` }" /></span>
+              <span class="mr-2 inline-block h-1.5 w-14 overflow-hidden rounded-full bg-gray-100 align-middle dark:bg-dark-700"><i class="block h-full rounded-full bg-gray-400" :style="{ width: lane.no_recent ? '0%' : `${Math.min(100, r.actual)}%` }" /></span>
               <span class="tabular-nums">{{ lane.no_recent ? '—' : shareText(r.actual) }}</span>
               <div class="text-xs tabular-nums text-gray-400">24 小时 {{ shareText(r.actual_24h) }}</div>
             </td>
-            <td class="font-semibold tabular-nums" :class="r.recent ? 'text-gray-400' : devTone(r.dev)" :title="r.recent ? '权重刚调整过（不到 2 小时），实际份额还含调整前的流量，偏差先不判断' : DEV_TIP">{{ r.recent ? '刚调整' : devText(r.dev) }}</td>
+            <td
+              class="font-semibold tabular-nums"
+              :class="lane.no_recent || r.recent ? 'text-gray-400' : devTone(r.dev)"
+              :title="lane.no_recent ? DEV_TIP : r.recent ? '权重刚调整过（不到 2 小时），实际份额还含调整前的流量，偏差先不判断' : DEV_TIP"
+            >
+              {{ lane.no_recent ? '—' : r.recent ? '刚调整' : devText(r.dev) }}
+            </td>
             <td class="tabular-nums">{{ num(r.ok) }} <span class="text-gray-400">/</span> <span :class="r.fail && !r.ok ? 'text-red-600' : ''">{{ num(r.fail) }}</span></td>
             <td class="text-right"><button type="button" class="btn btn-secondary btn-sm" data-testid="dispatch-lane-adjust" @click="emit('adjust', r.account_id)">调整</button></td>
           </tr>

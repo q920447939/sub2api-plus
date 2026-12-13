@@ -1,4 +1,4 @@
-<!-- [plus] 上游调度台 · 分组诊断详情页：7 指标卡、24h 整点趋势、失败构成、跨分组共享坏号预警、线路与账号归因下钻、双视图用户归因与人工设定 -->
+<!-- [plus] 上游调度台 · 分组诊断详情页：6 大核心指标、账号归因、失败构成、24h 整点趋势、线路权重、用户归因与人工设定 -->
 <template>
   <AppLayout>
     <div class="space-y-4" data-testid="dispatch-group">
@@ -123,8 +123,7 @@
               {{
                 t('plus.dispatchDiag.group.windowSummary', {
                   total: num(clientTotal),
-                  fail: num(data.group.client_fail ?? data.group.fail),
-                  rescued: num(data.group.rescued ?? 0)
+                  fail: num(data.group.client_fail ?? data.group.fail)
                 })
               }}
             </span>
@@ -145,10 +144,10 @@
             </span>
           </div>
 
-          <div v-if="data.group.summary || data.group.reasons?.length" class="flex flex-wrap items-center gap-2 text-xs text-gray-600 dark:text-dark-300">
+          <div v-if="data.group.summary || dedupedReasons.length" class="flex flex-wrap items-center gap-2 text-xs text-gray-600 dark:text-dark-300">
             <span v-if="data.group.summary" data-testid="dispatch-group-summary">{{ data.group.summary }}</span>
             <span
-              v-for="(r, idx) in data.group.reasons ?? []"
+              v-for="(r, idx) in dedupedReasons"
               :key="idx"
               class="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] text-gray-600 dark:bg-dark-700 dark:text-dark-200"
             >
@@ -188,19 +187,49 @@
           </ul>
         </div>
 
-        <!-- 7 张核心指标卡 -->
-        <div class="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-7" data-testid="dispatch-kpi-grid">
-          <!-- 1. ClientFailRate -->
+        <!-- 6 张核心指标卡 -->
+        <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6" data-testid="dispatch-kpi-grid">
+          <!-- 1. 请求量 -->
+          <div class="card px-4 py-3" data-testid="dispatch-kpi-requests">
+            <div class="text-xs text-gray-500">{{ t('plus.dispatchDiag.group.kpiRequests') }}</div>
+            <div class="mt-1 text-xl font-bold tabular-nums text-gray-900 dark:text-white">
+              {{ num(clientTotal) }}
+            </div>
+            <div class="mt-1 truncate text-[11px] text-gray-400 tabular-nums">
+              <template v-if="(data.group.concurrency ?? 0) > 0 || (data.group.users ?? 0) > 0">
+                {{
+                  t('plus.dispatchDiag.overview.requestsActiveSub', {
+                    concurrency: num(data.group.concurrency ?? 0),
+                    users: num(data.group.users ?? 0)
+                  })
+                }}
+              </template>
+              <template v-else-if="clientTotal > 0">
+                {{
+                  t('plus.dispatchDiag.overview.requestsOkFailSub', {
+                    ok: num(data.group.ok),
+                    fail: num(data.group.client_fail ?? data.group.fail)
+                  })
+                }}
+              </template>
+              <template v-else>
+                {{ t('plus.dispatchDiag.overview.requestsIdleSub') }}
+              </template>
+            </div>
+          </div>
+
+          <!-- 2. 请求失败率 -->
           <div class="card px-4 py-3" data-testid="dispatch-kpi-fail-rate">
             <div class="text-xs text-gray-500">{{ t('plus.dispatchDiag.group.kpiFailRate') }}</div>
-            <div class="mt-1 text-xl font-bold tabular-nums" :class="failRateTone(data.group.client_fail_rate)">
-              {{ formatPct1(data.group.client_fail_rate) }}
+            <div
+              class="mt-1 text-xl font-bold tabular-nums"
+              :class="clientTotal === 0 ? 'text-gray-400' : failRateTone(data.group.client_fail_rate)"
+            >
+              {{ clientTotal === 0 ? '—' : formatPct1(data.group.client_fail_rate) }}
             </div>
             <div class="mt-1 truncate text-[11px] text-gray-400 tabular-nums">
               {{
                 t('plus.dispatchDiag.group.kpiFailSub', {
-                  fail: num(data.group.client_fail ?? 0),
-                  total: num(clientTotal),
                   errors: num(data.group.errors ?? 0),
                   limited: num(data.group.limited ?? 0),
                   noAccount: num(data.group.no_account_503 ?? 0)
@@ -209,53 +238,70 @@
             </div>
           </div>
 
-          <!-- 2. RescueRate -->
-          <div class="card px-4 py-3" data-testid="dispatch-kpi-rescue-rate">
-            <div class="text-xs text-gray-500">{{ t('plus.dispatchDiag.group.kpiRescued') }}</div>
-            <div class="mt-1 text-xl font-bold tabular-nums text-gray-900 dark:text-white">
-              {{ formatPct1(data.group.rescue_rate) }}
-            </div>
-            <div class="mt-1 truncate text-[11px] text-gray-400 tabular-nums">
-              {{ t('plus.dispatchDiag.group.kpiRescuedSub', { count: num(data.group.rescued ?? 0) }) }}
-            </div>
-          </div>
-
-          <!-- 3. TTFT P90 -->
+          <!-- 3. 首字耗时 -->
           <div class="card px-4 py-3" data-testid="dispatch-kpi-ttft">
             <div class="text-xs text-gray-500">{{ t('plus.dispatchDiag.group.kpiTtft') }}</div>
-            <div class="mt-1 text-xl font-bold tabular-nums" :class="ttftTone(data.group.ttft_p90_ms)">
-              {{ formatTtftMs(data.group.ttft_p90_ms) }}
+            <div class="mt-1 text-xl font-bold tabular-nums" :class="ttftTone(data.group.ttft_ms, data.group.ttft_alert)">
+              {{ formatTtftMs(data.group.ttft_ms) }}
             </div>
-            <div class="mt-1 truncate text-[11px] text-gray-400 tabular-nums">
+            <div
+              v-if="data.group.ttft_alert && data.group.ttft_alert_text"
+              class="mt-1 truncate text-[11px] text-amber-600 tabular-nums dark:text-amber-400"
+            >
+              {{ data.group.ttft_alert_text }}
+            </div>
+            <div v-else class="mt-1 truncate text-[11px] text-gray-400 tabular-nums">
               {{ t('plus.dispatchDiag.common.samples', { count: num(data.group.ttft_samples ?? 0) }) }}
             </div>
           </div>
 
-          <!-- 4. TPS -->
+          <!-- 4. 输出速度 -->
           <div class="card px-4 py-3" data-testid="dispatch-kpi-tps">
             <div class="text-xs text-gray-500">{{ t('plus.dispatchDiag.group.kpiTps') }}</div>
-            <div class="mt-1 text-xl font-bold tabular-nums" :class="tpsTone(data.group.tps, data.group.tps_samples)">
-              {{ formatTps(data.group.tps, data.group.tps_samples) }}
+            <div class="mt-1 text-xl font-bold tabular-nums" :class="tpsTone(data.group.tps, data.group.tps_samples, data.group.tps_alert)">
+              {{ formatTpsWithUnit(data.group.tps, data.group.tps_samples) }}
             </div>
-            <div class="mt-1 truncate text-[11px] text-gray-400 tabular-nums">
+            <div
+              v-if="data.group.tps_alert && data.group.tps_alert_text"
+              class="mt-1 truncate text-[11px] text-amber-600 tabular-nums dark:text-amber-400"
+            >
+              {{ data.group.tps_alert_text }}
+            </div>
+            <div v-else class="mt-1 truncate text-[11px] text-gray-400 tabular-nums">
               {{ t('plus.dispatchDiag.common.samples', { count: num(data.group.tps_samples ?? 0) }) }}
             </div>
           </div>
 
-          <!-- 5. CacheRate + ΔCache -->
+          <!-- 5. 缓存命中率 -->
           <div class="card px-4 py-3" data-testid="dispatch-kpi-cache">
             <div class="text-xs text-gray-500">{{ t('plus.dispatchDiag.group.kpiCache') }}</div>
-            <div class="mt-1 flex items-baseline gap-1.5">
-              <span class="text-xl font-bold tabular-nums">{{ formatPct1(data.group.cache_rate) }}</span>
-              <span
-                v-if="data.group.cache_delta != null"
-                class="text-xs font-semibold tabular-nums"
-                :class="cacheDeltaTone(data.group.cache_delta, data.group.cache_alert)"
-              >
-                {{ cacheDeltaText(data.group.cache_delta) }}
-              </span>
+            <div class="mt-1 text-xl font-bold tabular-nums" :class="data.group.cache_rate == null ? 'text-gray-400' : ''">
+              {{ formatPct1(data.group.cache_rate) }}
             </div>
-            <div class="mt-1 truncate text-[11px] text-gray-400 tabular-nums">
+            <div
+              v-if="data.group.cache_alert && data.group.cache_alert_text"
+              class="mt-1 break-words line-clamp-2 text-[11px] text-amber-600 tabular-nums dark:text-amber-400"
+              :title="data.group.cache_alert_text"
+            >
+              {{ data.group.cache_alert_text }}
+            </div>
+            <div
+              v-else-if="data.group.cache_spread_text"
+              class="mt-1 break-words line-clamp-2 text-[11px] text-gray-400 tabular-nums"
+              :title="data.group.cache_spread_text"
+            >
+              {{ data.group.cache_spread_text }}
+            </div>
+            <div
+              v-else-if="(data.group.cache_total ?? 0) > 0"
+              class="mt-1 break-words line-clamp-2 text-[11px] text-gray-400 tabular-nums"
+              :title="
+                t('plus.dispatchDiag.group.kpiCacheSub', {
+                  read: tok(data.group.cache_read ?? 0),
+                  total: tok(data.group.cache_total ?? 0)
+                })
+              "
+            >
               {{
                 t('plus.dispatchDiag.group.kpiCacheSub', {
                   read: tok(data.group.cache_read ?? 0),
@@ -263,9 +309,10 @@
                 })
               }}
             </div>
+            <div v-else class="mt-1 text-[11px] text-gray-400 tabular-nums">—</div>
           </div>
 
-          <!-- 6. TrulyServing / Accounts -->
+          <!-- 6. 可用账号 -->
           <div class="card px-4 py-3" data-testid="dispatch-kpi-serving">
             <div class="text-xs text-gray-500">{{ t('plus.dispatchDiag.group.kpiServing') }}</div>
             <div
@@ -277,119 +324,15 @@
             <div class="mt-1 truncate text-[11px] text-gray-400 tabular-nums">
               {{
                 t('plus.dispatchDiag.group.kpiServingSub', {
-                  zero: data.group.zero_accounts,
-                  blocked: data.group.blocked_accounts ?? 0
-                })
-              }}
-            </div>
-          </div>
-
-          <!-- 7. Concurrency / Capacity -->
-          <div class="card px-4 py-3" data-testid="dispatch-kpi-concurrency">
-            <div class="text-xs text-gray-500">{{ t('plus.dispatchDiag.group.kpiConcurrency') }}</div>
-            <div
-              class="mt-1 text-xl font-bold tabular-nums"
-              :class="concurrencyTone(data.group.concurrency ?? 0, data.group.capacity ?? 0)"
-            >
-              {{ num(data.group.concurrency ?? 0) }} / {{ num(data.group.capacity ?? 0) }}
-            </div>
-            <div class="mt-1 truncate text-[11px] text-gray-400 tabular-nums">
-              {{
-                t('plus.dispatchDiag.group.kpiConcurrencySub', {
-                  pct: concurrencyLoadPct,
-                  users: num(data.group.users ?? 0),
-                  keys: num(data.group.keys ?? 0)
+                  blocked: data.group.blocked_accounts ?? 0,
+                  zero: data.group.zero_accounts
                 })
               }}
             </div>
           </div>
         </div>
 
-        <!-- 24h UTC 整点趋势面板 + 失败构成 -->
-        <div class="grid grid-cols-1 gap-4 lg:grid-cols-3">
-          <div class="card space-y-4 p-5 lg:col-span-2" data-testid="dispatch-trend-panel">
-            <div class="flex flex-wrap items-baseline justify-between gap-2">
-              <h2 class="text-sm font-semibold text-gray-900 dark:text-white">
-                {{ t('plus.dispatchDiag.group.trendTitle') }}
-              </h2>
-              <span class="text-xs text-gray-400">{{ t('plus.dispatchDiag.group.trendHint') }}</span>
-            </div>
-
-            <TrendChart
-              :points="trendPoints"
-              metric="fail_rate"
-              :title="t('plus.dispatchDiag.group.trendFailTitle')"
-              :current-text="formatPct1(data.group.client_fail_rate)"
-              :tone-class="failRateTone(data.group.client_fail_rate)"
-            />
-
-            <TrendChart
-              :points="trendPoints"
-              metric="ttft"
-              :title="t('plus.dispatchDiag.group.trendTtftTitle')"
-              :current-text="formatTtftMs(data.group.ttft_p90_ms)"
-              :tone-class="ttftTone(data.group.ttft_p90_ms)"
-            />
-
-            <TrendChart
-              :points="trendPoints"
-              metric="cache"
-              :title="t('plus.dispatchDiag.group.trendCacheTitle')"
-              :current-text="formatPct1(data.group.cache_rate)"
-              :sub-text="trendCacheAvgLabel"
-            />
-            <div class="text-right text-[11px] text-gray-400 tabular-nums" data-testid="dispatch-trend-cache-avg">
-              {{ trendCacheAvgLabel }}
-            </div>
-          </div>
-
-          <!-- 失败构成 -->
-          <div class="card flex flex-col p-5" data-testid="dispatch-failure-comp">
-            <div class="flex items-baseline justify-between gap-2">
-              <h2 class="text-sm font-semibold text-gray-900 dark:text-white">
-                {{ t('plus.dispatchDiag.group.failureCompTitle') }}
-              </h2>
-              <span class="text-xs text-gray-400">
-                {{ t('plus.dispatchDiag.group.failureCompHint', { count: num(failureTotalCount) }) }}
-              </span>
-            </div>
-
-            <template v-if="failures.length">
-              <div class="mt-4 flex h-3 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-dark-700" data-testid="dispatch-failure-bar">
-                <div
-                  v-for="f in failures"
-                  :key="f.category"
-                  class="h-full transition-all"
-                  :style="{ width: `${Math.max(0, f.share)}%`, backgroundColor: failureCategoryColor(f.category) }"
-                  :title="`${f.label}: ${f.count} (${f.share.toFixed(1)}%)`"
-                />
-              </div>
-
-              <div class="mt-4 space-y-2.5">
-                <div
-                  v-for="f in failures"
-                  :key="f.category"
-                  class="flex items-center gap-2 text-xs"
-                  data-testid="dispatch-failure-slice"
-                >
-                  <span
-                    class="h-2.5 w-2.5 shrink-0 rounded-full"
-                    :style="{ backgroundColor: failureCategoryColor(f.category) }"
-                  />
-                  <span class="min-w-0 flex-1 truncate text-gray-700 dark:text-gray-300">{{ f.label }}</span>
-                  <span class="font-semibold tabular-nums text-gray-900 dark:text-white">{{ num(f.count) }}</span>
-                  <span class="w-12 text-right tabular-nums text-gray-400">{{ f.share.toFixed(1) }}%</span>
-                </div>
-              </div>
-            </template>
-
-            <div v-else class="flex flex-1 items-center justify-center py-8 text-center text-xs text-gray-400">
-              {{ t('plus.dispatchDiag.group.noFailures') }}
-            </div>
-          </div>
-        </div>
-
-        <!-- 账号归因下钻表 -->
+        <!-- 账号归因下钻表（置于趋势图上方） -->
         <div class="px-1 pt-1 text-sm text-gray-500">
           {{ t('plus.dispatchDiag.group.attrTitle') }} · {{ attributions.length }}
           <span class="ml-2 text-xs text-gray-400">{{ t('plus.dispatchDiag.group.attrHint') }}</span>
@@ -432,7 +375,7 @@
                 </td>
 
                 <td class="whitespace-nowrap text-xs tabular-nums">
-                  <div>{{ formatTtftMs(a.ttft_p90_ms) }} · {{ formatTps(a.tps) }} tok/s</div>
+                  <div>{{ formatTtftMs(a.ttft_ms) }} · {{ formatTpsWithUnit(a.tps) }}</div>
                   <div class="text-gray-400">{{ formatPct1(a.cache_rate) }}</div>
                 </td>
 
@@ -462,7 +405,7 @@
 
                 <td class="whitespace-nowrap tabular-nums">
                   <div :class="concurrencyTone(a.concurrency, a.max_concurrency, a.waiting)">
-                    {{ num(a.concurrency) }} / {{ num(a.max_concurrency) }}
+                    {{ formatConcurrencyLimit(a.concurrency, a.max_concurrency, t('plus.dispatchDiag.group.concurrencyUnlimited')) }}
                   </div>
                   <div v-if="a.waiting > 0" class="text-xs text-amber-600">
                     {{ t('plus.dispatchDiag.overview.queueing', { count: a.waiting }) }}
@@ -514,6 +457,88 @@
           </div>
         </div>
 
+        <!-- 失败构成（置于趋势图上方） -->
+        <div class="card flex flex-col p-5" data-testid="dispatch-failure-comp">
+          <div class="flex items-baseline justify-between gap-2">
+            <h2 class="text-sm font-semibold text-gray-900 dark:text-white">
+              {{ t('plus.dispatchDiag.group.failureCompTitle') }}
+            </h2>
+            <span class="text-xs text-gray-400">
+              {{ t('plus.dispatchDiag.group.failureCompHint', { count: num(failureTotalCount) }) }}
+            </span>
+          </div>
+
+          <template v-if="failures.length">
+            <div class="mt-4 flex h-3 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-dark-700" data-testid="dispatch-failure-bar">
+              <div
+                v-for="f in failures"
+                :key="f.category"
+                class="h-full transition-all"
+                :style="{ width: `${Math.max(0, f.share)}%`, backgroundColor: failureCategoryColor(f.category) }"
+                :title="`${f.label}: ${f.count} (${f.share.toFixed(1)}%)`"
+              />
+            </div>
+
+            <div class="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              <div
+                v-for="f in failures"
+                :key="f.category"
+                class="flex items-center gap-2 text-xs"
+                data-testid="dispatch-failure-slice"
+              >
+                <span
+                  class="h-2.5 w-2.5 shrink-0 rounded-full"
+                  :style="{ backgroundColor: failureCategoryColor(f.category) }"
+                />
+                <span class="min-w-0 flex-1 truncate text-gray-700 dark:text-gray-300">{{ f.label }}</span>
+                <span class="font-semibold tabular-nums text-gray-900 dark:text-white">{{ num(f.count) }}</span>
+                <span class="w-12 text-right tabular-nums text-gray-400">{{ f.share.toFixed(1) }}%</span>
+              </div>
+            </div>
+          </template>
+
+          <div v-else class="flex flex-1 items-center justify-center py-8 text-center text-xs text-gray-400">
+            {{ t('plus.dispatchDiag.group.noFailures') }}
+          </div>
+        </div>
+
+        <!-- 24h UTC 整点趋势面板 -->
+        <div class="card space-y-4 p-5" data-testid="dispatch-trend-panel">
+          <div class="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 class="text-sm font-semibold text-gray-900 dark:text-white">
+              {{ t('plus.dispatchDiag.group.trendTitle') }}
+            </h2>
+            <span class="text-xs text-gray-400">{{ t('plus.dispatchDiag.group.trendHint') }}</span>
+          </div>
+
+          <TrendChart
+            :points="trendPoints"
+            metric="fail_rate"
+            :title="t('plus.dispatchDiag.group.trendFailTitle')"
+            :current-text="formatPct1(data.group.client_fail_rate)"
+            :tone-class="failRateTone(data.group.client_fail_rate)"
+          />
+
+          <TrendChart
+            :points="trendPoints"
+            metric="ttft"
+            :title="t('plus.dispatchDiag.group.trendTtftTitle')"
+            :current-text="formatTtftMs(data.group.ttft_ms)"
+            :tone-class="ttftTone(data.group.ttft_ms, data.group.ttft_alert)"
+          />
+
+          <TrendChart
+            :points="trendPoints"
+            metric="cache"
+            :title="t('plus.dispatchDiag.group.trendCacheTitle')"
+            :current-text="formatPct1(data.group.cache_rate)"
+            :sub-text="trendCacheAvgLabel"
+          />
+          <div class="text-right text-[11px] text-gray-400 tabular-nums" data-testid="dispatch-trend-cache-avg">
+            {{ trendCacheAvgLabel }}
+          </div>
+        </div>
+
         <!-- 线路明细（分组 × 模型） -->
         <div class="px-1 pt-1 text-sm text-gray-500">
           {{ t('plus.dispatchDiag.group.lanesTitle') }} · {{ data.lanes.length }}
@@ -533,8 +558,8 @@
                   t('plus.dispatchDiag.group.laneStats', {
                     total: num(l.ok + l.fail),
                     failRate: formatPct1(laneFailRate(l)),
-                    ttft: formatTtftMs(l.ttft_p90_ms),
-                    tps: formatTps(l.tps),
+                    ttft: formatTtftMs(l.ttft_ms),
+                    tps: formatTpsWithUnit(l.tps),
                     cache: formatPct1(l.cache_rate)
                   })
                 }}
@@ -595,7 +620,7 @@
                   : 'text-gray-600 dark:text-dark-300'
               "
               data-testid="dispatch-user-tab-realtime"
-              @click="userTab = 'realtime'"
+              @click="selectUserTab('realtime')"
             >
               {{ t('plus.dispatchDiag.group.usersTabRealtime') }}
             </button>
@@ -608,7 +633,7 @@
                   : 'text-gray-600 dark:text-dark-300'
               "
               data-testid="dispatch-user-tab-window"
-              @click="userTab = 'window'"
+              @click="selectUserTab('window')"
             >
               {{ t('plus.dispatchDiag.group.usersTabWindow') }}
             </button>
@@ -693,6 +718,7 @@
                   <th>{{ t('plus.dispatchDiag.group.userColErrs') }}</th>
                   <th>{{ t('plus.dispatchDiag.group.userColTokens') }}</th>
                   <th>{{ t('plus.dispatchDiag.group.userColCost') }}</th>
+                  <th class="text-right">{{ t('plus.dispatchDiag.group.attrColActions') }}</th>
                 </tr>
               </thead>
               <tbody>
@@ -710,6 +736,24 @@
                   </td>
                   <td class="tabular-nums">{{ tok(u.total_tokens) }}</td>
                   <td class="font-semibold tabular-nums">{{ formatUsd(u.cost_usd) }}</td>
+                  <td class="whitespace-nowrap text-right">
+                    <router-link
+                      :to="{
+                        path: '/admin/ops',
+                        query: buildOpsLinkQuery({
+                          platform: data.group.platform,
+                          groupId: data.group.id,
+                          userId: u.user_id,
+                          windowSec: win,
+                          errorType: 'request'
+                        })
+                      }"
+                      class="btn btn-secondary btn-sm"
+                      data-testid="dispatch-user-ops"
+                    >
+                      {{ t('plus.dispatchDiag.group.userOpsLogs') }}
+                    </router-link>
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -804,15 +848,14 @@ import {
   DIAG_WINDOWS,
   blockReasonI18nKey,
   buildOpsLinkQuery,
-  cacheDeltaText,
-  cacheDeltaTone,
   calcTokenWeightedCacheRate,
   concurrencyTone,
   diagLevelTone,
   failRateTone,
   failureCategoryColor,
+  formatConcurrencyLimit,
   formatPct1,
-  formatTps,
+  formatTpsWithUnit,
   formatTtftMs,
   formatUsd,
   normalizeWindowSec,
@@ -838,13 +881,29 @@ const probe = ref<{ accountId: number; itemId: number; model?: string } | null>(
 const hist = ref<Record<string, AllocHistory>>({})
 const histBusy = ref('')
 const histError = ref('')
-const userTab = ref<'realtime' | 'window'>('realtime')
+const userTab = ref<'realtime' | 'window'>('window')
+const userTabTouched = ref(false)
 const windowUserSort = ref<'cost' | 'errors'>('cost')
 let loadedId = 0
 
 const groupId = computed(() => Number(route.params.id))
 const aname = (id: number) => data.value?.names.accounts[String(id)] ?? `#${id}`
 const strategyLabel = computed(() => (data.value?.strategy ? STRATEGY_TEXT[data.value.strategy] : ''))
+
+const dedupedReasons = computed(() => {
+  const summary = (data.value?.group.summary ?? '').trim()
+  return (data.value?.group.reasons ?? []).filter((r) => {
+    const item = r.trim()
+    if (!item) return false
+    if (summary && (item === summary || summary.includes(item))) return false
+    return true
+  })
+})
+
+function selectUserTab(tab: 'realtime' | 'window') {
+  userTabTouched.value = true
+  userTab.value = tab
+}
 
 function windowLabel(w: WindowSec): string {
   if (w === 86400) return t('plus.dispatchDiag.windows.w86400')
@@ -867,12 +926,6 @@ const clientTotal = computed(() => {
   const g = data.value?.group
   if (!g) return 0
   return g.client_total != null ? g.client_total : g.ok + g.fail
-})
-
-const concurrencyLoadPct = computed(() => {
-  const g = data.value?.group
-  if (!g || !g.capacity) return 0
-  return Math.round(((g.concurrency ?? 0) * 100) / g.capacity)
 })
 
 const trendPoints = computed(() => data.value?.trend?.points ?? [])
@@ -898,10 +951,11 @@ function blockReasonLabel(reason: string): string {
   return k ? t(k) : reason
 }
 
-function laneFailRate(l: GroupLane): number {
-  if (l.client_fail_rate != null) return l.client_fail_rate
+function laneFailRate(l: GroupLane): number | null {
   const total = l.ok + l.fail
-  return total > 0 ? Math.round((l.fail * 1000) / total) / 10 : 0
+  if (total === 0) return null
+  if (l.client_fail_rate != null) return l.client_fail_rate
+  return Math.round((l.fail * 1000) / total) / 10
 }
 
 function openProbe(accountId: number, itemId: number) {
@@ -923,6 +977,9 @@ async function load() {
       loadedId = id
       const first = v.lanes[0]
       open.value = new Set(first?.bad ? [first.model] : [])
+      if (!userTabTouched.value) {
+        userTab.value = (v.realtime_users ?? []).some((u) => u.waiting > 0) ? 'realtime' : 'window'
+      }
     }
     error.value = ''
   } catch (e) {
@@ -952,6 +1009,7 @@ watch(
   ([newId], [oldId]) => {
     if (newId !== oldId) {
       data.value = null
+      userTabTouched.value = false
     }
     void load()
   },

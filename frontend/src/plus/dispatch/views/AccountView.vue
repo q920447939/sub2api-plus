@@ -22,6 +22,13 @@
             <div class="inline-flex rounded-lg bg-gray-100 p-0.5 dark:bg-dark-700">
               <button v-for="g in GRANS" :key="g.v" type="button" class="rounded-md px-3 py-1 text-sm" :class="gran === g.v ? 'bg-white font-medium shadow-sm dark:bg-dark-900' : 'text-gray-500'" @click="gran = g.v">{{ g.n }}</button>
             </div>
+            <router-link
+              :to="{ path: '/admin/ops', query: buildOpsLinkQuery({ platform: a.platform, accountId: a.id, windowSec: 86400 }) }"
+              class="btn btn-secondary"
+              data-testid="dispatch-account-ops"
+            >
+              错误日志
+            </router-link>
             <button type="button" class="btn" :class="a.rules.length ? 'btn-secondary' : 'btn-primary'" @click="weight = { accountId: a.id }">权重 · {{ flowText(a.rules, a.group_ids.length, null).text }}</button>
           </div>
         </div>
@@ -225,6 +232,7 @@ import Tag from '../shared/Tag.vue'
 import Tags from '../shared/Tags.vue'
 import WeightDialog, { type WeightTarget } from '../shared/WeightDialog.vue'
 import { STATE_META } from '../shared/stateMeta'
+import { buildOpsLinkQuery } from '../shared/diagText'
 import { ACTUAL_TIP, STRATEGY_TEXT, autoText, autoTip, expiresText, sourceText, sourceTip, whyText } from '../shared/laneText'
 import { okRate, rateText, rateTone, shareText, weightText } from '../shared/rate'
 import { LV, STATUS_META, dt, flowText, lastText, num, pct1, platformName, times, tok } from '../shared/format'

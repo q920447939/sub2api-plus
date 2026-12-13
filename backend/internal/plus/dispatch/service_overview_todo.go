@@ -75,7 +75,7 @@ func (s *Service) todo(ctx context.Context, st *state, rc map[int64]ruleCount, s
 	snoozed := 0
 	for _, a := range st.serving("") {
 		d := st.tr.Sum(TFilter{Account: a.ID, From: from})
-		good, bad := d.Requests, d.Failed()
+		good, bad := d.Requests, d.accountFailed()
 		it := TodoItem{Platform: a.Platform, AccountID: a.ID, Name: a.Name, Groups: st.cat.GroupNames(a.Groups), OK: good, Fail: bad}
 		why := top[a.ID].Reason
 		zero := rc[a.ID].mostlyZero()
@@ -151,8 +151,21 @@ func (s *Service) todo(ctx context.Context, st *state, rc map[int64]ruleCount, s
 		if g != nil {
 			platform = g.Platform
 		}
-		out = append(out, TodoItem{Platform: platform, Level: "bad", Kind: "线路没有账号可接", GroupID: lane.GroupID, Model: lane.Model,
-			Name: st.groupName(lane.GroupID) + " · " + lane.Model, Detail: "这条线路上没有能接的账号，请求会被直接拒绝；去分组页看看是模型没人支持还是都被闸门 / 冷却拦住了"})
+		gName := st.groupName(lane.GroupID)
+		groups := []string{}
+		if gName != "" {
+			groups = []string{gName}
+		}
+		out = append(out, TodoItem{
+			Platform: platform,
+			Level:    "bad",
+			Kind:     "线路没有账号可接",
+			GroupID:  lane.GroupID,
+			Model:    lane.Model,
+			Name:     gName + " · " + lane.Model,
+			Groups:   groups,
+			Detail:   "这条线路上没有能接的账号，请求会被直接拒绝；去分组页看看是模型没人支持还是都被闸门 / 冷却拦住了",
+		})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Level != out[j].Level {

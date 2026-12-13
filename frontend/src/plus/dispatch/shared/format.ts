@@ -76,8 +76,8 @@ export function everyText(min?: number | null): string {
 export const LV = {
   score: (v: number | null | undefined) => (v == null ? 'text-gray-400' : v >= 80 ? 'text-emerald-600' : v >= 50 ? 'text-amber-600' : 'text-red-600'),
   err: (v: number | null | undefined) => (v == null ? 'text-gray-400' : v < 5 ? 'text-emerald-600' : v < 20 ? 'text-amber-600' : 'text-red-600'),
-  ttft: (v: number | null | undefined) => (v == null ? 'text-gray-400' : v <= 3 ? 'text-emerald-600' : v <= 10 ? 'text-amber-600' : 'text-red-600'),
-  cache: (v: number | null | undefined) => (v == null ? 'text-gray-400' : v >= 60 ? 'text-emerald-600' : v >= 30 ? 'text-amber-600' : 'text-red-600')
+  ttft: (v: number | null | undefined) => (v == null ? 'text-gray-400' : v <= 3 ? 'text-emerald-600' : 'text-amber-600'),
+  cache: (v: number | null | undefined) => (v == null ? 'text-gray-400' : v >= 60 ? 'text-emerald-600' : v >= 30 ? 'text-amber-600' : 'text-gray-500 dark:text-dark-300')
 }
 
 /** 数字列：账号列表、模型列表、对比表共用。每列一个主数字 + 一行小字 */

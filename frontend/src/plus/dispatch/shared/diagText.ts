@@ -1,5 +1,6 @@
 // [plus] 上游调度台 · 分组诊断：格式化、状态配色、Ops 深链参数与 Token 加权缓存均率计算
-import type { DiagLevel, TrendPoint, WindowSec } from '../api'
+import type { DiagLevel, OverviewGroup, OverviewModelStat, TrendPoint, WindowSec } from '../api'
+import { num } from './format'
 
 export const DIAG_WINDOWS: readonly WindowSec[] = [900, 3600, 86400]
 
@@ -18,9 +19,11 @@ export function opsTimeRange(win: number): '30m' | '1h' | '24h' {
 
 export interface OpsLinkQueryOptions {
   platform?: string
-  groupId: number
-  accountId: number
+  groupId?: number
+  accountId?: number
+  userId?: number
   windowSec: number
+  errorType?: 'request' | 'upstream'
 }
 
 export function buildOpsLinkQuery(opts: OpsLinkQueryOptions): Record<string, string> {
@@ -29,12 +32,28 @@ export function buildOpsLinkQuery(opts: OpsLinkQueryOptions): Record<string, str
   if (plat && plat !== 'composite') {
     q.platform = plat
   }
-  q.group_id = String(opts.groupId)
-  q.account_id = String(opts.accountId)
+  if (opts.groupId != null && opts.groupId > 0) {
+    q.group_id = String(opts.groupId)
+  }
+  if (opts.accountId != null && opts.accountId > 0) {
+    q.account_id = String(opts.accountId)
+  }
+  if (opts.userId != null && opts.userId > 0) {
+    q.user_id = String(opts.userId)
+  }
   q.tr = opsTimeRange(opts.windowSec)
   q.open_error_details = '1'
-  q.error_type = 'upstream'
+  q.error_type = opts.errorType ?? 'upstream'
   return q
+}
+
+export function isHideableIdleGroup(g: OverviewGroup): boolean {
+  const total = g.client_total ?? (g.ok + g.fail)
+  if (total > 0) return false
+  if (g.level !== 'idle') return false
+  if ((g.dead_lanes ?? 0) > 0) return false
+  if (g.serving === 0 && ((g.keys ?? 0) > 0 || (g.users ?? 0) > 0)) return false
+  return true
 }
 
 /**
@@ -93,18 +112,17 @@ export function failRateTone(rate?: number | null): string {
   return 'text-emerald-600 dark:text-emerald-400'
 }
 
-export function ttftTone(ms?: number | null): string {
+export function ttftTone(ms?: number | null, alert?: boolean): string {
   if (ms == null || !Number.isFinite(ms) || ms <= 0) return 'text-gray-400'
-  if (ms >= 12000) return 'text-red-600 dark:text-red-400'
-  if (ms >= 6000) return 'text-amber-600 dark:text-amber-400'
+  if (alert) return 'text-amber-600 dark:text-amber-400'
   return ''
 }
 
-export function tpsTone(tps?: number | null, samples?: number): string {
+export function tpsTone(tps?: number | null, samples?: number, alert?: boolean): string {
   if (tps == null || !Number.isFinite(tps) || tps <= 0 || (samples != null && samples <= 0)) {
     return 'text-gray-400'
   }
-  if (tps < 25) return 'text-amber-600 dark:text-amber-400'
+  if (alert) return 'text-amber-600 dark:text-amber-400'
   return ''
 }
 
@@ -126,6 +144,30 @@ export function formatTps(tps?: number | null, samples?: number): string {
   return tps.toFixed(1)
 }
 
+export function formatTpsWithUnit(tps?: number | null, samples?: number): string {
+  const formatted = formatTps(tps, samples)
+  return formatted === '—' ? '—' : `${formatted} tok/s`
+}
+
+export function formatConcurrencyLimit(conc: number, maxConc: number, unlimitedSuffix = '（不限）'): string {
+  if (maxConc >= 999 || maxConc <= 0) {
+    return `${num(conc)}${unlimitedSuffix}`
+  }
+  return `${num(conc)} / ${num(maxConc)}`
+}
+
+export function formatModelTooltip(models?: OverviewModelStat[] | null): string {
+  const list = models ?? []
+  if (!list.length) return ''
+  return list
+    .slice(0, 3)
+    .map(
+      (m) =>
+        `${m.model} (${formatPct1(m.share)}) · ${formatTtftMs(m.ttft_ms)} · ${formatTpsWithUnit(m.tps)} · ${formatPct1(m.cache_rate)}`
+    )
+    .join('\n')
+}
+
 export function cacheDeltaText(delta?: number | null): string {
   if (delta == null || !Number.isFinite(delta)) return ''
   if (Math.abs(delta) < 0.05) return '0.0pt'
@@ -142,7 +184,7 @@ export function cacheDeltaTone(delta?: number | null, alert?: boolean): string {
 }
 
 export function concurrencyTone(conc: number, cap: number, waiting = 0): string {
-  if (cap > 0 && conc / cap >= 0.85) return 'text-red-600 dark:text-red-400'
+  if (cap > 0 && cap < 999 && conc / cap >= 0.85) return 'text-red-600 dark:text-red-400'
   if (waiting > 0) return 'text-amber-600 dark:text-amber-400'
   return ''
 }

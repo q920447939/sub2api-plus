@@ -60,6 +60,17 @@ func (a Agg) ClientTotal() int64 { return a.Requests + a.ClientFail() }
 // AttemptFails 账号尝试失败总数（多跳展开）
 func (a Agg) AttemptFails() int64 { return a.AttemptErrors + a.AttemptLimited }
 
+// accountFailed 返回账号级失败数：优先使用多跳展开的 AttemptFails()；
+// 若诊断新口径字段全为 0（兼容旧内存单测 Agg{Requests, Errors, Limited} 夹具），回退到 Failed()。
+func (a Agg) accountFailed() int64 {
+	if a.AttemptErrors == 0 && a.AttemptLimited == 0 &&
+		a.ClientErrors == 0 && a.ClientLimited == 0 &&
+		a.Rescued == 0 && a.Midstream == 0 {
+		return a.Failed()
+	}
+	return a.AttemptFails()
+}
+
 // Add 合并（分位数按样本数加权，近似值）
 func (a Agg) Add(b Agg) Agg {
 	out := Agg{

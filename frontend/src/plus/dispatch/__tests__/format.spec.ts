@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Rule } from '../api'
-import { flowText, ruleText } from '../shared/format'
+import { LV, flowText, ruleText } from '../shared/format'
 
 const rule = (p: Partial<Rule>): Rule => ({ account_id: 1, group_id: 1, model: '', weight: 1, hard: false, source: 'manual', created_at: '', ...p })
 
@@ -33,5 +33,29 @@ describe('权重 0 的叫法：「暂停分配」只留给故障保护', () => {
     expect(flowText([rule({ weight: 0 })], 1, null)).toEqual({ text: '零权重', tone: 'off' })
     expect(flowText([rule({ weight: 0, hard: true })], 1, null)).toEqual({ text: '全停', tone: 'off' })
     expect(flowText([rule({ group_id: 1, weight: 0, hard: true }), rule({ group_id: 2, weight: 0 })], 2, null).text).toBe('零权重')
+  })
+})
+
+describe('LV 指标色阶：TTFT 与缓存命中率不标故障红', () => {
+  it('LV.ttft：null 为灰，<=3s 为绿，>3s（含 >10s）为琥珀色而非红', () => {
+    expect(LV.ttft(null)).toBe('text-gray-400')
+    expect(LV.ttft(undefined)).toBe('text-gray-400')
+    expect(LV.ttft(1.2)).toBe('text-emerald-600')
+    expect(LV.ttft(3)).toBe('text-emerald-600')
+    expect(LV.ttft(5.4)).toBe('text-amber-600')
+    expect(LV.ttft(18.5)).toBe('text-amber-600')
+    expect(LV.ttft(60)).not.toContain('red')
+  })
+
+  it('LV.cache：null 为灰，>=60 为绿，>=30 为琥珀色，<30 为中性灰而非红', () => {
+    expect(LV.cache(null)).toBe('text-gray-400')
+    expect(LV.cache(undefined)).toBe('text-gray-400')
+    expect(LV.cache(60)).toBe('text-emerald-600')
+    expect(LV.cache(85.2)).toBe('text-emerald-600')
+    expect(LV.cache(30)).toBe('text-amber-600')
+    expect(LV.cache(45)).toBe('text-amber-600')
+    expect(LV.cache(12)).toBe('text-gray-500 dark:text-dark-300')
+    expect(LV.cache(0)).toBe('text-gray-500 dark:text-dark-300')
+    expect(LV.cache(0)).not.toContain('red')
   })
 })

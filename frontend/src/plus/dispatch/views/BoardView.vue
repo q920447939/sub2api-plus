@@ -16,6 +16,16 @@
           </button>
         </div>
         <div class="ml-auto flex flex-wrap items-center gap-3">
+          <button
+            v-if="inactiveCount > 0"
+            type="button"
+            class="btn"
+            :class="showInactive ? 'btn-primary' : 'btn-secondary'"
+            data-testid="dispatch-board-toggle-inactive"
+            @click="showInactive = !showInactive"
+          >
+            显示未启用/停用账号 ({{ inactiveCount }})
+          </button>
           <span v-if="order[platform] && !sort" class="cursor-pointer text-sm text-primary-600" @click="resetOrder">恢复默认排序</span>
           <div class="inline-flex rounded-lg bg-gray-100 p-0.5 dark:bg-dark-700">
             <button v-for="g in GRANS" :key="g.v" type="button" class="rounded-md px-3 py-1 text-sm" :class="gran === g.v ? 'bg-white font-medium shadow-sm dark:bg-dark-900' : 'text-gray-500'" @click="gran = g.v">{{ g.n }}</button>
@@ -32,7 +42,7 @@
       <ApplyOff v-if="board && !board.apply" :rules="board.accounts.reduce((n, a) => n + a.rules.length, 0)" @changed="load" />
 
       <div v-if="sum" class="card grid grid-flow-col auto-cols-fr divide-x divide-gray-100 dark:divide-dark-700">
-        <Kpi label="账号" :value="String(all.length)" />
+        <Kpi label="账号" :value="String(activeAccounts.length)" />
         <Kpi label="需要处理" :value="String(needCount)" :tone="needCount ? 'text-red-600' : ''" clickable :active="onlyNeeds" @click="onlyNeeds = !onlyNeeds" />
         <Kpi label="24 小时请求" :value="num(sum.n24)" />
         <Kpi label="错误率" :value="pct1(sum.err_pct)" :tone="LV.err(sum.err_pct)" />
@@ -73,6 +83,10 @@
                 <StatusBar :bars="a.bars" :gran="gran" :marks="a.marks" fixed />
               </td>
               <td @click.stop>
+                <div v-if="!isServing(a)" class="mb-1.5 flex flex-wrap gap-1.5">
+                  <Tag v-if="a.account_status && a.account_status !== 'active'" text="账号已停用" tone="red" data-testid="dispatch-inactive-tag" />
+                  <Tag v-else-if="a.schedulable === false || a.serving === false" text="未启用调度" tone="gray" data-testid="dispatch-inactive-tag" />
+                </div>
                 <Tags :rules="a.rules" :probes="a.probes" :groups="a.group_ids.length" :group-name="groupName" :is-new="a.is_new" :created-at="a.created_at" :fail-models="a.fail_models" :guard="a.guard" :state="a.state" :fail-reason="a.fail_reason" :billing="a.billing" :gate="a.gate" @probe="probe = { accountId: a.id, itemId: $event }" />
                 <div v-if="a.lock_until" class="mt-1.5 text-xs text-gray-500">已锁定 · {{ snoozeText(a.lock_until) }} 前系统不自动调整</div>
                 <div v-if="a.snooze_until" class="mt-1.5 text-xs text-gray-500">已知 · {{ snoozeText(a.snooze_until) }} 前不提醒 <button type="button" class="text-primary-600 hover:underline" @click="snooze(a.id, false)">取消</button></div>
@@ -116,6 +130,7 @@ import Kpi from '../shared/Kpi.vue'
 import ProbeDialog from '../shared/ProbeDialog.vue'
 import RunDialog from '../shared/RunDialog.vue'
 import StatusBar from '../shared/StatusBar.vue'
+import Tag from '../shared/Tag.vue'
 import Tags from '../shared/Tags.vue'
 import WeightDialog, { type WeightTarget } from '../shared/WeightDialog.vue'
 import { COLS, LV, STATUS_META, lastText, num, pct1, platformName, times, tok } from '../shared/format'
@@ -134,6 +149,7 @@ const group = ref<number | string>('')
 const search = ref('')
 const onlyNeeds = ref(false)
 const onlyTuned = ref(false)
+const showInactive = ref(false)
 const sort = ref<{ key: string; dir: number } | null>(null)
 const order = ref<Record<string, number[]>>(JSON.parse(localStorage.getItem(ORDER_KEY) ?? '{}'))
 const weight = ref<WeightTarget | null>(null)
@@ -181,16 +197,34 @@ const groupOptions = computed(() => [
   ...(board.value?.groups ?? []).filter((g) => g.platform === platform.value).map((g) => ({ value: g.id, label: g.name }))
 ])
 
-// 这个平台的全部账号（默认排序：需要处理的在前，再按请求量；有自定义顺序时按自定义）
-const all = computed<AccountRow[]>(() => {
-  const list = (board.value?.accounts ?? []).filter((a) => a.platform === platform.value)
+const isServing = (a: AccountRow) =>
+  a.serving !== false &&
+  (a.account_status == null || a.account_status === 'active') &&
+  (a.schedulable == null || a.schedulable)
+
+function sortAccounts(list: AccountRow[]): AccountRow[] {
   const custom = order.value[platform.value]
   if (custom) return [...list].sort((x, y) => (custom.indexOf(x.id) + 1 || 1e9) - (custom.indexOf(y.id) + 1 || 1e9))
   return [...list].sort((x, y) => Number(y.needs) - Number(x.needs) || y.cols.n24 - x.cols.n24)
+}
+
+const activeAccounts = computed<AccountRow[]>(() =>
+  (board.value?.accounts ?? []).filter((a) => a.platform === platform.value && isServing(a))
+)
+const inactiveCount = computed(() =>
+  (board.value?.accounts ?? []).filter((a) => a.platform === platform.value && !isServing(a)).length
+)
+
+// 这个平台当前展示的账号（默认仅展示在岗可调度账号；开启开关后包含未启用/停用账号）
+const all = computed<AccountRow[]>(() => {
+  const list = showInactive.value
+    ? (board.value?.accounts ?? []).filter((a) => a.platform === platform.value)
+    : activeAccounts.value
+  return sortAccounts(list)
 })
 const sum = computed(() => board.value?.platforms.find((p) => p.platform === platform.value)?.cols)
-const needCount = computed(() => all.value.filter((a) => a.needs).length)
-const tunedCount = computed(() => all.value.filter((a) => a.rules.length).length)
+const needCount = computed(() => activeAccounts.value.filter((a) => a.needs).length)
+const tunedCount = computed(() => activeAccounts.value.filter((a) => a.rules.length).length)
 
 const sortVal = (a: AccountRow, k: string): number | null => {
   if (k === 'week') return a.week_ok

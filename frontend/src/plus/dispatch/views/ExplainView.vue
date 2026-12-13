@@ -4,17 +4,45 @@
   <AppLayout>
     <div class="space-y-4" data-testid="dispatch-explain-view">
       <div class="flex flex-wrap items-center gap-3">
-        <Select v-model="groupId" :options="groupOptions" placeholder="选择分组" class="w-56" data-testid="dispatch-explain-group" />
-        <Select v-if="models.length" v-model="model" :options="modelOptions" placeholder="选择模型" class="w-64" data-testid="dispatch-explain-model" />
+        <Select v-model="groupId" :options="groupOptions" :searchable="true" placeholder="选择分组" class="w-56" data-testid="dispatch-explain-group" />
+        <Select
+          v-if="models.length"
+          v-model="modelSelectValue"
+          :options="modelOptions"
+          :searchable="true"
+          :creatable="true"
+          clearable
+          placeholder="选择模型"
+          search-placeholder="搜索或输入模型名"
+          class="w-64"
+          data-testid="dispatch-explain-model"
+        />
         <input v-else v-model.trim="model" class="input w-64 font-mono" placeholder="模型名（先选分组，或直接输入）" data-testid="dispatch-explain-model-input" />
-        <input v-model.number="accountId" type="number" min="0" class="input w-44" placeholder="账号 ID（可选）" data-testid="dispatch-explain-account" />
+        <Select
+          v-model="accountSelectValue"
+          :options="accountOptions"
+          :searchable="true"
+          clearable
+          placeholder="选择账号（可选）"
+          search-placeholder="搜索账号名称或 ID"
+          class="w-64"
+          data-testid="dispatch-explain-account"
+        >
+          <template #option="{ option, selected }">
+            <span class="select-option-label flex items-center justify-between gap-2">
+              <span class="truncate">{{ option.label }}</span>
+              <span v-if="option.description" class="shrink-0 font-mono text-xs text-gray-400">{{ option.description }}</span>
+            </span>
+            <Icon v-if="selected" name="check" size="sm" class="text-primary-500" :stroke-width="2" />
+          </template>
+        </Select>
         <button type="button" class="btn btn-primary" :disabled="!canLoad || loading" data-testid="dispatch-explain-load" @click="load">查看原因</button>
         <span class="flex-1" />
         <span class="text-xs text-gray-400">人工设定优先；系统给出的结论都写明了依据和看到的时间</span>
       </div>
 
       <div v-if="!view && !loading && !error" class="card px-5 py-12 text-center text-sm text-gray-400">
-        选一个分组和模型，看这条线路上每个账号能分到多少、为什么；或者只填账号 ID，看它在所有线路上的结果
+        选一个分组和模型，看这条线路上每个账号能分到多少、为什么；或者选一个账号，看它在所有线路上的结果
       </div>
       <div v-else class="card px-5 py-4">
         <div v-if="hint" class="mb-3 text-sm text-gray-500">{{ hint }}</div>
@@ -28,7 +56,8 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
-import Select from '@/components/common/Select.vue'
+import Select, { type SelectOption } from '@/components/common/Select.vue'
+import Icon from '@/components/icons/Icon.vue'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { dispatchApi, type ExplainView, type Group } from '../api'
 import ExplainTable from '../shared/ExplainTable.vue'
@@ -37,6 +66,7 @@ import { num } from '../shared/format'
 const route = useRoute()
 const router = useRouter()
 const groups = ref<Group[]>([])
+const accounts = ref<Record<string, string>>({})
 const models = ref<string[]>([])
 const groupId = ref(Number(route.query.group_id) || 0)
 const model = ref(String(route.query.model ?? ''))
@@ -49,6 +79,30 @@ let seq = 0
 const canLoad = computed(() => !!accountId.value || (groupId.value > 0 && !!model.value))
 const groupOptions = computed(() => groups.value.map((g) => ({ value: g.id, label: g.name })))
 const modelOptions = computed(() => models.value.map((m) => ({ value: m, label: m })))
+const modelSelectValue = computed<string | null>({
+  get: () => model.value || null,
+  set: (v) => {
+    model.value = typeof v === 'string' ? v : ''
+  }
+})
+const accountSelectValue = computed<number | null>({
+  get: () => (accountId.value > 0 ? accountId.value : null),
+  set: (v) => {
+    const n = Number(v)
+    accountId.value = Number.isFinite(n) && n > 0 ? n : 0
+  }
+})
+const accountOptions = computed<SelectOption[]>(() => {
+  const opts: SelectOption[] = Object.entries(accounts.value)
+    .map(([id, name]) => ({ id: Number(id), name }))
+    .filter((a) => Number.isFinite(a.id) && a.id > 0)
+    .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN') || a.id - b.id)
+    .map((a) => ({ value: a.id, label: a.name, description: `#${a.id}` }))
+  if (accountId.value > 0 && !accounts.value[String(accountId.value)]) {
+    opts.unshift({ value: accountId.value, label: `#${accountId.value}` })
+  }
+  return opts
+})
 const hint = computed(() => {
   const v = view.value
   if (!v) return ''
@@ -58,24 +112,36 @@ const hint = computed(() => {
 
 async function loadGroups() {
   try {
-    const b = await dispatchApi.board('hour')
-    groups.value = b.groups
+    const ov = await dispatchApi.overview(86400)
+    groups.value = ov.groups.map((g) => ({ id: g.id, name: g.name, platform: g.platform }))
+    accounts.value = ov.names?.accounts ?? {}
   } catch {
     groups.value = []
+    accounts.value = {}
   }
 }
 
-// 换分组后重新列出它的线路模型
+// 换分组后重新列出它近 24 小时出现的线路模型（含归因 top_model 与分组热门模型）
 async function loadModels() {
-  if (!groupId.value) {
+  const targetGroupId = groupId.value
+  if (!targetGroupId) {
     models.value = []
     return
   }
   try {
-    const g = await dispatchApi.overviewGroup(groupId.value)
-    models.value = g.lanes.map((l) => l.model)
+    const g = await dispatchApi.overviewGroup(targetGroupId, 86400)
+    if (groupId.value !== targetGroupId) return
+    const seen = new Set<string>()
+    const add = (m?: string | null) => {
+      const s = (m ?? '').trim()
+      if (s && !seen.has(s)) seen.add(s)
+    }
+    for (const l of g.lanes ?? []) add(l.model)
+    for (const a of g.account_attributions ?? []) add(a.top_model)
+    for (const m of g.group?.top_models ?? []) add(m.model)
+    models.value = Array.from(seen)
   } catch {
-    models.value = []
+    if (groupId.value === targetGroupId) models.value = []
   }
 }
 
@@ -122,10 +188,11 @@ watch(() => route.query, (q) => {
   const m = String(q.model ?? '')
   const a = Number(q.account_id) || 0
   if (g === groupId.value && m === model.value && a === accountId.value) return
+  const prevG = groupId.value
   groupId.value = g
   model.value = m
   accountId.value = a
-  if (g) void loadModels()
+  if (g && g === prevG && !models.value.length) void loadModels()
   if (canLoad.value) void load()
 })
 

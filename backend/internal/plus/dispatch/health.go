@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"math"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/plus/channelstatus"
@@ -28,16 +29,42 @@ func (h Health) signal(a Agg) channelstatus.Signal {
 	return s
 }
 
-// Score 样本不够返回 nil
-func (h Health) Score(a Agg, minSample int64) *int {
+func (h Health) signalWithTTFT(a Agg, ttftMs *float64, accountScoped bool) channelstatus.Signal {
+	reqs, errs := a.Total(), a.Failed()
+	if accountScoped {
+		errs = a.accountFailed()
+		reqs = a.Requests + errs
+	}
+	s := channelstatus.Signal{Requests: reqs, Errors: errs}
+	if ttftMs != nil && a.P50N > 0 {
+		v := int64(math.Round(*ttftMs))
+		s.TTFTP50Ms, s.TTFTSamples = &v, a.P50N
+	} else if ttftMs == nil && a.P50N > 0 && a.TTFTP50 > 0 {
+		v := int64(math.Round(a.TTFTP50))
+		s.TTFTP50Ms, s.TTFTSamples = &v, a.P50N
+	}
+	return s
+}
+
+func (h Health) scoreSignal(sig channelstatus.Signal, minSample int64) *int {
 	r := h.Rules
 	r.MinSample = minSample
-	v := scorer.Score(h.signal(a), r)
+	v := scorer.Score(sig, r)
 	if v == nil {
 		return nil
 	}
 	n := int(*v + 0.5)
 	return &n
+}
+
+// Score 样本不够返回 nil
+func (h Health) Score(a Agg, minSample int64) *int {
+	return h.scoreSignal(h.signal(a), minSample)
+}
+
+// ScoreAccount 账号级健康分（多跳 AttemptFails 口径，兼容旧 Agg 夹具）
+func (h Health) ScoreAccount(a Agg, minSample int64) *int {
+	return h.scoreSignal(h.signalWithTTFT(a, nil, true), minSample)
 }
 
 // StatusOf 分数 → 状态
@@ -88,13 +115,18 @@ func slotStarts(now time.Time, g Gran, n int) []int64 {
 
 // Timeline 状态条（旧 → 新）
 func (h Health) Timeline(t *TrafficSet, f TFilter, g Gran, n int) []Slot {
+	accountScoped := f.Account > 0 || len(f.Accounts) > 0
 	starts := slotStarts(t.NowAt, g, n)
 	f.From = starts[0]
 	sums := make([]Agg, n)
+	ttftSamples := make([][]weightedSample, n)
 	t.Each(f, func(r *TRow) {
 		i := slotIndex(starts, r.Bucket)
 		if i >= 0 {
 			sums[i] = sums[i].Add(r.Agg)
+			if r.P50N > 0 && r.TTFTP50 > 0 {
+				ttftSamples[i] = append(ttftSamples[i], weightedSample{val: r.TTFTP50, weight: r.P50N})
+			}
 		}
 	})
 	min := h.Rules.HistoryMinSample
@@ -103,14 +135,20 @@ func (h Health) Timeline(t *TrafficSet, f TFilter, g Gran, n int) []Slot {
 	}
 	out := make([]Slot, n)
 	for i, a := range sums {
-		sc := h.Score(a, min)
-		s := Slot{T: starts[i], N: a.Total(), Score: sc, Status: h.StatusOf(sc)}
-		if a.Total() > 0 {
-			e := round1(float64(a.Failed()) * 100 / float64(a.Total()))
+		medMs := weightedMedianMs(ttftSamples[i])
+		sc := h.scoreSignal(h.signalWithTTFT(a, medMs, accountScoped), min)
+		total, failed := a.Total(), a.Failed()
+		if accountScoped {
+			failed = a.accountFailed()
+			total = a.Requests + failed
+		}
+		s := Slot{T: starts[i], N: total, Score: sc, Status: h.StatusOf(sc)}
+		if total > 0 {
+			e := round1(float64(failed) * 100 / float64(total))
 			s.ErrPct = &e
 		}
-		if v, ok := metricVal("ttft", a); ok {
-			v = round1(v)
+		if medMs != nil {
+			v := round1(*medMs / 1000.0)
 			s.TTFT = &v
 		}
 		out[i] = s
@@ -146,25 +184,44 @@ type Current struct {
 var currentWindows = []int{1, 2, 4, 6, 12, 24}
 
 func (h Health) Current(t *TrafficSet, f TFilter) Current {
+	accountScoped := f.Account > 0 || len(f.Accounts) > 0
 	nb := t.NowBucket()
 	f.From = nb - 24*3600
 	byBucket := map[int64]Agg{}
-	t.Each(f, func(r *TRow) { byBucket[r.Bucket] = byBucket[r.Bucket].Add(r.Agg) })
+	ttftByBucket := map[int64][]weightedSample{}
+	t.Each(f, func(r *TRow) {
+		byBucket[r.Bucket] = byBucket[r.Bucket].Add(r.Agg)
+		if r.P50N > 0 && r.TTFTP50 > 0 {
+			ttftByBucket[r.Bucket] = append(ttftByBucket[r.Bucket], weightedSample{val: r.TTFTP50, weight: r.P50N})
+		}
+	})
 	var a Agg
+	var samples []weightedSample
 	hours := 0
 	for _, w := range currentWindows {
 		a = Agg{}
+		samples = nil
+		cutoff := nb - int64(w)*3600
 		for b, x := range byBucket {
-			if b > nb-int64(w)*3600 {
+			if b > cutoff {
 				a = a.Add(x)
+				samples = append(samples, ttftByBucket[b]...)
 			}
 		}
 		hours = w
-		if a.Total() >= h.Rules.MinSample {
+		sampleN := a.Total()
+		if accountScoped {
+			sampleN = a.Requests + a.accountFailed()
+		}
+		if sampleN >= h.Rules.MinSample {
 			break
 		}
 	}
-	sc := h.Score(a, h.Rules.MinSample)
+	medMs := weightedMedianMs(samples)
+	if medMs != nil {
+		a.TTFTP50 = *medMs
+	}
+	sc := h.scoreSignal(h.signalWithTTFT(a, medMs, accountScoped), h.Rules.MinSample)
 	return Current{Hours: hours, Score: sc, Status: h.StatusOf(sc), Agg: a}
 }
 

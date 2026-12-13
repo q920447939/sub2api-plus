@@ -71,9 +71,9 @@ function metricValue(p: TrendPoint): number | null {
     return tot > 0 ? p.client_fail_rate : null
   }
   if (props.metric === 'ttft') {
-    return p.ttft_p90_ms != null ? Math.round((p.ttft_p90_ms / 1000) * 10) / 10 : null
+    return p.ttft_ms != null ? Math.round((p.ttft_ms / 1000) * 10) / 10 : null
   }
-  return (p.cache_total ?? 0) > 0 ? p.cache_rate : null
+  return p.cache_rate ?? null
 }
 
 const values = computed(() => props.points.map(metricValue))
