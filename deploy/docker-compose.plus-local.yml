@@ -26,7 +26,7 @@ services:
       dockerfile: deploy/Dockerfile   # [plus-local] raises Node heap to 4 GB
       args:
         GOPROXY: "https://goproxy.cn,direct"
-        GOLANG_IMAGE: "golang:1.27.4-alpine"   # [plus-local] go.mod 要求 >=1.27.4，deploy/Dockerfile 默认值落后
+        GOLANG_IMAGE: "golang:1.27.5-alpine"   # [plus-local] 跟 go.mod 的 go 版本走，别落后于 deploy/Dockerfile
     image: sub2api-plus:local       # tagged so repeated builds reuse the layer cache
     container_name: sub2api-plus
     restart: unless-stopped
