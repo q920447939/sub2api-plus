@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -99,8 +100,25 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 			cleanPath = "index.html"
 		}
 
-		// For index.html or SPA routes, serve with injected settings
-		if cleanPath == "index.html" || !s.fileExists(cleanPath) {
+		// For index.html, serve with injected settings
+		if cleanPath == "index.html" {
+			s.serveIndexHTML(c)
+			return
+		}
+
+		if !s.fileExists(cleanPath) {
+			// Try local override first
+			if s.tryServeOverride(c, cleanPath) {
+				return
+			}
+			// Missing static build/media assets must return 404 instead of SPA index.html
+			if isStaticAssetRequest(cleanPath) {
+				c.Header("Cache-Control", "no-store")
+				c.Status(http.StatusNotFound)
+				c.Abort()
+				return
+			}
+			// Non-asset SPA client routes serve index.html
 			s.serveIndexHTML(c)
 			return
 		}
@@ -117,12 +135,45 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 	}
 }
 
+var staticAssetExtensions = map[string]struct{}{
+	".js":    {},
+	".mjs":   {},
+	".css":   {},
+	".map":   {},
+	".wasm":  {},
+	".woff":  {},
+	".woff2": {},
+	".ttf":   {},
+	".eot":   {},
+	".svg":   {},
+	".png":   {},
+	".jpg":   {},
+	".jpeg":  {},
+	".gif":   {},
+	".webp":  {},
+	".ico":   {},
+}
+
+func isStaticAssetRequest(cleanPath string) bool {
+	normalized := strings.TrimPrefix(pathpkg.Clean("/"+cleanPath), "/")
+	if normalized == "assets" || strings.HasPrefix(normalized, "assets/") {
+		return true
+	}
+	ext := strings.ToLower(pathpkg.Ext(normalized))
+	_, ok := staticAssetExtensions[ext]
+	return ok
+}
+
 func (s *FrontendServer) fileExists(path string) bool {
 	file, err := s.distFS.Open(path)
 	if err != nil {
 		return false
 	}
+	info, statErr := file.Stat()
 	_ = file.Close()
+	if statErr != nil || info.IsDir() {
+		return false
+	}
 	return true
 }
 
@@ -329,15 +380,30 @@ func ServeEmbeddedFrontend() gin.HandlerFunc {
 		}
 
 		if file, err := distFS.Open(cleanPath); err == nil {
+			info, statErr := file.Stat()
 			_ = file.Close()
-			// Try local override first
+			if statErr == nil && !info.IsDir() {
+				// Try local override first
+				if tryServeOverrideFile(c, overrideDir, cleanPath) {
+					return
+				}
+				applyStaticAssetCacheHeaders(c.Writer.Header(), cleanPath)
+				fileServer.ServeHTTP(c.Writer, c.Request)
+				c.Abort()
+				return
+			}
+		}
+
+		if cleanPath != "index.html" {
 			if tryServeOverrideFile(c, overrideDir, cleanPath) {
 				return
 			}
-			applyStaticAssetCacheHeaders(c.Writer.Header(), cleanPath)
-			fileServer.ServeHTTP(c.Writer, c.Request)
-			c.Abort()
-			return
+			if isStaticAssetRequest(cleanPath) {
+				c.Header("Cache-Control", "no-store")
+				c.Status(http.StatusNotFound)
+				c.Abort()
+				return
+			}
 		}
 
 		serveIndexHTML(c, distFS)

@@ -735,6 +735,7 @@ func TestFrontendServer_Middleware(t *testing.T) {
 			"/dashboard",
 			"/users/123",
 			"/settings/profile",
+			"/admin/dispatch/overview",
 		}
 
 		for _, path := range spaPaths {
@@ -788,6 +789,113 @@ func TestFrontendServer_Middleware(t *testing.T) {
 		assert.Equal(t, http.StatusOK, assetWriter.Code)
 		assert.Equal(t, staticAssetsCacheControl, assetWriter.Header().Get("Cache-Control"))
 	})
+
+	t.Run("returns_404_for_missing_static_assets", func(t *testing.T) {
+		provider := &mockSettingsProvider{
+			settings: map[string]string{"test": "value"},
+		}
+
+		server, err := NewFrontendServer(provider)
+		require.NoError(t, err)
+		server.overrideDir = t.TempDir()
+
+		router := gin.New()
+		router.Use(server.Middleware())
+
+		missingAssets := []string{
+			"/assets/missing-deadbeef.js",
+			"/assets/missing-deadbeef.css",
+			"/assets",
+			"/assets/",
+			"/missing-bundle.js",
+			"/missing-style.css",
+			"/fonts/missing.woff2",
+			"/missing-favicon.ico",
+		}
+
+		for _, assetPath := range missingAssets {
+			t.Run(assetPath, func(t *testing.T) {
+				w := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodGet, assetPath, nil)
+				router.ServeHTTP(w, req)
+
+				assert.Equal(t, http.StatusNotFound, w.Code)
+				assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+				assert.NotContains(t, w.Header().Get("Content-Type"), "text/html")
+				assert.NotContains(t, strings.ToLower(w.Body.String()), "<html")
+			})
+		}
+	})
+
+	t.Run("serves_override_for_missing_embedded_static_asset", func(t *testing.T) {
+		provider := &mockSettingsProvider{
+			settings: map[string]string{"test": "value"},
+		}
+
+		server, err := NewFrontendServer(provider)
+		require.NoError(t, err)
+		overrideDir := t.TempDir()
+		server.overrideDir = overrideDir
+
+		cleanPath := "assets/override-deadbeef.js"
+		filePath := filepath.Join(overrideDir, cleanPath)
+		require.NoError(t, os.MkdirAll(filepath.Dir(filePath), 0o755))
+		require.NoError(t, os.WriteFile(filePath, []byte("console.log('override');"), 0o644))
+
+		router := gin.New()
+		router.Use(server.Middleware())
+
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/"+cleanPath, nil)
+		router.ServeHTTP(w, req)
+
+		assert.Equal(t, http.StatusOK, w.Code)
+		assert.Equal(t, "console.log('override');", w.Body.String())
+	})
+}
+
+func TestIsStaticAssetRequest(t *testing.T) {
+	staticPaths := []string{
+		"assets",
+		"assets/",
+		"assets/missing-deadbeef.js",
+		"assets/nested/chunk.mjs",
+		"assets/unknown.custom",
+		"app.js",
+		"chunk.mjs",
+		"app.css",
+		"app.js.map",
+		"module.wasm",
+		"font.woff",
+		"font.woff2",
+		"font.ttf",
+		"font.eot",
+		"logo.svg",
+		"img.png",
+		"img.jpg",
+		"img.jpeg",
+		"img.gif",
+		"img.webp",
+		"favicon.ico",
+		"UPPER.JS",
+		"/assets/leading-slash.js",
+	}
+	for _, p := range staticPaths {
+		assert.True(t, isStaticAssetRequest(p), "expected static asset for %q", p)
+	}
+
+	nonStaticPaths := []string{
+		"",
+		"index.html",
+		"admin/dispatch/overview",
+		"dashboard",
+		"users/123",
+		"models/gpt-5.5",
+		"custom/page-1",
+	}
+	for _, p := range nonStaticPaths {
+		assert.False(t, isStaticAssetRequest(p), "expected non-static SPA route for %q", p)
+	}
 }
 
 func TestEmbeddedFrontendBypassesBareVideoAPIRoutes(t *testing.T) {
@@ -909,7 +1017,7 @@ func TestServeEmbeddedFrontend(t *testing.T) {
 		router := gin.New()
 		router.Use(middleware)
 
-		spaPaths := []string{"/dashboard", "/users/123", "/settings"}
+		spaPaths := []string{"/dashboard", "/users/123", "/settings", "/admin/dispatch/overview"}
 
 		for _, path := range spaPaths {
 			t.Run(path, func(t *testing.T) {
@@ -919,6 +1027,33 @@ func TestServeEmbeddedFrontend(t *testing.T) {
 
 				assert.Equal(t, http.StatusOK, w.Code)
 				assert.Contains(t, w.Header().Get("Content-Type"), "text/html")
+			})
+		}
+	})
+
+	t.Run("returns_404_for_missing_static_assets", func(t *testing.T) {
+		middleware := ServeEmbeddedFrontend()
+
+		router := gin.New()
+		router.Use(middleware)
+
+		missingAssets := []string{
+			"/assets/missing-deadbeef.js",
+			"/assets/missing-deadbeef.css",
+			"/assets",
+			"/assets/",
+			"/missing-bundle.js",
+		}
+
+		for _, assetPath := range missingAssets {
+			t.Run(assetPath, func(t *testing.T) {
+				w := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodGet, assetPath, nil)
+				router.ServeHTTP(w, req)
+
+				assert.Equal(t, http.StatusNotFound, w.Code)
+				assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+				assert.NotContains(t, w.Header().Get("Content-Type"), "text/html")
 			})
 		}
 	})
