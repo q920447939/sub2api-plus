@@ -104,3 +104,15 @@ export function formatBucketRange(iso: string, g: Granularity): string {
   }
   return md
 }
+
+export function formatTTFT(ms: number | null | undefined): string | null {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return null
+  const rounded = Math.round(ms)
+  if (rounded < 1000) return `${rounded}ms`
+  return `${(ms / 1000).toFixed(1)}s`
+}
+
+export function formatCacheRate(rate: number | null | undefined): string | null {
+  if (rate == null || !Number.isFinite(rate) || rate < 0) return null
+  return `${Math.round(rate)}%`
+}

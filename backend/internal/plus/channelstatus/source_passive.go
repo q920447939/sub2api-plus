@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"sort"
 	"time"
 
@@ -233,29 +234,83 @@ func (a *sigAcc) signal() Signal {
 	return sig
 }
 
-// histPercentile 与 V2 一致：按累计计数取分桶上界；返回分位值与样本总数
+// fixedLatencyUpperBounds 与 V2 channelMonitorV2HistogramBoundSQL 保持一致的 17 档固定毫秒桶上界
+var fixedLatencyUpperBounds = []int64{
+	50, 100, 250, 500, 1000, 2000, 3000, 5000, 8000, 10000,
+	15000, 30000, 60000, 120000, 300000, 600000, 2147483647,
+}
+
+var fixedLatencyLowerBounds = func() map[int64]int64 {
+	m := make(map[int64]int64, len(fixedLatencyUpperBounds))
+	for i, u := range fixedLatencyUpperBounds {
+		if i == 0 {
+			m[u] = 0
+		} else {
+			m[u] = fixedLatencyUpperBounds[i-1]
+		}
+	}
+	return m
+}()
+
+// histPercentile 对 V2 17 档固定毫秒直方图做桶内线性插值：L + (U - L) * ((p*N - prev) / C)；
+// 溢出桶 (2147483647) 直接返回 600000；总样本 <= 0 返回 nil, 0。
 func histPercentile(hist map[int64]int64, p float64) (*int64, int64) {
 	var total int64
 	keys := make([]int64, 0, len(hist))
 	for bound, cnt := range hist {
+		if cnt <= 0 {
+			continue
+		}
 		keys = append(keys, bound)
 		total += cnt
 	}
-	if total == 0 {
+	if total <= 0 {
 		return nil, 0
 	}
 	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
-	target := int64(float64(total)*p + 0.999999)
+	target := p * float64(total)
 	var cum int64
-	for _, bound := range keys {
-		cum += hist[bound]
-		if cum >= target {
-			v := bound
-			return &v, total
+	for i, u := range keys {
+		c := hist[u]
+		if c <= 0 {
+			continue
+		}
+		prev := cum
+		cum += c
+		if float64(cum) >= target {
+			l, ok := fixedLatencyLowerBounds[u]
+			if !ok {
+				if i > 0 {
+					l = keys[i-1]
+				} else {
+					l = 0
+				}
+			}
+			if u >= 2147483647 {
+				val := l
+				return &val, total
+			}
+			frac := (target - float64(prev)) / float64(c)
+			if frac < 0 {
+				frac = 0
+			} else if frac > 1 {
+				frac = 1
+			}
+			val := int64(math.Round(float64(l) + float64(u-l)*frac))
+			return &val, total
 		}
 	}
-	v := keys[len(keys)-1]
-	return &v, total
+	last := keys[len(keys)-1]
+	if last >= 2147483647 {
+		if l, ok := fixedLatencyLowerBounds[last]; ok {
+			last = l
+		} else if len(keys) >= 2 {
+			last = keys[len(keys)-2]
+		} else {
+			last = 600000
+		}
+	}
+	return &last, total
 }
 
 func scanRows(rows *sql.Rows, fn func() error) error {

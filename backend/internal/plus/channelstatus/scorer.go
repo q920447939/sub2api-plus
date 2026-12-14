@@ -18,13 +18,32 @@ func (DefaultScorer) Score(s Signal, r Rules) *float64 {
 	errRate := float64(s.Errors) / float64(s.Requests)
 	add(errorRateScore(errRate, r.CriticalErrorRate), r.ErrorWeight)
 
-	if s.TTFTP50Ms != nil && s.TTFTSamples >= r.MinSample {
+	ttftApplied := false
+	if s.TTFTP50Ms != nil && s.TTFTSamples >= r.MinSample && r.TTFTWeight > 0 {
 		add(ttftScore(float64(*s.TTFTP50Ms), float64(r.TargetTTFTMs), float64(r.CriticalTTFTMs)), r.TTFTWeight)
+		ttftApplied = true
 	}
 	if weightSum <= 0 {
 		return nil
 	}
 	v := scoreSum / weightSum
+
+	// R3-2: 低错误率 (< warning_error_rate) 下的深度思考模型保护：
+	// 仅当理想 TTFT (100 分) 下本应处于正常区 (vBest >= UpMin)、但当前慢 TTFT 把总分拉破 UpMin 时才托底至 UpMin，
+	// 避免在自定义高 warning_error_rate 下把错误率本身已不达标的分组抬回正常。
+	vBest := (r.ErrorWeight*errorRateScore(errRate, r.CriticalErrorRate) + r.TTFTWeight*100) / weightSum
+	if ttftApplied && r.ErrorWeight > 0 && r.WarningErrorRate > 0 && errRate < r.WarningErrorRate && vBest >= r.UpMin && v < r.UpMin {
+		v = r.UpMin
+	}
+
+	// R3-4: 接入 warning_error_rate：错误率达到告警线时不得维持绿灯正常 (>= UpMin)。
+	if r.ErrorWeight > 0 && r.WarningErrorRate > 0 && errRate >= r.WarningErrorRate && v >= r.UpMin {
+		capScore := r.UpMin - 1
+		if capScore < r.WarnMin {
+			capScore = (r.UpMin + r.WarnMin) / 2
+		}
+		v = capScore
+	}
 	return &v
 }
 

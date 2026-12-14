@@ -75,8 +75,10 @@ type GroupView struct {
 	// WindowMinutes 当前判定实际使用的时间窗口（样本不足时自动放宽）；0 表示结果来自兜底探测
 	WindowMinutes int `json:"window_minutes"`
 	// Requests 判定窗口内的真实请求数（探测结果为 0）
-	Requests int64    `json:"requests"`
-	History  []Bucket `json:"history"`
+	Requests  int64    `json:"requests"`
+	TTFTP50Ms *int64   `json:"ttft_p50_ms"`
+	CacheRate *float64 `json:"cache_rate"`
+	History   []Bucket `json:"history"`
 }
 
 // PlatformView 用户端一个平台 Tab

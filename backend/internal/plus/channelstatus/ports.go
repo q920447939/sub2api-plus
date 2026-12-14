@@ -71,3 +71,38 @@ type CoverageReader interface {
 	DataThrough(ctx context.Context) (*time.Time, error)
 	CoveredBuckets(ctx context.Context, start, end time.Time, bucket time.Duration) (map[int64]bool, error)
 }
+
+// ModelTokenStats 某分组在指定窗口内按模型聚合的缓存 token 与成功请求统计
+type ModelTokenStats struct {
+	SuccessRequests     int64
+	InputTokens         int64
+	CacheCreationTokens int64
+	CacheReadTokens     int64
+}
+
+func (m ModelTokenStats) EffectiveInputTokens() int64 {
+	return m.InputTokens + m.CacheReadTokens + m.CacheCreationTokens
+}
+
+// GroupCacheWindows 某分组在 1h / 6h / 24h 三个滑动窗口内按模型聚合的 token 统计
+type GroupCacheWindows struct {
+	W1h  map[string]ModelTokenStats
+	W6h  map[string]ModelTokenStats
+	W24h map[string]ModelTokenStats
+}
+
+// CacheRateReader 读取分组在 1h / 6h / 24h 窗口内按模型聚合的缓存统计
+type CacheRateReader interface {
+	FetchGroupCacheWindows(ctx context.Context, groupIDs []int64, now time.Time) (map[int64]GroupCacheWindows, error)
+}
+
+// ExcludedCounts 用户侧排除错误计数（Total 为命中的用户侧错误总数；IgnoredOverlap 为其中同时命中 IgnoredCategories 的重叠数）
+type ExcludedCounts struct {
+	Total          int64
+	IgnoredOverlap int64
+}
+
+// DetailedExcludedCounter 支持按 IgnoredCategories 计算重叠数的排除错误计数器
+type DetailedExcludedCounter interface {
+	CountDetailed(ctx context.Context, groupIDs []int64, start, end time.Time, bucket time.Duration, ignored []string) (map[int64]map[int64]ExcludedCounts, error)
+}

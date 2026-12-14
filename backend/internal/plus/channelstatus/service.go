@@ -5,24 +5,33 @@ package channelstatus
 import (
 	"context"
 	"errors"
+	"log"
+	"math"
 	"sort"
 	"time"
+)
+
+const (
+	minDisplayTTFTSamples   int64 = 10
+	minCacheEffectiveTokens int64 = 10000
+	minCacheableRequests    int64 = 10
 )
 
 var ErrDisabled = errors.New("channelstatus: disabled")
 
 // Deps 依赖注入
 type Deps struct {
-	Config     ConfigStore
-	Catalog    GroupCatalog
-	Source     SignalSource   // 被动信号（通常是 CachedSource 包装的 PassiveSource）
-	Coverage   CoverageReader // 可选：聚合数据覆盖到的时间点
-	Scorer     Scorer         // 为 nil 时用 DefaultScorer
-	Classifier Classifier     // 为 nil 时用 ThresholdClassifier
-	Fallback   FallbackJudge  // 可选：被动样本不足时的兜底判定
-	Location   *time.Location
-	Now        func() time.Time
-	OnSaved    func() // 配置保存后的回调（如清空缓存）
+	Config      ConfigStore
+	Catalog     GroupCatalog
+	Source      SignalSource   // 被动信号（通常是 CachedSource 包装的 PassiveSource）
+	CacheReader CacheRateReader // 可选：分组缓存率统计
+	Coverage    CoverageReader // 可选：聚合数据覆盖到的时间点
+	Scorer      Scorer         // 为 nil 时用 DefaultScorer
+	Classifier  Classifier     // 为 nil 时用 ThresholdClassifier
+	Fallback    FallbackJudge  // 可选：被动样本不足时的兜底判定
+	Location    *time.Location
+	Now         func() time.Time
+	OnSaved     func() // 配置保存后的回调（如清空缓存）
 }
 
 type Service struct{ d Deps }
@@ -130,6 +139,27 @@ func (s *Service) Snapshot(ctx context.Context, granularity string) (*Snapshot, 
 	if err != nil {
 		return nil, err
 	}
+	ttftByGroup, err := s.resolveDisplayTTFT(ctx, cfg, current, now)
+	if err != nil {
+		return nil, err
+	}
+	var cacheWindows map[int64]GroupCacheWindows
+	if s.d.CacheReader != nil {
+		var cacheIDs []int64
+		for _, id := range ids {
+			if current[id].windowMinutes > 0 {
+				cacheIDs = append(cacheIDs, id)
+			}
+		}
+		if len(cacheIDs) > 0 {
+			cw, cerr := s.d.CacheReader.FetchGroupCacheWindows(ctx, cacheIDs, now)
+			if cerr != nil {
+				log.Printf("[plus.channelstatus] load cache rate: %v", cerr)
+			} else {
+				cacheWindows = cw
+			}
+		}
+	}
 
 	historyRules := cfg.Rules.ForHistory()
 	for _, r := range rows {
@@ -147,6 +177,12 @@ func (s *Service) Snapshot(ctx context.Context, granularity string) (*Snapshot, 
 		if v, ok := current[gv.GroupID]; ok {
 			gv.Status, gv.Score = v.status, roundScore(v.score)
 			gv.WindowMinutes, gv.Requests = v.windowMinutes, v.requests
+			if v.windowMinutes > 0 {
+				gv.TTFTP50Ms = ttftByGroup[gv.GroupID]
+				if cw, hasCW := cacheWindows[gv.GroupID]; hasCW {
+					gv.CacheRate = ComputeGroupCacheRateForWindow(cw, v.windowMinutes)
+				}
+			}
 		}
 		hist := history[gv.GroupID]
 		for i := 0; i < tl.Count; i++ {
@@ -210,6 +246,7 @@ type currentResult struct {
 	score         *float64
 	windowMinutes int // 0 表示来自兜底探测
 	requests      int64
+	signal        Signal
 }
 
 // verdictWindows 当前状态的候选窗口：先按配置，样本不足再逐级放宽，
@@ -256,6 +293,7 @@ func (s *Service) currentVerdicts(ctx context.Context, cfg Config, ids []int64, 
 					score:         score,
 					windowMinutes: minutes,
 					requests:      sig.Requests,
+					signal:        sig,
 				}
 				delete(pending, id)
 			}
@@ -271,6 +309,119 @@ func (s *Service) currentVerdicts(ctx context.Context, cfg Config, ids []int64, 
 		}
 	}
 	return out, nil
+}
+
+// resolveDisplayTTFT 为展示层首字耗时执行自适应窗口顺延（默认 15m -> 1h -> 6h -> 24h，样本 >= 10）；
+// 兜底探测（windowMinutes == 0）或顺延至 24h 仍不足样本时返回 nil。
+func (s *Service) resolveDisplayTTFT(ctx context.Context, cfg Config, current map[int64]currentResult, now time.Time) (map[int64]*int64, error) {
+	out := make(map[int64]*int64, len(current))
+	need := map[int64]int{}
+	for id, res := range current {
+		if res.windowMinutes <= 0 {
+			continue
+		}
+		if res.signal.TTFTP50Ms != nil && res.signal.TTFTSamples >= minDisplayTTFTSamples {
+			out[id] = res.signal.TTFTP50Ms
+			continue
+		}
+		need[id] = res.windowMinutes
+	}
+	if len(need) == 0 {
+		return out, nil
+	}
+	for _, minutes := range verdictWindows(cfg.JudgeWindowMinutes) {
+		if len(need) == 0 {
+			break
+		}
+		var batchIDs []int64
+		for id, curWin := range need {
+			if minutes > curWin {
+				batchIDs = append(batchIDs, id)
+			}
+		}
+		if len(batchIDs) == 0 {
+			continue
+		}
+		sort.Slice(batchIDs, func(i, j int) bool { return batchIDs[i] < batchIDs[j] })
+		window := time.Duration(minutes) * time.Minute
+		start := now.Add(-window)
+		sigs, err := s.d.Source.Fetch(ctx, batchIDs, start, now, window)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range batchIDs {
+			sig := sigs[id][start.Unix()]
+			if sig.TTFTP50Ms != nil && sig.TTFTSamples >= minDisplayTTFTSamples {
+				out[id] = sig.TTFTP50Ms
+				delete(need, id)
+			}
+		}
+	}
+	return out, nil
+}
+
+// ComputeGroupCacheRate 计算分组展示缓存命中率（默认起步窗口 1h）。
+func ComputeGroupCacheRate(w GroupCacheWindows) *float64 {
+	return ComputeGroupCacheRateForWindow(w, 60)
+}
+
+// ComputeGroupCacheRateForWindow 计算分组展示缓存命中率：
+//   - 窗口下限对齐当前健康分判定窗口 max(1h, minWindowMinutes)，按 1h -> 6h -> 24h 顺延；
+//   - 排除当前与 24h 基线中 cache_read_tokens 均为 0 的不可缓存模型；
+//   - 要求有效输入 token >= 10,000，且（当数据源带有请求计数时）可缓存模型成功请求数 >= 10，
+//     防止单笔大上下文首轮冷启动建缓存请求（cache_creation > 10k, cache_read = 0）在低频时段击穿 token 门槛误显 0%。
+func ComputeGroupCacheRateForWindow(w GroupCacheWindows, minWindowMinutes int) *float64 {
+	if minWindowMinutes < 60 {
+		minWindowMinutes = 60
+	}
+	hasReqCounts := groupCacheHasRequests(w)
+	type candidate struct {
+		minutes int
+		stats   map[string]ModelTokenStats
+	}
+	candidates := []candidate{
+		{minutes: 60, stats: w.W1h},
+		{minutes: 360, stats: w.W6h},
+		{minutes: 1440, stats: w.W24h},
+	}
+	for _, cand := range candidates {
+		if cand.minutes < minWindowMinutes {
+			continue
+		}
+		var validRead, validTotal, validReqs int64
+		for m, curStats := range cand.stats {
+			if m == "" {
+				continue
+			}
+			baseStats := w.W24h[m]
+			if curStats.CacheReadTokens == 0 && baseStats.CacheReadTokens == 0 {
+				continue
+			}
+			validRead += curStats.CacheReadTokens
+			validTotal += curStats.EffectiveInputTokens()
+			validReqs += curStats.SuccessRequests
+		}
+		if validTotal < minCacheEffectiveTokens {
+			continue
+		}
+		if hasReqCounts && validReqs < minCacheableRequests {
+			continue
+		}
+		pct := math.Round(float64(validRead)*1000/float64(validTotal)) / 10
+		return &pct
+	}
+	return nil
+}
+
+func groupCacheHasRequests(w GroupCacheWindows) bool {
+	for _, m := range []map[string]ModelTokenStats{w.W1h, w.W6h, w.W24h} {
+		for _, st := range m {
+			if st.SuccessRequests > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func pendingIDs(pending map[int64]bool) []int64 {

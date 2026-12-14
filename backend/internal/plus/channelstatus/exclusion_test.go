@@ -64,6 +64,46 @@ func TestSubtractExcluded_Clamps(t *testing.T) {
 	}
 }
 
+type fixedDetailedCounter struct {
+	data map[int64]map[int64]ExcludedCounts
+}
+
+func (f fixedDetailedCounter) Count(context.Context, []int64, time.Time, time.Time, time.Duration) (map[int64]map[int64]int64, error) {
+	return nil, nil
+}
+
+func (f fixedDetailedCounter) CountDetailed(_ context.Context, _ []int64, _, _ time.Time, _ time.Duration, _ []string) (map[int64]map[int64]ExcludedCounts, error) {
+	return f.data, nil
+}
+
+func TestExclusionSource_WithIgnoredAvoidsDoubleDeduction(t *testing.T) {
+	// 原始请求 100，原始错误 30；其中 PassiveSource 已扣除 IgnoredCategories=content_policy 的 10 次 -> E_after_ignored = 20；
+	// 用户侧错误共 15 次（10 次 content_policy 重叠 + 5 次 quota_or_balance）。
+	// 正确结果：Requests = 100 - 15 = 85；Errors = 20 - (15 - 10) = 15（而不是 20 - 15 = 5）。
+	src := fixedSource{11: {0: {Requests: 100, Errors: 20}}}
+	dc := fixedDetailedCounter{data: map[int64]map[int64]ExcludedCounts{
+		11: {0: {Total: 15, IgnoredOverlap: 10}},
+	}}
+	ex := NewExclusionSource(src, dc, func(context.Context) bool { return true }).
+		WithIgnored(func(context.Context) []string { return []string{"content_policy"} })
+	got, err := ex.Fetch(context.Background(), []int64{11}, time.Time{}, time.Time{}, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := got[11][0]; s.Requests != 85 || s.Errors != 15 {
+		t.Fatalf("want 85/15 (zero double-deduction), got %+v", s)
+	}
+}
+
+func TestSubtractExcludedCounts_ClampsOverlap(t *testing.T) {
+	if s := subtractExcludedCounts(Signal{Requests: 20, Errors: 10}, ExcludedCounts{Total: 5, IgnoredOverlap: 99}); s.Requests != 15 || s.Errors != 10 {
+		t.Fatalf("overlap > total should clamp to total: %+v", s)
+	}
+	if s := subtractExcludedCounts(Signal{Requests: 20, Errors: 10}, ExcludedCounts{Total: 5, IgnoredOverlap: -3}); s.Requests != 15 || s.Errors != 5 {
+		t.Fatalf("negative overlap should clamp to 0: %+v", s)
+	}
+}
+
 func TestRules_NullIgnoredCategoriesBecomesEmptyArray(t *testing.T) {
 	cfg := DefaultConfig()
 	if err := json.Unmarshal([]byte(`{"rules":{"ignored_error_categories":null}}`), &cfg); err != nil {

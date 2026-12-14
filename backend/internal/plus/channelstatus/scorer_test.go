@@ -97,3 +97,50 @@ func TestClassifier(t *testing.T) {
 		}
 	}
 }
+
+func TestScorer_R3_DeepThinkingProtectedAtLowErrorRate(t *testing.T) {
+	r := DefaultRules()
+	// 0% 错误率 + 15s TTFT（深度思考模型）：原始分 75，应受保护托底至 UpMin=80 (StatusUp)
+	s := (DefaultScorer{}).Score(Signal{Requests: 100, Errors: 0, TTFTP50Ms: i64(15000), TTFTSamples: 100}, r)
+	if s == nil || !approx(*s, r.UpMin) {
+		t.Fatalf("0%% err + slow TTFT want %v, got %v", r.UpMin, s)
+	}
+	if got := (ThresholdClassifier{}).Classify(s, r); got != StatusUp {
+		t.Fatalf("want StatusUp, got %s", got)
+	}
+
+	// 2% (< warning_error_rate 5%) + 15s TTFT：vBest = 0.75*90 + 0.25*100 = 92.5 >= 80，应托底至 80
+	s2 := (DefaultScorer{}).Score(Signal{Requests: 100, Errors: 2, TTFTP50Ms: i64(15000), TTFTSamples: 100}, r)
+	if s2 == nil || !approx(*s2, r.UpMin) {
+		t.Fatalf("2%% err + slow TTFT want %v, got %v", r.UpMin, s2)
+	}
+
+	// 自定义高 warning_error_rate=0.10 时，错误率 8% 本身 vBest=0.75*60+25=70 < 80，不应被抬回 UpMin
+	rHigh := r
+	rHigh.WarningErrorRate = 0.10
+	s3 := (DefaultScorer{}).Score(Signal{Requests: 100, Errors: 8, TTFTP50Ms: i64(15000), TTFTSamples: 100}, rHigh)
+	if s3 == nil || *s3 >= rHigh.UpMin {
+		t.Fatalf("vBest < UpMin 不应被抬回正常, got %v", s3)
+	}
+}
+
+func TestScorer_R3_WarningErrorRateCapsBelowUpMin(t *testing.T) {
+	r := DefaultRules()
+	// 错误率恰好 5% (== WarningErrorRate) + 快 TTFT (1000ms)：原始分 81.25，应压到 < UpMin (79.0 -> StatusWarn)
+	s := (DefaultScorer{}).Score(Signal{Requests: 100, Errors: 5, TTFTP50Ms: i64(1000), TTFTSamples: 100}, r)
+	if s == nil || *s >= r.UpMin || !approx(*s, 79) {
+		t.Fatalf("want 79 (< UpMin), got %v", s)
+	}
+	if got := (ThresholdClassifier{}).Classify(s, r); got != StatusWarn {
+		t.Fatalf("want StatusWarn, got %s", got)
+	}
+
+	// 若 UpMin-1 < WarnMin（如 UpMin=50, WarnMin=49.5），应落到 (UpMin+WarnMin)/2 仍在降级区间
+	rTight := r
+	rTight.UpMin = 50
+	rTight.WarnMin = 49.5
+	sTight := (DefaultScorer{}).Score(Signal{Requests: 100, Errors: 5, TTFTP50Ms: i64(1000), TTFTSamples: 100}, rTight)
+	if sTight == nil || *sTight < rTight.WarnMin || *sTight >= rTight.UpMin {
+		t.Fatalf("tight thresholds want in [WarnMin, UpMin), got %v", sTight)
+	}
+}

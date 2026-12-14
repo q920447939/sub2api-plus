@@ -4,6 +4,7 @@ package channelstatus
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -232,9 +233,26 @@ func TestCachedSource_HitsAndInvalidates(t *testing.T) {
 }
 
 func TestHistPercentile(t *testing.T) {
+	// 稀疏桶 {1000:3, 3000:3, 5000:4}: N=10, 0.5*N=5, 落在 U=3000 (固定 L=2000), prev=3, C=3 -> 2000 + 1000*(2/3) = 2667
 	p, n := histPercentile(map[int64]int64{1000: 3, 3000: 3, 5000: 4}, 0.5)
-	if p == nil || *p != 3000 || n != 10 {
-		t.Fatalf("p50 want 3000/10, got %v/%d", p, n)
+	if p == nil || *p != 2667 || n != 10 {
+		t.Fatalf("sparse p50 want 2667/10, got %v/%d", p, n)
+	}
+	// 首桶 [0, 50]
+	if p, n := histPercentile(map[int64]int64{50: 10}, 0.5); p == nil || *p != 25 || n != 10 {
+		t.Fatalf("first bucket want 25/10, got %v/%d", p, n)
+	}
+	// prev == 0.5*N 边界: 落在 U=1000 (L=500), frac=1.0 -> 1000
+	if p, n := histPercentile(map[int64]int64{1000: 5, 3000: 5}, 0.5); p == nil || *p != 1000 || n != 10 {
+		t.Fatalf("exact boundary want 1000/10, got %v/%d", p, n)
+	}
+	// C == 0 桶应安全跳过
+	if p, n := histPercentile(map[int64]int64{1000: 0, 3000: 10}, 0.5); p == nil || *p != 2500 || n != 10 {
+		t.Fatalf("zero count bucket want 2500/10, got %v/%d", p, n)
+	}
+	// 溢出桶 2147483647 应返回 600000，避免线性插值到 ~12 天
+	if p, n := histPercentile(map[int64]int64{1000: 3, 2147483647: 7}, 0.5); p == nil || *p != 600000 || n != 10 {
+		t.Fatalf("overflow bucket want 600000/10, got %v/%d", p, n)
 	}
 	if p, n := histPercentile(nil, 0.5); p != nil || n != 0 {
 		t.Fatal("空直方图应返回 nil")
@@ -427,5 +445,244 @@ func TestVerdictWindows(t *testing.T) {
 	}
 	if got := verdictWindows(60); len(got) != 3 || got[0] != 60 {
 		t.Fatalf("1 小时起点应去重: %v", got)
+	}
+}
+
+type multiGroupWindowSource struct {
+	byMin map[int]map[int64]Signal
+}
+
+func (m *multiGroupWindowSource) Fetch(_ context.Context, ids []int64, start, _ time.Time, bucket time.Duration) (map[int64]map[int64]Signal, error) {
+	out := map[int64]map[int64]Signal{}
+	mins := int(bucket / time.Minute)
+	src := m.byMin[mins]
+	for _, id := range ids {
+		if sig, ok := src[id]; ok {
+			out[id] = map[int64]Signal{start.Unix(): sig}
+		}
+	}
+	return out, nil
+}
+
+type fakeCacheReader struct {
+	data  map[int64]GroupCacheWindows
+	err   error
+	calls int32
+}
+
+func (f *fakeCacheReader) FetchGroupCacheWindows(_ context.Context, _ []int64, _ time.Time) (map[int64]GroupCacheWindows, error) {
+	atomic.AddInt32(&f.calls, 1)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.data, nil
+}
+
+func TestSnapshot_DisplayTTFTAdaptiveFallbackAndProbeNil(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.JudgeWindowMinutes = 15
+	cfg.AutoShowNewGroups = true
+	p450 := int64(450)
+	p1200 := int64(1200)
+	p2000 := int64(2000)
+
+	// 分组 1: 15m 已有 50 次请求但仅 3 条 TTFT 样本，顺延至 6h 达到 12 条样本 (1200ms)；
+	//        同时 15m 的健康分不应因为顺延 6h TTFT 而变化。
+	// 分组 2: 被动样本不足，走兜底探测 (WindowMinutes=0) -> TTFT 与 CacheRate 均应为 nil。
+	// 分组 3: 即使到 24h TTFT 样本仍 < 10 -> TTFTP50Ms 应为 nil。
+	src := &multiGroupWindowSource{
+		byMin: map[int]map[int64]Signal{
+			15: {
+				1: {Requests: 60, Errors: 0, TTFTP50Ms: &p450, TTFTSamples: 3},
+				3: {Requests: 60, Errors: 0, TTFTP50Ms: &p2000, TTFTSamples: 2},
+			},
+			60: {
+				1: {Requests: 80, Errors: 0, TTFTP50Ms: &p450, TTFTSamples: 9},
+				3: {Requests: 80, Errors: 0, TTFTP50Ms: &p2000, TTFTSamples: 5},
+			},
+			360: {
+				1: {Requests: 120, Errors: 0, TTFTP50Ms: &p1200, TTFTSamples: 12},
+				3: {Requests: 120, Errors: 0, TTFTP50Ms: &p2000, TTFTSamples: 8},
+			},
+			1440: {
+				3: {Requests: 200, Errors: 0, TTFTP50Ms: &p2000, TTFTSamples: 9},
+			},
+		},
+	}
+	cacheReader := &fakeCacheReader{
+		data: map[int64]GroupCacheWindows{
+			1: {
+				W1h: map[string]ModelTokenStats{
+					"claude-sonnet": {InputTokens: 2000, CacheReadTokens: 8000},
+				},
+				W24h: map[string]ModelTokenStats{
+					"claude-sonnet": {InputTokens: 2000, CacheReadTokens: 8000},
+				},
+			},
+			2: {
+				W1h: map[string]ModelTokenStats{
+					"claude-sonnet": {InputTokens: 2000, CacheReadTokens: 8000},
+				},
+				W24h: map[string]ModelTokenStats{
+					"claude-sonnet": {InputTokens: 2000, CacheReadTokens: 8000},
+				},
+			},
+		},
+	}
+	svc := NewService(Deps{
+		Config: &fakeStore{cfg: cfg, ver: 1},
+		Catalog: fakeCatalog{
+			{ID: 1, Name: "Claude Max", Platform: "anthropic"},
+			{ID: 2, Name: "Claude 特惠", Platform: "anthropic"},
+			{ID: 3, Name: "GPT", Platform: "openai"},
+		},
+		Source:      src,
+		CacheReader: cacheReader,
+		Fallback:    &fakeJudge{},
+		Location:    time.UTC,
+		Now:         func() time.Time { return testNow },
+	})
+	snap, err := svc.Snapshot(context.Background(), "hour")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g1 := snap.Platforms[0].Groups[0]
+	g2 := snap.Platforms[0].Groups[1]
+	g3 := snap.Platforms[1].Groups[0]
+
+	if g1.WindowMinutes != 15 || g1.Score == nil || *g1.Score != 100 {
+		t.Fatalf("g1 健康分不应受 6h TTFT 影响: %+v", g1)
+	}
+	if g1.TTFTP50Ms == nil || *g1.TTFTP50Ms != 1200 {
+		t.Fatalf("g1 TTFT 应顺延至 6h 的 1200ms, got %v", g1.TTFTP50Ms)
+	}
+	if g1.CacheRate == nil || *g1.CacheRate != 80.0 {
+		t.Fatalf("g1 缓存率应为 80.0%%, got %v", g1.CacheRate)
+	}
+	if g2.WindowMinutes != 0 || g2.TTFTP50Ms != nil || g2.CacheRate != nil {
+		t.Fatalf("g2 兜底探测结果不应展示 TTFT/缓存率: %+v", g2)
+	}
+	if g3.TTFTP50Ms != nil {
+		t.Fatalf("g3 24h 仍不足 10 样本应为 nil, got %v", *g3.TTFTP50Ms)
+	}
+}
+
+func TestSnapshot_SkipsCacheReaderWhenAllProbeAndDegradesOnError(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.AutoShowNewGroups = true
+
+	// 全为兜底探测时应跳过 CacheReader
+	cr := &fakeCacheReader{}
+	svcProbeOnly := NewService(Deps{
+		Config:      &fakeStore{cfg: cfg, ver: 1},
+		Catalog:     fakeCatalog{{ID: 2, Name: "Claude 特惠", Platform: "anthropic"}},
+		Source:      &fakeSource{},
+		CacheReader: cr,
+		Fallback:    &fakeJudge{},
+		Location:    time.UTC,
+		Now:         func() time.Time { return testNow },
+	})
+	if _, err := svcProbeOnly.Snapshot(context.Background(), "hour"); err != nil {
+		t.Fatal(err)
+	}
+	if cr.calls != 0 {
+		t.Fatalf("全兜底探测时不应调用 CacheReader, got %d", cr.calls)
+	}
+
+	// CacheReader 报错时降级为 CacheRate=nil，不阻塞快照
+	crErr := &fakeCacheReader{err: errors.New("db down")}
+	svcErr := NewService(Deps{
+		Config:      &fakeStore{cfg: cfg, ver: 1},
+		Catalog:     fakeCatalog{{ID: 1, Name: "Claude Max", Platform: "anthropic"}},
+		Source:      &fakeSource{cur: map[int64]Signal{1: {Requests: 100}}},
+		CacheReader: crErr,
+		Location:    time.UTC,
+		Now:         func() time.Time { return testNow },
+	})
+	snap, err := svcErr.Snapshot(context.Background(), "hour")
+	if err != nil {
+		t.Fatalf("CacheReader 报错应降级而非失败: %v", err)
+	}
+	if snap.Platforms[0].Groups[0].CacheRate != nil {
+		t.Fatalf("降级后 CacheRate 应为 nil, got %v", *snap.Platforms[0].Groups[0].CacheRate)
+	}
+}
+
+func TestComputeGroupCacheRate(t *testing.T) {
+	// 1. 剔除 24h 和当前窗口 cache_read 均为 0 的不可缓存模型，只按可缓存模型加权
+	got := ComputeGroupCacheRate(GroupCacheWindows{
+		W1h: map[string]ModelTokenStats{
+			"gpt-5":         {InputTokens: 50000, CacheReadTokens: 0},
+			"claude-sonnet": {InputTokens: 2000, CacheCreationTokens: 1000, CacheReadTokens: 7000},
+		},
+		W24h: map[string]ModelTokenStats{
+			"gpt-5":         {InputTokens: 200000, CacheReadTokens: 0},
+			"claude-sonnet": {InputTokens: 20000, CacheCreationTokens: 10000, CacheReadTokens: 70000},
+		},
+	})
+	if got == nil || *got != 70.0 {
+		t.Fatalf("want 70.0, got %v", got)
+	}
+
+	// 2. 1h 有效 token 不足 10,000 时顺延到 6h -> 24h
+	got = ComputeGroupCacheRate(GroupCacheWindows{
+		W1h: map[string]ModelTokenStats{
+			"claude-sonnet": {InputTokens: 1000, CacheReadTokens: 1000}, // 2000 < 10000
+		},
+		W6h: map[string]ModelTokenStats{
+			"claude-sonnet": {InputTokens: 5000, CacheReadTokens: 4000}, // 9000 < 10000
+		},
+		W24h: map[string]ModelTokenStats{
+			"claude-sonnet": {InputTokens: 10000, CacheReadTokens: 10000}, // 20000 >= 10000 -> 50%
+		},
+	})
+	if got == nil || *got != 50.0 {
+		t.Fatalf("fallback to 24h want 50.0, got %v", got)
+	}
+
+	// 3. 真实掉零 (24h 有命中，当前 >= 10,000 且 cache_read=0) 必须返回 0.0 而非 nil
+	got = ComputeGroupCacheRate(GroupCacheWindows{
+		W1h: map[string]ModelTokenStats{
+			"claude-sonnet": {InputTokens: 12000, CacheReadTokens: 0},
+		},
+		W24h: map[string]ModelTokenStats{
+			"claude-sonnet": {InputTokens: 50000, CacheReadTokens: 10000},
+		},
+	})
+	if got == nil || *got != 0.0 {
+		t.Fatalf("real 0%% drop want 0.0, got %v", got)
+	}
+
+	// 4. 全为不可缓存模型应返回 nil 而非 0%
+	got = ComputeGroupCacheRate(GroupCacheWindows{
+		W1h: map[string]ModelTokenStats{
+			"gpt-5": {InputTokens: 50000, CacheReadTokens: 0},
+		},
+		W24h: map[string]ModelTokenStats{
+			"gpt-5": {InputTokens: 500000, CacheReadTokens: 0},
+		},
+	})
+	if got != nil {
+		t.Fatalf("uncacheable only want nil, got %v", *got)
+	}
+}
+
+func TestCachedCacheRateReader_HitsAndInvalidates(t *testing.T) {
+	inner := &fakeCacheReader{
+		data: map[int64]GroupCacheWindows{1: {}},
+	}
+	c := NewCachedCacheRateReader(inner, time.Minute)
+	ctx := context.Background()
+	_, _ = c.FetchGroupCacheWindows(ctx, []int64{2, 1}, testNow)
+	_, _ = c.FetchGroupCacheWindows(ctx, []int64{1, 2}, testNow)
+	if inner.calls != 1 {
+		t.Fatalf("应命中缓存只查 1 次, got %d", inner.calls)
+	}
+	c.Invalidate()
+	_, _ = c.FetchGroupCacheWindows(ctx, []int64{1, 2}, testNow)
+	if inner.calls != 2 {
+		t.Fatalf("失效后应重新查询, got %d", inner.calls)
 	}
 }

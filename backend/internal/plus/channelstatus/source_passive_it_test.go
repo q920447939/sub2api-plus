@@ -89,11 +89,41 @@ func TestPassiveSource_CurrentWindow1m(t *testing.T) {
 	if s.Requests != 100 || s.Errors != 6 {
 		t.Fatalf("请求 100 / 有效错误 10-4=6, got %+v", s)
 	}
-	if s.TTFTP50Ms == nil || *s.TTFTP50Ms != 5000 || s.TTFTSamples != 90 {
-		t.Fatalf("只用 user_id=0 的 ttft 直方图，p50=5000/90, got %v/%d", s.TTFTP50Ms, s.TTFTSamples)
+	if s.TTFTP50Ms == nil || *s.TTFTP50Ms != 3500 || s.TTFTSamples != 90 {
+		t.Fatalf("只用 user_id=0 的 ttft 直方图插值，p50=3500/90, got %v/%d", s.TTFTP50Ms, s.TTFTSamples)
 	}
 	if got[8][start.Unix()].Requests != 5 {
 		t.Fatalf("分组 8 应有 5 次请求: %+v", got[8])
+	}
+}
+
+func TestDBCacheRateReader_1mAndRollupFallback(t *testing.T) {
+	db := openTempDB(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 4, 10, 30, 0, 0, time.UTC)
+
+	// 分组 7 有 1m 行；分组 8 没有 1m 行，应回退到 3600s rollup 表
+	mustExec(t, db, `INSERT INTO channel_monitor_v2_metrics_1m VALUES
+		($1, 'anthropic', 7, 'claude-sonnet', 10, 0, 2000, 1000, 7000),
+		($1, 'openai',    7, 'gpt-5',         10, 0, 50000, 0, 0),
+		($2, 'anthropic', 7, 'claude-sonnet', 20, 0, 10000, 0, 10000)`,
+		now.Add(-10*time.Minute), now.Add(-12*time.Hour))
+	mustExec(t, db, `INSERT INTO channel_monitor_v2_metrics_rollup VALUES
+		($1, 3600, 'anthropic', 8, 'claude-opus', 30, 0, 6000, 0, 14000)`,
+		now.Truncate(time.Hour))
+
+	reader := NewDBCacheRateReader(db)
+	got, err := reader.FetchGroupCacheWindows(ctx, []int64{7, 8}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r7 := ComputeGroupCacheRate(got[7])
+	if r7 == nil || *r7 != 70.0 {
+		t.Fatalf("group 7 cache rate want 70.0, got %v", r7)
+	}
+	r8 := ComputeGroupCacheRate(got[8])
+	if r8 == nil || *r8 != 70.0 {
+		t.Fatalf("group 8 rollup fallback cache rate want 70.0, got %v", r8)
 	}
 }
 

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ChannelStatusView from '../ChannelStatusView.vue'
 import type { Snapshot } from '../api'
+import { formatCacheRate, formatTTFT } from '../status'
 
 const getSnapshot = vi.fn()
 // 用普通函数转发：失败场景直接返回 rejected promise，不经过 vi.fn 的结果追踪
@@ -29,14 +30,14 @@ const snap: Snapshot = {
       platform: 'anthropic',
       name: 'Claude',
       groups: [
-        { group_id: 1, name: 'Claude Max', subtitle: '官方直连', rate_multiplier: 1.4, status: 'up', score: 97, window_minutes: 15, requests: 120, history: [bucket('up'), bucket('unknown', 'low_sample', 3)] },
-        { group_id: 2, name: LONG_NAME, subtitle: '', rate_multiplier: 1, status: 'unknown', score: null, window_minutes: 0, requests: 0, history: [bucket('unknown'), bucket('unknown')] }
+        { group_id: 1, name: 'Claude Max', subtitle: '官方直连', rate_multiplier: 1.4, status: 'up', score: 97, window_minutes: 15, requests: 120, ttft_p50_ms: 2667, cache_rate: 78.4, history: [bucket('up'), bucket('unknown', 'low_sample', 3)] },
+        { group_id: 2, name: LONG_NAME, subtitle: '', rate_multiplier: 1, status: 'unknown', score: null, window_minutes: 0, requests: 0, ttft_p50_ms: null, cache_rate: null, history: [bucket('unknown'), bucket('unknown')] }
       ]
     },
     {
       platform: 'openai',
       name: 'OpenAI',
-      groups: [{ group_id: 3, name: 'GPT', subtitle: '', rate_multiplier: 0.08, status: 'down', score: 12, window_minutes: 60, requests: 88, history: [bucket('up'), bucket('up')] }]
+      groups: [{ group_id: 3, name: 'GPT', subtitle: '', rate_multiplier: 0.08, status: 'down', score: 12, window_minutes: 60, requests: 88, ttft_p50_ms: 620, cache_rate: null, history: [bucket('up'), bucket('up')] }]
     }
   ]
 }
@@ -173,5 +174,47 @@ describe('ChannelStatusView', () => {
     await flushPromises()
     expect(w.text()).toContain('渠道状态暂未开放')
     w.unmount()
+  })
+
+  it('首字耗时与缓存率按规则展示与隐藏', async () => {
+    getSnapshot.mockResolvedValue(snap)
+    const w = mountView()
+    await flushPromises()
+
+    const rows = w.findAll('[data-testid="cs-group-row"]')
+    expect(rows[0].find('[data-testid="cs-group-metrics"]').text()).toBe('首字 2.7s·缓存 78%')
+    expect(rows[1].find('[data-testid="cs-group-metrics"]').exists()).toBe(false)
+
+    await w.findAll('[data-testid="cs-tabs"] button')[1].trigger('click')
+    const openaiRow = w.find('[data-testid="cs-group-row"]')
+    expect(openaiRow.find('[data-testid="cs-group-ttft"]').text()).toBe('首字 620ms')
+    expect(openaiRow.find('[data-testid="cs-group-cache"]').exists()).toBe(false)
+    w.unmount()
+  })
+})
+
+describe('channelstatus formatters', () => {
+  it('formatTTFT handles boundaries and null/invalid inputs', () => {
+    expect(formatTTFT(null)).toBeNull()
+    expect(formatTTFT(undefined)).toBeNull()
+    expect(formatTTFT(-1)).toBeNull()
+    expect(formatTTFT(Number.NaN)).toBeNull()
+    expect(formatTTFT(0)).toBe('0ms')
+    expect(formatTTFT(450)).toBe('450ms')
+    expect(formatTTFT(999)).toBe('999ms')
+    expect(formatTTFT(999.6)).toBe('1.0s')
+    expect(formatTTFT(1000)).toBe('1.0s')
+    expect(formatTTFT(2667)).toBe('2.7s')
+  })
+
+  it('formatCacheRate handles rounding, 0%, and null/invalid inputs', () => {
+    expect(formatCacheRate(null)).toBeNull()
+    expect(formatCacheRate(undefined)).toBeNull()
+    expect(formatCacheRate(-0.1)).toBeNull()
+    expect(formatCacheRate(Number.POSITIVE_INFINITY)).toBeNull()
+    expect(formatCacheRate(0)).toBe('0%')
+    expect(formatCacheRate(78.4)).toBe('78%')
+    expect(formatCacheRate(78.6)).toBe('79%')
+    expect(formatCacheRate(100)).toBe('100%')
   })
 })

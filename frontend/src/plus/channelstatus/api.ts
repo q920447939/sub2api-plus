@@ -27,6 +27,8 @@ export interface GroupView {
   window_minutes: number
   // 判定窗口内的真实请求数（探测结果为 0）
   requests: number
+  ttft_p50_ms: number | null
+  cache_rate: number | null
   history: HistoryBucket[]
 }
 
