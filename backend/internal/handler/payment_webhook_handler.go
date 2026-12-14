@@ -67,6 +67,11 @@ func (h *PaymentWebhookHandler) AirwallexWebhook(c *gin.Context) {
 	h.handleNotify(c, payment.TypeAirwallex)
 }
 
+// BepusdtWebhook handles BEpusdt payment notifications. // [plus]
+func (h *PaymentWebhookHandler) BepusdtWebhook(c *gin.Context) { // [plus]
+	h.handleNotify(c, payment.TypeBepusdt) // [plus]
+} // [plus]
+
 // handleNotify is the shared logic for all provider webhook handlers.
 func (h *PaymentWebhookHandler) handleNotify(c *gin.Context, providerKey string) {
 	var rawBody string
@@ -172,6 +177,8 @@ func extractOutTradeNo(rawBody, providerKey string) string {
 		if err := json.Unmarshal([]byte(rawBody), &payload); err == nil {
 			return strings.TrimSpace(payload.Data.Object.MerchantOrderID)
 		}
+	case payment.TypeBepusdt: // [plus]
+		return extractBepusdtOutTradeNo(rawBody) // [plus]
 	}
 	// For other providers (Stripe, Alipay direct, WxPay direct), the registry
 	// typically has only one instance, so no instance lookup is needed.
@@ -221,6 +228,8 @@ func writeSuccessResponse(c *gin.Context, providerKey string) {
 		c.JSON(http.StatusOK, wxpaySuccessResponse{Code: wxpaySuccessCode, Message: wxpaySuccessMessage})
 	case payment.TypeStripe, payment.TypeAirwallex:
 		c.String(http.StatusOK, "")
+	case payment.TypeBepusdt: // [plus]
+		c.String(http.StatusOK, "ok") // [plus]
 	default:
 		c.String(http.StatusOK, "success")
 	}

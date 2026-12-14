@@ -95,7 +95,28 @@ services:
       timeout: 3s
       retries: 10
 
+  # ---------------------------------------------------------------------------
+  # [plus] BEpusdt USDT/Crypto payment gateway (bound to 127.0.0.1 by default)
+  # ---------------------------------------------------------------------------
+  bepusdt:
+    image: v03413/bepusdt:latest
+    container_name: sub2api-plus-bepusdt
+    restart: unless-stopped
+    ports:
+      - "${BEPUSDT_BIND_HOST:-127.0.0.1}:${BEPUSDT_PORT:-8088}:8080"
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+    volumes:
+      - sub2api-plus-bepusdt-data:/var/lib/bepusdt
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "5", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
 volumes:
   sub2api-plus-data:
   sub2api-plus-pg-data:
   sub2api-plus-redis-data:
+  sub2api-plus-bepusdt-data: # [plus]

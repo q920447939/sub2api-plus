@@ -315,6 +315,7 @@ export default {
       link: 'Link',
       alipay_direct: 'Alipay (Direct)',
       wxpay_direct: 'WeChat Pay (Direct)',
+      bepusdt: 'USDT', // [plus]
     },
     status: {
       pending: 'Pending',
@@ -454,6 +455,8 @@ export default {
       BALANCE_NOT_ENOUGH: 'Refund amount exceeds balance.',
       REFUND_AMOUNT_EXCEEDED: 'Refund amount exceeds the recharge amount.',
       REFUND_FAILED: 'Refund failed.',
+      REFUND_UNSUPPORTED: 'This payment method does not support automatic refunds.', // [plus]
+      REFUND_DISABLED: 'Automatic refunds are disabled for this payment method.', // [plus]
     },
     airwallexPay: 'Airwallex Payment',
     stripePay: 'Pay Now',

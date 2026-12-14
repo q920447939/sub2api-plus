@@ -12550,6 +12550,7 @@ const allPaymentTypes = computed(() => [
   { value: "wxpay", label: t("payment.methods.wxpay") },
   { value: "stripe", label: t("payment.methods.stripe") },
   { value: "airwallex", label: t("payment.methods.airwallex") },
+  { value: "bepusdt", label: t("payment.methods.bepusdt") }, // [plus]
 ]);
 
 function isPaymentTypeEnabled(type: string): boolean {
@@ -12607,6 +12608,7 @@ const providerKeyOptions = computed(() => [
   { value: "wxpay", label: t("admin.settings.payment.providerWxpay") },
   { value: "stripe", label: t("admin.settings.payment.providerStripe") },
   { value: "airwallex", label: t("admin.settings.payment.providerAirwallex") },
+  { value: "bepusdt", label: t("admin.settings.payment.providerBepusdt") }, // [plus]
 ]);
 
 const enabledProviderKeyOptions = computed(() => {
@@ -12807,6 +12809,9 @@ async function handleToggleField(
   provider: ProviderInstance,
   field: "enabled" | "refund_enabled" | "allow_user_refund",
 ) {
+  if (provider.provider_key === "bepusdt" && (field === "refund_enabled" || field === "allow_user_refund")) { // [plus]
+    return;
+  }
   let newValue: boolean;
   if (field === "enabled") newValue = !provider.enabled;
   else if (field === "refund_enabled") newValue = !provider.refund_enabled;

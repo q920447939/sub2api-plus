@@ -225,6 +225,9 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 		// Legacy order without provider_instance_id — block refund
 		return nil, nil, infraerrors.Forbidden("REFUND_DISABLED", "refund is not available for this order")
 	}
+	if strings.EqualFold(inst.ProviderKey, payment.TypeBepusdt) { // [plus]
+		return nil, nil, infraerrors.Forbidden("REFUND_DISABLED", "bepusdt does not support automatic refunds") // [plus]
+	} // [plus]
 	if !inst.RefundEnabled {
 		return nil, nil, infraerrors.Forbidden("REFUND_DISABLED", "refund is not enabled for this provider")
 	}

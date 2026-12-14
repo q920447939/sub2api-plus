@@ -21,6 +21,7 @@ const (
 	TypeLink         PaymentType = "link"
 	TypeEasyPay      PaymentType = "easypay"
 	TypeAirwallex    PaymentType = "airwallex"
+	TypeBepusdt      PaymentType = "bepusdt" // [plus]
 )
 
 // Order status constants shared across payment and service layers.
@@ -89,6 +90,8 @@ func GetBasePaymentType(t string) string {
 		return TypeEasyPay
 	case t == TypeAirwallex:
 		return TypeAirwallex
+	case t == TypeBepusdt: // [plus]
+		return TypeBepusdt // [plus]
 	case t == TypeStripe || t == TypeCard || t == TypeLink:
 		return TypeStripe
 	case len(t) >= len(TypeAlipay) && t[:len(TypeAlipay)] == TypeAlipay:
@@ -115,6 +118,7 @@ type CreatePaymentRequest struct {
 	// alipay.trade.precreate instead of alipay.trade.wap.pay.
 	AlipayMobilePrecreate bool
 	InstanceSubMethods    string // Comma-separated sub-methods from instance supported_types (for Stripe)
+	TimeoutSeconds        int    // [plus] Order timeout in seconds for providers like bepusdt
 }
 
 // CreatePaymentResultType describes the shape of the create-payment result.

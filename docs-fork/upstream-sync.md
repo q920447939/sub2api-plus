@@ -106,7 +106,17 @@ git push origin --delete plus/v0.2.15-plus.1      # 删远端（不会触发 CI�
 | `internal/service/gateway_upstream_response.go`、`openai_gateway_upstream_errors.go` | 线路级错误换号：两个 `handleErrorResponse` 在取出 `upstreamMsg` 之后各加一个 `if err := plusLaneLevelFailoverErr(...)` 块（标 `[plus] 线路级错误换号`）。上游说「这个账号接不了这个模型」（404 模型不可用、403 模型无权限）时换号重试，判定在 `plus/dispatch/runtime/verdict.go`。冲突时取上游版本，再在 `upstreamMsg` 之后补回这个块 |
 | `internal/service/ratelimit_service.go` | `HandleUpstreamError` 在 403 跳罚块之后、加一个 `plusNoChannelSkipsPenalty(...)` 块（标 `[plus]`）：上游 503「分组没有可用渠道」只写线路冷却，不按账号故障处理；非 OAuth 401 / 默认 402 / 通用 403 三处 `handleAuthError` 前各加一个 `plusDispatchOwnsAuthError(...)` 提前返回（调度台打开时交给闸门，不永久 SetError）；`HandleUpstreamModelNotFound` 写库成功后补一行 `plusNotifyLaneCooldown(...)`。冲突时取上游版本，再把这几个块补回 |
 | `internal/service/gateway_forward.go`、`gateway_forward_as_chat_completions.go`、`gateway_forward_as_responses.go`、`gateway_anthropic_passthrough.go`、`gemini_messages_compat_service.go`、`antigravity_gateway_retry.go`、`openai_account_runtime_block_fastpath.go`、`antigravity_quota_scope.go` | 错误侧效应传「请求模型」而不是映射后的名字（冷却键会再映射一次，传映射后的名字就对不上）：`handleErrorResponse` / `handleFailoverSideEffects` / `handleRetryExhaustedSideEffects` / `sseStreamErrorEventFailover` 改传 `originalModel`，没有模型参数的路径补 `plusRequestedModels(ctx)...`；`IsSchedulableForModelWithContext` 在按模型剔除前加一行 `plusDispatchShadowModelRateLimit(...)`（影子日志，不改执行）。都有 `[plus]` 标记。冲突时取上游版本，再补回这几行 |
-| `go.mod` / `go.sum` | 新增依赖 `github.com/Ikaleio/lm-detector/sdk/go`（数字指纹，MIT），连带 `klauspost/compress` 1.18.2 → 1.18.4 |
+| `internal/payment/types.go` | BEpusdt 原生支付：`TypeBepusdt` 常量、`GetBasePaymentType` 分支、`CreatePaymentRequest.TimeoutSeconds` 字段（`// [plus]`） |
+| `internal/payment/provider/factory.go` | `CreateProvider` 新增 `case payment.TypeBepusdt: return NewBepusdt(...)`（`// [plus]`） |
+| `internal/service/payment_config_providers.go` | 注册 `TypeBepusdt` 的 `providerSensitiveConfigFields`、`providerPendingOrderProtectedConfigFields`、`validProviderKeys`，并在建/改实例时调用 `plusValidateBepusdtRefundConfig` 禁止开启自动退款（`// [plus]`） |
+| `internal/service/payment_currency.go` | `paymentProviderConfigCurrency` 新增 `case payment.TypeBepusdt: return "USD"`（`// [plus]`） |
+| `internal/service/payment_order.go` | `CreateOrder` 余额充值传 `plusBalanceQuoteConfigForMethod`（`USD` 1:1 忽略 `BalanceRechargeMultiplier`）；`buildPaymentOrderProviderSnapshot` 调用 `plusApplyBepusdtOrderSnapshot`；`invokeProvider` 设置 `TimeoutSeconds`（`// [plus]`） |
+| `internal/service/payment_order_provider_snapshot.go` | `validateProviderSnapshotMetadata` 新增 `case payment.TypeBepusdt: return plusValidateBepusdtSnapshotMetadata(...)`（`// [plus]`） |
+| `internal/service/payment_fulfillment.go` | `confirmPayment` 在 `toPaid` 前调用 `s.plusRecordBepusdtTxAudit(...)` 记录链上交易审计日志（`// [plus]`） |
+| `internal/service/payment_refund.go` | `PrepareRefund` 禁止 `bepusdt` 发起自动退款（`// [plus]`） |
+| `internal/handler/payment_webhook_handler.go` | 新增 `BepusdtWebhook`、`extractOutTradeNo` 分支、`writeSuccessResponse` 返回 `"ok"`（`// [plus]`） |
+| `internal/server/routes/payment.go` | 注册 `webhook.POST("/bepusdt", webhookHandler.BepusdtWebhook)`（`// [plus]`） |
+| `go.mod` / `go.sum` | 新增依赖 `github.com/Ikaleio/lm-detector/sdk/go`（数字指纹，MIT），连带 `klauspost/compress` 1.18.2 → 1.18.4（注：BEpusdt 原生集成纯 Go 标准库实现，未对 `go.mod` / `go.sum` 做任何改动） |
 
 **前端**
 
@@ -116,12 +126,30 @@ git push origin --delete plus/v0.2.15-plus.1      # 删远端（不会触发 CI�
 | `components/layout/AppSidebar.vue` | 新增 `navItemForCustomMenu()`（`plus:` 菜单不论打开方式都直达 `/launch/:id`）；渠道状态：用户端 `/channel-status` 一项、管理端「渠道管理」下「渠道状态设置」一项（上游 `/monitor` 未改，靠关闭上游 `channel_monitor_enabled` 隐藏）；智商检测：用户端「模型画廊」`/model-gallery` 一项（跟随 `iqNavFlag()`）、管理端「智商检测」分组一项（`iqAdminNav`）；管理端「上游调度台」分组一项（`dispatchAdminNav`），均带 `[plus]` 标记；子菜单高亮和分组展开多认 `route.meta.plusNav`（上游调度台的分组详情、账号详情高亮所属菜单，两处判断各改一处并标 `[plus]`） |
 | `App.vue` | 挂载 `<CheckinPopup>` 和 `<PlusEmbedHost>`（plus 菜单嵌入时的常驻 iframe 层，切换菜单不重载），各一个 import + 一行模板 |
 | `utils/embedded-url.ts` | `buildEmbeddedUrl` 加第 6 个参数 `passParams` |
-| `views/admin/SettingsView.vue` | 插入 `<PlusMenuSettings>` |
+| `views/admin/SettingsView.vue` | 插入 `<PlusMenuSettings>`；BEpusdt 支付配置：在 `allPaymentTypes`、`providerKeyOptions` 注册 `bepusdt`，`handleToggleField` 阻止开启自动退款（`// [plus]`） |
 | `views/user/CustomPageView.vue` | `plus:` URL 重定向到 `/launch/:id` |
 | `router/index.ts` | 新增 `/launch/:id`；展开 `plusChannelStatusRoutes`；展开 `plusIQRoutes`（`/model-gallery`、`/admin/model-iq/*`）；展开 `plusDispatchRoutes`（`/admin/dispatch/*`） |
 | `views/admin/AccountsView.vue` | 账号名下面加 `<DispatchAccountBadge>`（上游调度台的「已暂停 / ×0.3」标签），一个 import + 一行模板 |
+| `types/payment.ts` | `PaymentType` 联合类型增加 `'bepusdt'`（`// [plus]`） |
+| `components/payment/providerConfig.ts` | 注册 `bepusdt` 到 `PROVIDER_SUPPORTED_TYPES`、`METHOD_ORDER`、`WEBHOOK_PATHS`、`PROVIDER_CALLBACK_PATHS`、`PROVIDER_CONFIG_FIELDS`（`// [plus]`） |
+| `components/payment/paymentFlow.ts` | `VISIBLE_METHOD_ALIASES` 与 `VisiblePaymentMethod` 增加 `'bepusdt'`（`// [plus]`） |
+| `components/payment/PaymentMethodSelector.vue` | 导入 `bepusdt.svg`，注册 `METHOD_ICONS.bepusdt` 与 Tether 绿色选中样式（`// [plus]`） |
+| `style.css` | 新增 `.btn-bepusdt` Tether 绿色（`#26A17B`）按钮样式（`// [plus]`） |
+| `views/user/PaymentView.vue` | 新增 `effectiveBalanceRechargeMultiplier`（选中 `bepusdt` 时强制 `1:1` 忽略全局充值倍率）及 `paymentButtonClass` 返回 `btn-bepusdt`（`// [plus]`） |
+| `components/payment/PaymentProviderDialog.vue` | 选中 `bepusdt` 时隐藏并强制关闭 `refund_enabled` / `allow_user_refund`，新增 `bepusdtGuide`（`// [plus]`） |
+| `components/payment/ProviderCard.vue` | `PROVIDER_KEY_LABELS` 增加 `bepusdt`，隐藏 `bepusdt` 卡片的自动退款开关（`// [plus]`） |
+| `views/admin/orders/AdminOrdersView.vue` | `paymentTypeFilterOptions` 增加 `bepusdt`（`// [plus]`） |
+| `components/admin/payment/AdminOrderTable.vue` | `paymentTypeFilterOptions` 增加 `bepusdt`（`// [plus]`） |
 | `i18n/locales/{zh,en}/index.ts` | 引入 `plus` 语言包 |
-| `i18n/locales/{zh,en}/admin/settings.ts` | 新增 `plusMenu.*` 键 |
+| `i18n/locales/{zh,en}/misc.ts` | 新增 `payment.methods.bepusdt`（`'USDT'`）及 `payment.errors.REFUND_UNSUPPORTED` / `REFUND_DISABLED`（`// [plus]`） |
+| `i18n/locales/{zh,en}/admin/settings.ts` | 新增 `plusMenu.*` 键；新增 `admin.settings.payment` 下 BEpusdt 服务商名称、字段提示及指南文案（`// [plus]`） |
+
+**部署与文档**
+
+| 文件 | 改动 |
+|---|---|
+| `deploy/docker-compose.plus.yml` | 新增 `bepusdt`（`v03413/bepusdt:latest`）服务定义，加入 `sub2api-network`、挂载 `./bepusdt_data:/var/lib/bepusdt:Z`、默认绑定 `127.0.0.1:8088`（`# [plus]`） |
+| `deploy/docker-compose.plus-local.yml` | 新增 `bepusdt`（`v03413/bepusdt:latest`）服务与 `sub2api-plus-bepusdt-data` 持久化卷，默认绑定 `127.0.0.1:8088`（`# [plus]`） |
 
 **fork 自己的文件（不会冲突）**
 
@@ -135,6 +163,12 @@ backend/internal/service/plus_runtime_hook.go    故障保护采集（2 个改�
 backend/internal/plus/efforttier/   按思考等级选上游档位（纯函数，不依赖 service）
 backend/internal/service/plus_effort_tier.go   选档的桥接（4 处 [plus] 调用都进这里）
 backend/internal/service/plus_lane_verdict.go  线路级错误换号的桥接（2 处 [plus] 调用都进这里）
+backend/internal/payment/provider/bepusdt.go        BEpusdt 原生协议客户端、EpusdtSign 与 Webhook 验签（纯 Go 标准库）
+backend/internal/payment/provider/bepusdt_test.go   BEpusdt provider 单元测试与 httptest 集成测试
+backend/internal/service/plus_bepusdt.go            BEpusdt 1:1 USD 计价、快照、审计与退款禁用辅助
+backend/internal/service/plus_bepusdt_test.go       BEpusdt service 层集成测试
+backend/internal/handler/plus_bepusdt_webhook.go    BEpusdt Webhook out_trade_no 提取
+backend/internal/handler/plus_bepusdt_webhook_test.go  BEpusdt Webhook handler 测试
 backend/migrations/267_plus_dispatch_base.sql    分配表：人工基准
 backend/migrations/268_plus_dispatch_timeline.sql   账号履历
 backend/migrations/269_plus_dispatch_snooze.sql   「已知，暂时不提醒」
@@ -149,7 +183,10 @@ frontend/src/plus/dispatch/         上游调度台全部前端代码
 frontend/src/plus/iq/            智商检测全部前端代码（user/ admin/ shared/）
 backend/internal/service/plus_bridge.go
 frontend/src/plus/               api.ts / LaunchView.vue / PlusMenuSettings.vue
+frontend/src/assets/icons/bepusdt.svg               Tether USDT 图标
+frontend/src/components/payment/__tests__/bepusdt.spec.ts  BEpusdt 前端组件与 1:1 计价测试
 frontend/src/i18n/locales/{zh,en}/plus.ts
+docs-fork/bepusdt.md             BEpusdt 生产部署、反代安全加固、配置与备份排查指南
 deploy/                          Dockerfile.plus-local / docker-compose.plus-local.yml / .env.plus-local
                                  （compose 显式传 GOLANG_IMAGE=golang:1.27.3-alpine，因 deploy/Dockerfile 默认值落后于 go.mod；合并上游后若 Dockerfile 已对齐可删）
 .github/workflows/plus-release.yml

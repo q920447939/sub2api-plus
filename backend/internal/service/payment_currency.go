@@ -14,6 +14,8 @@ func paymentProviderConfigCurrency(providerKey string, cfg map[string]string) st
 		if err == nil {
 			return currency
 		}
+	case payment.TypeBepusdt: // [plus]
+		return "USD" // [plus]
 	}
 	return payment.DefaultPaymentCurrency
 }

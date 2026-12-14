@@ -339,6 +339,7 @@ export default {
       link: 'Link',
       alipay_direct: '支付宝（直连）',
       wxpay_direct: '微信支付（直连）',
+      bepusdt: 'USDT', // [plus]
     },
     status: {
       pending: '待支付',
@@ -478,6 +479,8 @@ export default {
       BALANCE_NOT_ENOUGH: '退款金额超过余额',
       REFUND_AMOUNT_EXCEEDED: '退款金额超过充值金额',
       REFUND_FAILED: '退款失败',
+      REFUND_UNSUPPORTED: '该支付方式不支持自动退款', // [plus]
+      REFUND_DISABLED: '该支付方式已禁用自动退款', // [plus]
     },
     airwallexPay: 'Airwallex 支付',
     stripePay: '立即支付',
