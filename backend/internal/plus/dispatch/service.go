@@ -43,7 +43,6 @@ type Service struct {
 	Gates     GateStore       // 闸门证据 / 人工确认的读写
 	Timeline  TimelineStore
 	Locks     AccountLockStore  // 人工锁定：账号级，到期前系统不调整
-	Snoozes   SnoozeStore       // 「已知，暂时不提醒」
 	Failures  FailureStore      // 近 24 小时的主要失败原因（调度总览用）
 	History   AllocHistoryStore // 线路份额历史（自动分配写下的快照）
 	Billing   *BillingService   // 上游余额和实际倍率
@@ -69,15 +68,18 @@ type state struct {
 	rules  []Rule
 	locks  map[int64]time.Time  // 账号级人工锁定（账号 → 锁到什么时候）
 	guard  map[int64][]GuardTag // 故障保护现在的状态（按账号）
-	snooze map[int64]time.Time  // 还没到期的「已知」（账号 → 到什么时候）
 }
 
 func (s *Service) load(ctx context.Context) (*state, error) {
+	return s.loadSnapshot(ctx, false)
+}
+
+func (s *Service) loadSnapshot(ctx context.Context, fresh bool) (*state, error) {
 	cfg, _, err := s.Config.LoadConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
-	snap, err := s.Snap.Get(ctx, false)
+	snap, err := s.Snap.Get(ctx, fresh)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +93,7 @@ func (s *Service) load(ctx context.Context) (*state, error) {
 	}
 	return &state{now: snap.Traffic.NowAt, cfg: cfg, health: Health{Rules: s.healthRules(ctx, cfg)}, cat: snap.Catalog, tr: snap.Traffic,
 		det: det, rules: rules,
-		guard: s.guardTags(snap.Catalog), snooze: s.snoozedUntil(ctx), locks: s.lockedUntil(ctx)}, nil
+		guard: s.guardTags(snap.Catalog), locks: s.lockedUntil(ctx)}, nil
 }
 
 // healthRules 健康分规则：默认和渠道状态同一套

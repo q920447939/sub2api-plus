@@ -34,11 +34,8 @@ const (
 	failingRatio = 10 // 并且成功不到失败的 1/10
 )
 
-// isFailing 调用失败多：近 24 小时几乎没有成功。总览、分组页、待处理事项共用这一个口径
+// isFailing 调用失败多：近 24 小时几乎没有成功。总览、分组页共用这一个口径
 func isFailing(ok, fail int64) bool { return fail >= failingMin && ok*failingRatio < fail }
-
-// isLowRate 成功率偏低：还有成功，但失败不少于 30 次、占到五分之一以上（没到「调用失败多」）
-func isLowRate(ok, fail int64) bool { return ok > 0 && fail >= 30 && fail*5 >= ok+fail }
 
 // ruleCount 一个账号（或它在一个分组里）的基准规则：一共几条、几条权重为 0
 type ruleCount struct{ total, zero int }
@@ -218,10 +215,10 @@ type OverviewGroup struct {
 	Name            string              `json:"name"`
 	Platform        string              `json:"platform"`
 	Strategy        string              `json:"strategy,omitempty"`
-	Serving         int                 `json:"serving"`          // 真正在岗账号数（排除未启用、Gate Block、Hard Block、StatePaused）
-	Accounts        int                 `json:"accounts"`         // 绑定账号总数
-	ZeroAccounts    int                 `json:"zero_accounts"`    // 多数线路权重为 0 的账号数（不含 Hard Block）
-	BlockedAccounts int                 `json:"blocked_accounts"` // 被 Gate Block / Hard Block / StatePaused 拦截的账号数
+	Serving         int                 `json:"serving"`          // 真正在岗账号数（排除未启用、Gate Block/Fallback 耗尽、Hard Block、StatePaused、零权重）
+	Accounts        int                 `json:"accounts"`         // 绑定且处于服务状态（a.Serving()）的账号数 = Serving + BlockedAccounts + ZeroAccounts
+	ZeroAccounts    int                 `json:"zero_accounts"`    // 多数线路权重为 0 的在岗账号数（不含受阻账号）
+	BlockedAccounts int                 `json:"blocked_accounts"` // 被 Gate Block/Fallback 耗尽 / Hard Block / StatePaused 拦截的账号数
 	DeadLanes       int                 `json:"dead_lanes"`
 	DeadModels      []string            `json:"dead_models,omitempty"`
 	FallbackLanes   int                 `json:"fallback_lanes"`
@@ -276,10 +273,12 @@ type Overview struct {
 	Platforms []OverviewPlatform `json:"platforms"`
 	Groups    []OverviewGroup    `json:"groups"`
 	// Guarded 故障保护中的账号，按账号去重（各分组里的「故障保护中」是同一批账号重复出现）
-	Guarded []GuardedAcc `json:"guarded"`
-	Todo    []TodoItem   `json:"todo"`
-	Snoozed int          `json:"snoozed"` // 标了「已知」、暂时不列出的账号数
-	Names   NameMap      `json:"names"`
+	Guarded           []GuardedAcc `json:"guarded"`
+	Incidents         []Incident   `json:"incidents"`
+	Todo              []TodoItem   `json:"-"`
+	Snoozed           int          `json:"-"`
+	ServingAccountIDs []int64      `json:"serving_account_ids"`
+	Names             NameMap      `json:"names"`
 }
 
 func normalizeWindowSec(windowSec int) int {
@@ -305,7 +304,6 @@ func (s *Service) groupAccountStatus(st *state, al *AllocationView, groupID int6
 	if a == nil || !a.Serving() {
 		return false, "not_serving"
 	}
-	var fallbackReason string
 	if hasGate {
 		if gs, ok := gateStates[a.ID]; ok && gs.Blocked(st.now, gateCfg) {
 			reason := "gate_balance"
@@ -315,7 +313,7 @@ func (s *Service) groupAccountStatus(st *state, al *AllocationView, groupID int6
 			if gateCfg.Mode == GateModeBlock {
 				return false, reason
 			}
-			fallbackReason = reason + "_fallback"
+			return false, reason + "_fallback"
 		}
 	}
 	if r := effectiveRule(st.rules, a.ID, groupID, ""); r != nil && r.Weight <= 0 && r.Hard {
@@ -352,7 +350,7 @@ func (s *Service) groupAccountStatus(st *state, al *AllocationView, groupID int6
 			return false, "guard_paused"
 		}
 	}
-	return true, fallbackReason
+	return true, ""
 }
 
 type weightedSample struct {
@@ -829,7 +827,7 @@ func judgeOverviewGroup(r *OverviewGroup) {
 		r.Level = "bad"
 		r.Verdict = "无可用账号"
 		r.Summary = "出现 503 无可用账号报错，当前分组可用容量不足"
-	case r.Serving == 0 && (r.Keys > 0 || r.Users > 0 || r.ClientTotal > 0):
+	case r.Serving == 0 && r.ZeroAccounts == 0 && (r.Keys > 0 || r.Users > 0 || r.ClientTotal > 0):
 		r.Level = "bad"
 		r.Verdict = "无可用账号"
 		r.Summary = "当前分组没有可用账号"
@@ -853,6 +851,10 @@ func judgeOverviewGroup(r *OverviewGroup) {
 		r.Level = "warn"
 		r.Verdict = "仅零权重兜底"
 		r.Summary = fmt.Sprintf("%d 条模型线路仅剩零权重账号兜底", r.FallbackLanes)
+	case r.Serving == 0 && r.ZeroAccounts > 0 && (r.Keys > 0 || r.Users > 0 || r.ClientTotal > 0):
+		r.Level = "warn"
+		r.Verdict = "仅零权重兜底"
+		r.Summary = fmt.Sprintf("绑定 %d 个在岗账号，当前均为零权重兜底", r.Accounts)
 	case r.Serving == 1 && r.Accounts > 1 && (r.Keys > 0 || r.Users > 0 || r.ClientTotal > 0):
 		r.Level = "warn"
 		r.Verdict = "仅单账号可用"
@@ -891,7 +893,7 @@ func judgeOverviewGroup(r *OverviewGroup) {
 	if r.NoAccount503 > 0 {
 		appendReason(fmt.Sprintf("503 无可用账号 %d 次", r.NoAccount503))
 	}
-	if r.Serving == 0 && (r.Keys > 0 || r.Users > 0 || r.ClientTotal > 0) {
+	if r.Serving == 0 && r.ZeroAccounts == 0 && (r.Keys > 0 || r.Users > 0 || r.ClientTotal > 0) {
 		appendReason(fmt.Sprintf("可用账号 0 / %d（暂停或受限 %d）", r.Accounts, r.BlockedAccounts))
 	}
 	if r.DeadLanes > 0 {
@@ -975,18 +977,24 @@ func (s *Service) overviewOf(ctx context.Context, st *state, windowSec int) (*Ov
 	now := effectiveNow(st)
 
 	out := &Overview{
-		Apply:     st.cfg.Apply,
-		AsOf:      st.now,
-		WindowSec: win,
-		Platforms: []OverviewPlatform{},
-		Groups:    []OverviewGroup{},
-		Guarded:   []GuardedAcc{},
-		Names:     st.names(),
+		Apply:             st.cfg.Apply,
+		AsOf:              st.now,
+		WindowSec:         win,
+		Platforms:         []OverviewPlatform{},
+		Groups:            []OverviewGroup{},
+		Guarded:           []GuardedAcc{},
+		ServingAccountIDs: []int64{},
+		Names:             st.names(),
 	}
 	if win != 86400 && s.DB != nil {
 		out.AsOf = now
 	}
-	out.Todo, out.Snoozed = s.todo(ctx, st, byAcc, states)
+	items, err := s.activeIncidents(ctx, 0)
+	if err != nil {
+		return nil, err
+	}
+	out.Incidents = items
+	out.projectLegacy(st.cat)
 
 	activeGroupIDs := make([]int64, 0, len(st.cat.GroupIDs))
 	for _, gid := range st.cat.GroupIDs {
@@ -1022,7 +1030,6 @@ func (s *Service) overviewOf(ctx context.Context, st *state, windowSec int) (*Ov
 			ID:              gid,
 			Name:            g.Name,
 			Platform:        g.Platform,
-			Accounts:        len(g.Accounts),
 			Guarded:         len(guarded[gid]),
 			GuardedAccounts: guardedList(guarded[gid]),
 			Concurrency:     conc.GroupSlots[gid],
@@ -1052,21 +1059,25 @@ func (s *Service) overviewOf(ctx context.Context, st *state, windowSec int) (*Ov
 				}
 			}
 		}
+		servingTotal := 0
 		for _, id := range g.Accounts {
 			a := st.cat.Accounts[id]
 			if a == nil || !a.Serving() {
 				continue
 			}
+			servingTotal++
 			okServ, _ := s.groupAccountStatus(st, al, gid, a, gateCfg, gateStates, hasGate)
 			if !okServ {
 				row.BlockedAccounts++
 				continue
 			}
-			row.Serving++
 			if byGroup[groupAcc{gid, id}].mostlyZero() {
 				row.ZeroAccounts++
+				continue
 			}
+			row.Serving++
 		}
+		row.Accounts = servingTotal
 		metricsIn := collectGroupMetricsInput(st, narrow, gid, win)
 		populateOverviewGroupMetrics(&row, metricsIn)
 		judgeOverviewGroup(&row)
@@ -1076,6 +1087,7 @@ func (s *Service) overviewOf(ctx context.Context, st *state, windowSec int) (*Ov
 
 	plats := map[string]*OverviewPlatform{}
 	for _, a := range st.serving("") {
+		out.ServingAccountIDs = append(out.ServingAccountIDs, a.ID)
 		p := plats[a.Platform]
 		if p == nil {
 			p = &OverviewPlatform{Platform: a.Platform, States: map[string]int{}}

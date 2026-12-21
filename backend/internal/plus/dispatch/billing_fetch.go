@@ -112,7 +112,8 @@ func readUpstreamBilling(ctx context.Context, h httpGetter, a billingAccount, is
 		}
 	}
 
-	if sc, sb, serr := h.Get(ctx, origin+"/api/status", ""); serr == nil && sc == http.StatusOK {
+	sc, sb, serr := h.Get(ctx, origin+"/api/status", "")
+	if serr == nil && sc == http.StatusOK {
 		if st, ok := parseNewAPIStatus(sb); ok {
 			x := readNewAPI(ctx, h, a, v1, origin, st)
 			x.AccountID = a.ID
@@ -123,8 +124,15 @@ func readUpstreamBilling(ctx context.Context, h httpGetter, a billingAccount, is
 		r.Status, r.Message = BillingFailed, fmt.Sprintf("上游拒绝了这个 Key（HTTP %d）", code)
 		return r
 	}
-	r.Message = "上游不是 Sub2API 或 New API，读不了余额"
+	// Keep existing billing status, cadence and gate behavior. Only a
+	// definite absence of both endpoints proves lack of polling support.
+	r.incidentUncertain = serr != nil || !billingEndpointAbsent(code) || !billingEndpointAbsent(sc)
+	r.Message = "该上游不支持主动查询账单余额（仅支持 Sub2API / New API）"
 	return r
+}
+
+func billingEndpointAbsent(status int) bool {
+	return status == http.StatusNotFound || status == http.StatusMethodNotAllowed || status == http.StatusGone
 }
 
 // readNewAPI New API：先读按 Key 统计的 /api/usage/token/（有余额）；老版本没有这个接口时用兼容 OpenAI 的用量接口兜底（只有累计用量）
@@ -146,6 +154,9 @@ func readNewAPI(ctx context.Context, h httpGetter, a billingAccount, v1, origin 
 	if code == http.StatusUnauthorized || code == http.StatusForbidden {
 		return fail(fmt.Sprintf("上游拒绝了这个 Key（HTTP %d）", code))
 	}
+	// A usage-only fallback can succeed even when the balance endpoint
+	// is temporarily down. It must not turn an outage into recovery.
+	missingBalanceEndpoint := billingEndpointAbsent(code)
 	code, body, err = h.Get(ctx, v1+"/dashboard/billing/usage", a.APIKey)
 	if err != nil {
 		return fail("请求上游失败：" + netErrText(err))
@@ -157,6 +168,7 @@ func readNewAPI(ctx context.Context, h httpGetter, a billingAccount, v1, origin 
 	if perr != nil {
 		return fail(perr.Error())
 	}
+	x.incidentUncertain = !missingBalanceEndpoint
 	return x
 }
 

@@ -8,10 +8,11 @@ import (
 
 // GateView 账号页余额卡里的闸门状态
 type GateView struct {
-	AccountID int64      `json:"account_id"`
-	State     *GateState `json:"state,omitempty"`
-	Blocked   bool       `json:"blocked"`
-	Config    GateConfig `json:"config"`
+	ReadResult string     `json:"read_result,omitempty"`
+	AccountID  int64      `json:"account_id"`
+	State      *GateState `json:"state,omitempty"`
+	Blocked    bool       `json:"blocked"`
+	Config     GateConfig `json:"config"`
 }
 
 // gateViewAt 用已经读到的配置拼闸门状态（账号详情里不额外查库）
@@ -71,11 +72,11 @@ func (s *Service) GateAck(ctx context.Context, accountID int64, hours int, actor
 	}
 	s.GateLayer.Ack(accountID, until, who)
 	s.audit(ctx, actor, "config", "gate_ack", strconv.FormatInt(accountID, 10),
-		"确认已充值 / 已恢复："+strconv.Itoa(hours)+" 小时内不再按之前的证据拦它", nil, map[string]any{"hours": hours, "until": until})
+		"已人工确认恢复分配，"+strconv.Itoa(hours)+" 小时内忽略之前的异常记录，新异常仍会生效", nil, map[string]any{"hours": hours, "until": until})
 	if s.OnRules != nil {
 		s.OnRules()
 	}
-	return s.gateView(ctx, accountID)
+	return s.gateViewAt(accountID, cfg.Gate), nil
 }
 
 // GateClearAck 取消人工确认（有新的耗尽证据时也会自动取消）
@@ -87,23 +88,34 @@ func (s *Service) GateClearAck(ctx context.Context, accountID int64, actor Actor
 		return nil, err
 	}
 	s.GateLayer.ClearAck(accountID)
-	s.audit(ctx, actor, "config", "gate_clear_ack", strconv.FormatInt(accountID, 10), "取消「确认已充值」", nil, nil)
+	s.audit(ctx, actor, "config", "gate_clear_ack", strconv.FormatInt(accountID, 10), "已取消恢复分配确认，按最新检测结果分配", nil, nil)
 	if s.OnRules != nil {
 		s.OnRules()
 	}
-	return s.gateView(ctx, accountID)
+	// Failure to refresh the view must not invite a duplicate mutation.
+	v, err := s.gateView(ctx, accountID)
+	if err != nil {
+		return s.gateViewAt(accountID, s.GateLayer.Config()), nil
+	}
+	return v, nil
 }
 
 // GateProbe 立即读一次上游余额，并把它记为闸门证据
 func (s *Service) GateProbe(ctx context.Context, accountID int64) (*GateView, error) {
-	if accountID <= 0 {
-		return nil, ErrInvalid
+	v, _, err := s.gateProbeResult(ctx, accountID)
+	return v, err
+}
+func (s *Service) gateProbeResult(ctx context.Context, accountID int64) (*GateView, BillingSummary, error) {
+	if accountID <= 0 || s.Billing == nil {
+		return nil, BillingSummary{}, ErrInvalid
 	}
-	if s.Billing == nil {
-		return nil, ErrInvalid
+	b, err := s.Billing.ReadNow(ctx, accountID)
+	if err != nil {
+		return nil, b, err
 	}
-	if _, err := s.Billing.ReadNow(ctx, accountID); err != nil {
-		return nil, err
+	v, err := s.gateView(ctx, accountID)
+	if v != nil {
+		v.ReadResult = b.ReadResult
 	}
-	return s.gateView(ctx, accountID)
+	return v, b, err
 }

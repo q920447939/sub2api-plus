@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -19,8 +20,9 @@ type Snapshotter struct {
 	Traffic *TrafficLoader
 	TTL     time.Duration
 
-	mu   sync.Mutex
-	last *Snapshot
+	mu      sync.Mutex
+	last    *Snapshot
+	lastCat atomic.Pointer[Catalog]
 }
 
 // Get 返回不超过 TTL 的快照；fresh=true 强制重新读取
@@ -39,6 +41,7 @@ func (s *Snapshotter) Get(ctx context.Context, fresh bool) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.lastCat.Store(cat)
 	tr, err := s.Traffic.Load(ctx, now)
 	if err != nil {
 		return nil, err
@@ -52,4 +55,12 @@ func (s *Snapshotter) Invalidate() {
 	s.mu.Lock()
 	s.last = nil
 	s.mu.Unlock()
+}
+
+// CachedCatalog 无锁返回最近一次成功加载的目录快照（即使 Invalidate 清空了 TTL 快照或 Get 正在读库也立即可读）
+func (s *Snapshotter) CachedCatalog() *Catalog {
+	if s == nil {
+		return nil
+	}
+	return s.lastCat.Load()
 }

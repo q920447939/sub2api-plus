@@ -1,6 +1,10 @@
 package dispatch
 
-import "github.com/gin-gonic/gin"
+import (
+	"time"
+
+	"github.com/gin-gonic/gin"
+)
 
 // billing 一个账号的上游余额和实际倍率
 func (h *Handler) billing(c *gin.Context) {
@@ -26,6 +30,12 @@ func (h *Handler) billingRead(c *gin.Context) {
 		ok(c, BillingSummary{AccountID: id}, nil)
 		return
 	}
+	actor, valid := actorOf(c)
+	if !valid {
+		return
+	}
+	started := time.Now()
 	v, err := h.S.Billing.ReadNow(c.Request.Context(), id)
+	h.receipt(c, id, actor, "billing_read", readResult(v, err, started), started)
 	ok(c, v, err)
 }

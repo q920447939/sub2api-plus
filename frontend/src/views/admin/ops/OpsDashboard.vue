@@ -210,6 +210,8 @@ const switchTrendWindowMs = switchTrendWindowHours * 60 * 60 * 1000
 
 const QUERY_KEYS = {
   timeRange: 'tr',
+  startTime: 'start_time',
+  endTime: 'end_time',
   platform: 'platform',
   groupId: 'group_id',
   accountId: 'account_id',
@@ -287,6 +289,24 @@ const applyRouteQueryToState = () => {
   const nextTimeRange = readQueryString(QUERY_KEYS.timeRange)
   if (nextTimeRange && allowedTimeRanges.has(nextTimeRange as TimeRange)) {
     timeRange.value = nextTimeRange as TimeRange
+  } else {
+    timeRange.value = '1h'
+  }
+
+  const nextStart = readQueryString(QUERY_KEYS.startTime)
+  const nextEnd = readQueryString(QUERY_KEYS.endTime)
+  if (
+    timeRange.value === 'custom' &&
+    nextStart &&
+    nextEnd &&
+    !Number.isNaN(Date.parse(nextStart)) &&
+    !Number.isNaN(Date.parse(nextEnd))
+  ) {
+    customStartTime.value = nextStart
+    customEndTime.value = nextEnd
+  } else {
+    customStartTime.value = null
+    customEndTime.value = null
   }
 
   platform.value = readQueryString(QUERY_KEYS.platform) || ''
@@ -335,6 +355,10 @@ const buildQueryFromState = () => {
   })
 
   if (timeRange.value !== '1h') next[QUERY_KEYS.timeRange] = timeRange.value
+  if (timeRange.value === 'custom' && customStartTime.value && customEndTime.value) {
+    next[QUERY_KEYS.startTime] = customStartTime.value
+    next[QUERY_KEYS.endTime] = customEndTime.value
+  }
   if (platform.value) next[QUERY_KEYS.platform] = platform.value
   if (typeof groupId.value === 'number' && groupId.value > 0) next[QUERY_KEYS.groupId] = String(groupId.value)
   if (typeof accountId.value === 'number' && accountId.value > 0) next[QUERY_KEYS.accountId] = String(accountId.value)
@@ -500,6 +524,10 @@ function onTimeRangeChange(v: string | number | boolean | null) {
   if (typeof v !== 'string') return
   if (!allowedTimeRanges.has(v as TimeRange)) return
   timeRange.value = v as TimeRange
+  if (v !== 'custom') {
+    customStartTime.value = null
+    customEndTime.value = null
+  }
 }
 
 function onCustomTimeRangeChange(startTime: string, endTime: string) {
@@ -793,7 +821,7 @@ async function fetchData() {
 }
 
 watch(
-  () => [timeRange.value, platform.value, groupId.value, queryMode.value] as const,
+  () => [timeRange.value, platform.value, groupId.value, queryMode.value, customStartTime.value, customEndTime.value] as const,
   () => {
     if (isApplyingRouteQuery.value) return
     if (opsEnabled.value) {
@@ -819,6 +847,8 @@ watch(
     if (isSyncingRouteQuery.value) return
 
     const prevTimeRange = timeRange.value
+    const prevCustomStartTime = customStartTime.value
+    const prevCustomEndTime = customEndTime.value
     const prevPlatform = platform.value
     const prevGroupId = groupId.value
     const prevAccountId = accountId.value
@@ -830,6 +860,8 @@ watch(
 
     const changed =
       prevTimeRange !== timeRange.value ||
+      prevCustomStartTime !== customStartTime.value ||
+      prevCustomEndTime !== customEndTime.value ||
       prevPlatform !== platform.value ||
       prevGroupId !== groupId.value ||
       prevAccountId !== accountId.value ||

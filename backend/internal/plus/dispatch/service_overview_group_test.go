@@ -317,19 +317,26 @@ func TestGroupDetail_AccountAttributionsIncludesAllBoundZeroRequestAccounts(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.AccountAttributions) != 6 {
-		t.Fatalf("AccountAttributions 应包含全部 6 个绑定账号（含 0 请求账号）: got %d", len(d.AccountAttributions))
+	if len(d.AccountAttributions) != 5 {
+		t.Fatalf("AccountAttributions 应剔除非在岗账号 12 并保留 5 个在岗账号: got %d", len(d.AccountAttributions))
+	}
+	if d.Group.Accounts != 5 || d.Group.Serving != 2 || d.Group.BlockedAccounts != 2 || d.Group.ZeroAccounts != 1 ||
+		d.Group.Accounts != d.Group.Serving+d.Group.BlockedAccounts+d.Group.ZeroAccounts {
+		t.Fatalf("Group 口径应只统计在岗账号且满足 Accounts=Serving+Blocked+Zero: %+v", d.Group)
 	}
 	byID := map[int64]AccountAttributionRow{}
 	for _, r := range d.AccountAttributions {
 		byID[r.AccountID] = r
 	}
-	if byID[12].BlockReason != "not_serving" || byID[13].BlockReason != "gate_key" ||
+	if _, hasDisabled := byID[12]; hasDisabled {
+		t.Fatalf("停用账号 12 不应出现在 AccountAttributions 中: %+v", byID[12])
+	}
+	if byID[13].BlockReason != "gate_key" ||
 		byID[14].BlockReason != "guard_paused" || byID[15].BlockReason != "zero_weight" {
 		t.Fatalf("0 请求受阻/零权重账号 BlockReason 错误: %+v", byID)
 	}
-	if byID[12].CacheRate != nil || byID[12].TTFTMs != nil {
-		t.Fatalf("0 请求账号 CacheRate/TTFTMs 应为 nil: %+v", byID[12])
+	if byID[13].CacheRate != nil || byID[13].TTFTMs != nil {
+		t.Fatalf("0 请求账号 CacheRate/TTFTMs 应为 nil: %+v", byID[13])
 	}
 }
 
@@ -637,5 +644,85 @@ func TestGroupDetail_RowStateAlignsWithAccountFailed(t *testing.T) {
 	}
 	if ga2_11 := groupAccOf(d2, 11); ga2_11 == nil || !slices.Contains(ga2_11.States, StateFailing) {
 		t.Fatalf("继承失败的账号 11 GroupAccount.States 应含 failing: %+v", ga2_11)
+	}
+}
+
+func TestGroupDetail_GateModeFallbackAndAccountsFormula(t *testing.T) {
+	now := time.Date(2026, 12, 12, 15, 30, 0, 0, time.UTC)
+	nb := now.UTC().Truncate(time.Hour).Unix()
+	mk := func(id int64, status string, sched bool, groups ...int64) *CatAccount {
+		return &CatAccount{
+			ID: id, Name: "acc" + itoa(id), Platform: "anthropic", Type: "apikey",
+			Status: status, Schedulable: sched, Concurrency: 5, Groups: groups,
+			creds: map[string]any{"model_mapping": map[string]any{"a": "a"}},
+			memo:  &sync.Map{}, Models: []string{"a"}, CredKey: "k" + itoa(id),
+		}
+	}
+	cat := &Catalog{
+		Accounts: map[int64]*CatAccount{
+			10: mk(10, "active", true, 1),     // serving
+			11: mk(11, "active", true, 1, 2),  // GateModeFallback balance empty
+			12: mk(12, "active", true, 1, 2),  // GateModeFallback key empty
+			13: mk(13, "active", true, 1),     // zero weight
+			14: mk(14, "disabled", false, 1),  // 非在岗（即使有历史流量也必须剔除）
+		},
+		Groups: map[int64]*CatGroup{
+			1: {ID: 1, Name: "g1", Platform: "anthropic", Status: "active", Accounts: []int64{10, 11, 12, 13, 14}},
+			2: {ID: 2, Name: "g2", Platform: "anthropic", Status: "active", Accounts: []int64{11, 12}},
+		},
+		GroupIDs: []int64{1, 2},
+	}
+
+	gate := NewAccountGate()
+	gate.now = func() time.Time { return now }
+	gate.SetConfig(GateConfig{Enabled: true, Mode: GateModeFallback, StaleSeconds: 3600})
+	gate.Set([]GateState{
+		{AccountID: 11, Kind: GateKindBalance, State: GateStateEmpty, ObservedAt: now.Add(-time.Minute), Source: GateSourcePoll},
+		{AccountID: 12, Kind: GateKindKey, State: GateStateEmpty, ObservedAt: now.Add(-time.Minute), Source: GateSourcePoll},
+	})
+	rules := []Rule{{AccountID: 13, GroupID: 1, Model: "", Weight: 0, Source: SourceManual}}
+	tr := NewTrafficSet(now, []TRow{
+		{Bucket: nb, TKey: TKey{Group: 1, Account: 10, Model: "a"}, Agg: Agg{Requests: 40}},
+		{Bucket: nb, TKey: TKey{Group: 1, Account: 14, Model: "a"}, Agg: Agg{Requests: 15, AttemptErrors: 5}},
+	})
+	st := diagTestState(now, cat, tr, rules...)
+	svc := &Service{GateLayer: gate}
+
+	// 直接验证 accountBadStateInGroup 识别 gate_balance_fallback / gate_key_fallback
+	for _, aid := range []int64{11, 12} {
+		bad, stateStr := svc.accountBadStateInGroup(st, nil, 1, cat.Accounts[aid], Agg{}, gate.Config(), gate.States(), true)
+		if !bad || stateStr != "blocked" {
+			t.Fatalf("账号 %d GateModeFallback 应判 bad=true, state=blocked: bad=%v state=%q", aid, bad, stateStr)
+		}
+	}
+
+	d, err := svc.groupDetailWithWindow(context.Background(), st, 1, 86400)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Group.Serving != 1 || d.Group.BlockedAccounts != 2 || d.Group.ZeroAccounts != 1 || d.Group.Accounts != 4 ||
+		d.Group.Accounts != d.Group.Serving+d.Group.BlockedAccounts+d.Group.ZeroAccounts {
+		t.Fatalf("GroupDetail.Group 口径错误: %+v", d.Group)
+	}
+	if len(d.AccountAttributions) != 4 {
+		t.Fatalf("有历史流量的停用账号 14 也应被剔除出 AccountAttributions: got %d", len(d.AccountAttributions))
+	}
+	byID := map[int64]AccountAttributionRow{}
+	for _, r := range d.AccountAttributions {
+		byID[r.AccountID] = r
+	}
+	if _, has14 := byID[14]; has14 {
+		t.Fatalf("停用账号 14 不应出现在 AccountAttributions 中: %+v", byID[14])
+	}
+	if byID[11].BlockReason != "gate_balance_fallback" || byID[12].BlockReason != "gate_key_fallback" || byID[13].BlockReason != "zero_weight" {
+		t.Fatalf("BlockReason 不符预期: %+v", byID)
+	}
+	if len(d.SharedBadAccounts) != 2 {
+		t.Fatalf("跨分组 GateModeFallback 受限账号 11/12 应进入 SharedBadAccounts: %+v", d.SharedBadAccounts)
+	}
+	for _, sb := range d.SharedBadAccounts {
+		if len(sb.OtherGroups) != 1 || sb.OtherGroups[0].State != "blocked" {
+			t.Fatalf("SharedBadAccount OtherGroups 状态应为 blocked: %+v", sb)
+		}
 	}
 }

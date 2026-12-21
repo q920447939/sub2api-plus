@@ -7,12 +7,14 @@ import (
 	"errors"
 	"sort"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 )
 
 // memBilling 内存里的读数存储
 type memBilling struct {
+	mu    sync.Mutex
 	accts []billingAccount
 	rs    []BillingReading
 	cost  float64
@@ -21,11 +23,15 @@ type memBilling struct {
 
 func (m *memBilling) BillingAccounts(context.Context) ([]billingAccount, error) { return m.accts, nil }
 func (m *memBilling) AddBillingReading(_ context.Context, r BillingReading) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	r.ID = int64(len(m.rs) + 1)
 	m.rs = append(m.rs, r)
 	return nil
 }
 func (m *memBilling) BillingReadings(_ context.Context, since time.Time, accountID int64) (map[int64][]BillingReading, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	out := map[int64][]BillingReading{}
 	for _, r := range m.rs {
 		if !r.At.Before(since) && (accountID == 0 || r.AccountID == accountID) {
@@ -47,6 +53,8 @@ func (m *memBilling) LatestBilling(ctx context.Context) (map[int64]BillingReadin
 }
 func (m *memBilling) PruneBilling(context.Context, time.Time) error { return nil }
 func (m *memBilling) OurCost(_ context.Context, _ int64, from, to time.Time) (float64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.spans = append(m.spans, [2]time.Time{from, to})
 	return m.cost, nil
 }
@@ -55,9 +63,14 @@ func (m *memBilling) AccountRates(context.Context, int64) (*float64, *float64, e
 }
 
 // sub2Getter 每个账号都是 Sub2API：余额 $1000，「今天」「累计」每次读都涨 $1
-type sub2Getter struct{ n int }
+type sub2Getter struct {
+	mu sync.Mutex
+	n  int
+}
 
 func (g *sub2Getter) Get(_ context.Context, _ string, _ string) (int, []byte, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	g.n++
 	used := float64(g.n)
 	body := `{"isValid":true,"planName":"钱包余额","remaining":1000,"unit":"USD","usage":{"today":{"actual_cost":` +
@@ -116,7 +129,7 @@ func TestReadOneUsesOurCostSincePreviousAndBacksOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	now = t0.Add(30 * time.Second)
-	if _, err := b.ReadNow(ctx, 1); err != nil || g.n != 1 {
+	if cached, err := b.ReadNow(ctx, 1); err != nil || g.n != 1 || cached.ReadResult != "accepted" {
 		t.Fatalf("一分钟内再点「立即读取」不重复请求上游：%d %v", g.n, err)
 	}
 	now = t0.Add(time.Hour)

@@ -29,6 +29,16 @@
           <Select v-model="item.params.match" :options="MATCH" />
         </div>
       </div>
+      <div v-if="spec?.has_aliases">
+        <label class="input-label">允许的等价模型（每行一条）</label>
+        <textarea
+          v-model="aliasesText"
+          class="input min-h-[100px] font-mono text-xs"
+          placeholder="gpt-6.2-sol: gpt-6-astra&#10;model-a | model-b"
+          data-testid="dispatch-item-aliases"
+        />
+        <p class="mt-1 text-xs text-gray-400">支持定向映射（声称模型: 允许模型1, 允许模型2）或双向等价组（模型A | 模型B）</p>
+      </div>
       <div v-if="spec?.rule_fields.length">
         <label class="input-label">怎么算未通过</label>
         <div class="flex flex-wrap items-center gap-1.5 text-sm">
@@ -115,6 +125,7 @@ const MATCH = [{ value: 'num', label: '数值相等' }, { value: 'exact', label:
 const item = ref<Item | null>(null)
 const plans = ref<Plan[]>([])
 const answers = ref('')
+const aliasesText = ref('')
 const extra = reactive<Record<number, string>>({})
 const picking = reactive<Record<number, boolean>>({})
 const cover = ref<Record<number, CoverRow[]>>({})
@@ -133,6 +144,7 @@ watch(
       : { id: 0, name: '', type, params: { match: 'num' }, rule: {}, enabled: true }
     plans.value = (s?.plans ?? []).map((p) => ({ ...p, models: [...p.models], account_ids: [...(p.account_ids ?? [])] }))
     answers.value = ((item.value.params.answers as string[]) ?? []).join(' | ')
+    aliasesText.value = ((item.value.params.aliases as string[]) ?? []).join('\n')
     Object.keys(picking).forEach((k) => delete picking[Number(k)])
     onType()
   }
@@ -211,6 +223,12 @@ async function save() {
   const it = item.value
   if (!it) return
   if (spec.value?.has_answers) it.params.answers = answers.value.split('|').map((x) => x.trim()).filter(Boolean)
+  if (spec.value?.has_aliases) {
+    it.params.aliases = aliasesText.value
+      .split('\n')
+      .map((x) => x.trim())
+      .filter(Boolean)
+  }
   saving.value = true
   try {
     await dispatchApi.saveItem(it, plans.value)

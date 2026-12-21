@@ -422,16 +422,11 @@ func (s *Service) accountBadStateInGroup(st *state, al *AllocationView, groupID 
 		case "guard_paused":
 			bad = true
 			stateStr = "paused"
-		case "gate_balance", "gate_key":
+		case "gate_balance", "gate_key", "gate_balance_fallback", "gate_key_fallback":
 			bad = true
 			if stateStr == "" {
 				stateStr = "blocked"
 			}
-		}
-	} else if blockReason == "gate_balance_fallback" || blockReason == "gate_key_fallback" {
-		bad = true
-		if stateStr == "" {
-			stateStr = "blocked"
 		}
 	}
 	return bad, stateStr
@@ -578,7 +573,6 @@ func (s *Service) groupDetailWithWindow(ctx context.Context, st *state, groupID 
 		Name:            g.Name,
 		Platform:        g.Platform,
 		Strategy:        out.Strategy,
-		Accounts:        len(g.Accounts),
 		Guarded:         len(guarded[groupID]),
 		GuardedAccounts: guardedList(guarded[groupID]),
 		Concurrency:     conc.GroupSlots[groupID],
@@ -588,21 +582,25 @@ func (s *Service) groupDetailWithWindow(ctx context.Context, st *state, groupID 
 		Reasons:         []string{},
 	}
 	populateGroupLanesSummary(&out.Group, al, groupID)
+	servingTotal := 0
 	for _, id := range g.Accounts {
 		a := st.cat.Accounts[id]
 		if a == nil || !a.Serving() {
 			continue
 		}
+		servingTotal++
 		okServ, _ := s.groupAccountStatus(st, al, groupID, a, gateCfg, gateStates, hasGate)
 		if !okServ {
 			out.Group.BlockedAccounts++
 			continue
 		}
-		out.Group.Serving++
 		if byGroup[groupAcc{groupID, id}].mostlyZero() {
 			out.Group.ZeroAccounts++
+			continue
 		}
+		out.Group.Serving++
 	}
+	out.Group.Accounts = servingTotal
 	metricsIn := collectGroupMetricsInput(st, narrow, groupID, win)
 	populateOverviewGroupMetrics(&out.Group, metricsIn)
 	judgeOverviewGroup(&out.Group)
@@ -861,7 +859,7 @@ func (s *Service) groupDetailWithWindow(ctx context.Context, st *state, groupID 
 	var sharedBad []SharedBadAccount
 	for _, id := range accIDs {
 		a := st.cat.Accounts[id]
-		if a == nil {
+		if a == nil || !a.Serving() {
 			continue
 		}
 		aa := byAccAgg[id]

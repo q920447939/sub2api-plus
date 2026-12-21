@@ -10,20 +10,20 @@
       </div>
       <div v-if="!groups.length" class="py-8 text-center text-sm text-gray-400">拿不到分组列表，先到调度总览确认分组在不在</div>
       <template v-else>
-        <div class="mt-4 grid grid-cols-[minmax(0,1fr)_9rem] gap-x-5 border-b border-gray-100 px-0.5 pb-2 text-xs text-gray-400 dark:border-dark-700">
+        <div class="mt-4 grid grid-cols-[minmax(0,1fr)_14rem] gap-x-5 border-b border-gray-100 px-0.5 pb-2 text-xs text-gray-400 dark:border-dark-700">
           <span>分组</span><span class="text-right">策略</span>
         </div>
         <div class="max-h-[50vh] overflow-y-auto">
           <div
             v-for="g in groups" :key="g.id"
-            class="grid grid-cols-[minmax(0,1fr)_9rem] items-center gap-x-5 border-b border-gray-100 px-0.5 py-2.5 last:border-0 dark:border-dark-700"
+            class="grid grid-cols-[minmax(0,1fr)_14rem] items-center gap-x-5 border-b border-gray-100 px-0.5 py-2.5 last:border-0 dark:border-dark-700"
             data-testid="dispatch-group-strategy-row"
           >
             <div class="min-w-0">
               <div class="truncate text-sm font-semibold">{{ g.name }}</div>
               <div v-if="!draft[String(g.id)]" class="text-xs text-gray-400">继承全局（{{ STRATEGY_TEXT[global] }}）</div>
             </div>
-            <Select :model-value="draft[String(g.id)] ?? ''" :options="options" class="w-36 justify-self-end" :data-testid="`dispatch-group-strategy-${g.id}`" @update:model-value="setOne(g.id, $event)" />
+            <Select :model-value="draft[String(g.id)] ?? ''" :options="options" class="w-56 justify-self-end" :data-testid="`dispatch-group-strategy-${g.id}`" @update:model-value="setOne(g.id, $event)" />
           </div>
         </div>
       </template>

@@ -21,7 +21,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { BillingBrief, DispatchState, FailModel, GateBrief, GuardTag, ProbeTag, Rule } from '../api'
-import { hoursText, urgent, usd } from './billingText'
+import { useIncidentText } from './incidents'
+import { urgent } from './billingText'
 import { ruleText, someNames } from './format'
 import Tag from './Tag.vue'
 import { STATE_META } from './stateMeta'
@@ -43,24 +44,26 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ probe: [itemId: number] }>()
 
+const { label } = useIncidentText()
 const own = computed(() => props.rules.filter((r) => (r.model || '') === (props.model || '')))
 // 上游余额：已用完或 6 小时内用完是红色；悬停写余额和预计用完的时间
 const billingTag = computed(() => {
   const b = props.billing
   if (props.model || !b) return null
-  if (b.empty) return { text: '上游余额已用完', tone: 'red' as const, tip: '用账号自己的 Key 读到上游余额已经用完，这个账号的请求会失败，需要充值' }
+  if (b.empty) return { text: label('emptyBalance'), tone: 'red' as const, tip: label('summaryEmpty') }
+  const n = b.hours_left == null ? null : +b.hours_left.toFixed(1)
   return {
-    text: '余额不足', sub: `约 ${hoursText(b.hours_left)}`, tone: urgent(b) ? ('red' as const) : ('amber' as const),
-    tip: `上游余额约 ${usd(b.balance)}，按最近的消耗速度预计约 ${hoursText(b.hours_left)} 用完，需要充值`
+    text: label('BALANCE_LOW'), sub: n == null ? '' : label('remaining', { n }),
+    tone: urgent(b) ? ('red' as const) : ('amber' as const),
+    tip: n == null ? label('low') : label('balanceWarning', { n })
   }
 })
-// 余额 / Key 闸门：只在明确拦下（或有确认恢复）时亮，避免和「余额不足」重复
 const gateTag = computed(() => {
   const g = props.gate
   if (props.model || !g || g.state !== 'empty') return null
   const key = g.kind === 'key'
-  if (g.blocked) return { text: key ? 'Key 失效 · 已停分配' : '余额用完 · 已停分配', tone: 'red' as const, tip: key ? '上游 Key 认证失败，换 Key 之前它的请求都会失败' : '上游余额已用完，已经不再给它分份额；充值后在账号详情点「确认已充值」' }
-  if (g.acked) return { text: key ? 'Key 已确认' : '余额用完 · 已确认', tone: 'amber' as const, tip: '人工确认已恢复分配' }
+  if (g.blocked) return { text: label(key ? 'keyPaused' : 'balancePaused'), tone: 'red' as const, tip: label(key ? 'gateKeyAdvice' : 'gateBalanceAdvice') }
+  if (g.acked) return { text: label(key ? 'replaced' : 'paid'), tone: 'amber' as const, tip: label('override') }
   return null
 })
 

@@ -2,11 +2,14 @@
 <template>
   <div class="rounded-xl bg-gray-50 p-3 text-sm dark:bg-dark-800">
     <div class="flex flex-wrap items-center gap-2">
-      <span class="font-semibold" :class="run.outcome === 'pass' || run.outcome === 'saved' ? 'text-emerald-600' : run.outcome === 'fail' ? 'text-red-600' : 'text-gray-500'">{{ outcomeOf(spec, run.outcome).label }}</span>
+      <span
+        class="font-semibold"
+        :class="run.outcome === 'pass' || run.outcome === 'saved' ? 'text-emerald-600' : run.outcome === 'fail' ? 'text-red-600' : run.outcome === 'error' ? 'text-amber-600 dark:text-amber-400' : 'text-gray-500'"
+      >{{ outcomeOf(spec, run.outcome).label }}</span>
       <span class="text-xs text-gray-500">{{ meta }}</span>
       <button type="button" class="ml-auto text-xs text-primary-600 hover:underline" @click="emit('open', run.id)">{{ spec.gallery ? '看作品' : '看完整回答' }}</button>
     </div>
-    <div v-if="run.summary" class="mt-1">{{ run.summary }}</div>
+    <div v-if="showSummary" class="mt-1">{{ run.summary }}</div>
     <div v-if="run.preview_url" class="mt-2 w-48 cursor-pointer overflow-hidden rounded-lg border border-gray-200 dark:border-dark-700" @click="emit('open', run.id)">
       <PreviewFrame :src="run.preview_url" thumb />
     </div>
@@ -35,6 +38,11 @@ import { dt, num, outcomeOf, TRIGGER } from './format'
 const props = defineProps<{ run: Run; spec: TypeSpec }>()
 const emit = defineEmits<{ open: [id: number] }>()
 
+const showSummary = computed(() => {
+  const s = props.run.summary?.trim()
+  if (!s) return false
+  return s !== outcomeOf(props.spec, props.run.outcome).label.trim()
+})
 const top = computed(() => (Array.isArray(props.run.detail?.top) ? (props.run.detail.top as { model: string; probability: number }[]).slice(0, 5) : []))
 const meta = computed(() => {
   const r = props.run

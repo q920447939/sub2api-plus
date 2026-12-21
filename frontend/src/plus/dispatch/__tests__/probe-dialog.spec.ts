@@ -34,11 +34,11 @@ function mountDialog() {
     global: {
       stubs: {
         BaseDialog: { props: ['show', 'title'], template: '<div><slot /></div>' },
-        // 项目 Select 依赖 i18n 插件；这里只验证传值和事件，用原生 select 顶替
+        // 项目 Select 依赖 i18n 插件；保留 size 与 class 属性供断言，并用原生 select 顶替交互
         Select: {
-          props: ['modelValue', 'options'],
+          props: ['modelValue', 'options', 'size'],
           emits: ['update:modelValue'],
-          template: '<select :value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value)"><option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option></select>'
+          template: '<select :data-size="size" :value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value)"><option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option></select>'
         }
       }
     }
@@ -96,6 +96,76 @@ describe('ProbeDialog · 新账号手动检测', () => {
     await w.find('[data-testid="dispatch-probe-repeat"]').setValue('3')
     await w.find('[data-testid="dispatch-probe-batch"]').trigger('click')
     expect(retest).toHaveBeenCalledWith(10, 1, [], 3, true)
+  })
+
+  it('重复次数 Select 使用 size="sm" 与 w-20', async () => {
+    probe.mockResolvedValue(sheet())
+    const w = mountDialog()
+    await flushPromises()
+    const sel = w.find('[data-testid="dispatch-probe-repeat"]')
+    expect(sel.attributes('data-size')).toBe('sm')
+    expect(sel.classes()).toContain('w-20')
+  })
+
+  it('有检测记录时非图库展示图例（gallery 隐藏），且身份检测未通过标签为红色而普通检测为琥珀色', async () => {
+    const modelRuns: ProbeSheet['models'] = [
+      {
+        model: 'claude-opus-4-6',
+        every: 60,
+        verdict: { level: 'bad', short: '未通过', long: '连续 3 次未通过' },
+        runs: [
+          {
+            id: 11,
+            account_id: 10,
+            item_id: 1,
+            platform: 'anthropic',
+            model: 'claude-opus-4-6',
+            trigger: 'manual',
+            outcome: 'fail',
+            summary: '识别不符',
+            queued_at: '2026-12-14T00:00:00Z'
+          }
+        ]
+      }
+    ]
+
+    // 1. 身份检测 (identity: true) -> 图例可见，bad 标签用红色
+    probe.mockResolvedValue(
+      sheet({
+        spec: { key: 'fingerprint', name: '模型指纹', description: '', judges: true, gallery: false, identity: true, has_prompt: false, has_answers: false, rule_text: '', rule_fields: [] },
+        models: modelRuns
+      })
+    )
+    const wId = mountDialog()
+    await flushPromises()
+    const legend = wId.find('[data-testid="dispatch-probe-legend"]')
+    expect(legend.exists()).toBe(true)
+    expect(legend.text()).toContain('通过')
+    expect(legend.text()).toContain('未通过')
+    expect(legend.text()).toContain('请求出错（如欠费/超时，不计真伪）')
+    expect(legend.text()).toContain('置信度不足/跳过')
+    const idTag = wId.find('span.rounded-full')
+    expect(idTag.text()).toBe('未通过')
+    expect(idTag.classes()).toContain('text-red-600')
+
+    // 2. 普通评判检测 (identity: false) -> bad 标签保持琥珀描边
+    probe.mockResolvedValue(sheet({ models: modelRuns }))
+    const wNormal = mountDialog()
+    await flushPromises()
+    const normalTag = wNormal.find('span.rounded-full')
+    expect(normalTag.text()).toBe('未通过')
+    expect(normalTag.classes()).toContain('text-amber-700')
+
+    // 3. 图库展示 (gallery: true) -> 不显示状态图例
+    probe.mockResolvedValue(
+      sheet({
+        spec: { key: 'gallery', name: '作品集', description: '', judges: false, gallery: true, identity: false, has_prompt: true, has_answers: false, rule_text: '', rule_fields: [] },
+        models: modelRuns
+      })
+    )
+    const wGallery = mountDialog()
+    await flushPromises()
+    expect(wGallery.find('[data-testid="dispatch-probe-legend"]').exists()).toBe(false)
   })
 
   it('不能直连时说明原因并禁用提交', async () => {

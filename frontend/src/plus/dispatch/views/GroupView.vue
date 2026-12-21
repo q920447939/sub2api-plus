@@ -175,7 +175,7 @@
               <router-link :to="`${DISPATCH_BASE}/account/${sa.account_id}`" class="font-semibold underline">
                 {{ sa.account_name || aname(sa.account_id) }}
               </router-link>
-              <span class="text-amber-700 dark:text-amber-300">· {{ sa.reason }} ·</span>
+              <span class="text-amber-700 dark:text-amber-300">· {{ blockReasonLabel(sa.reason) }} ·</span>
               <span
                 v-for="og in sa.other_groups"
                 :key="og.id"
@@ -358,7 +358,7 @@
                     {{ a.name || aname(a.account_id) }}
                   </router-link>
                   <div class="text-[11px] text-gray-400">
-                    {{ platformLabel(a.platform) }} · {{ a.status }}
+                    {{ platformLabel(a.platform) }}
                   </div>
                 </td>
 

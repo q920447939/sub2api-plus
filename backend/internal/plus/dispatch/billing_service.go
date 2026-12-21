@@ -140,10 +140,13 @@ func (b *BillingService) readOne(ctx context.Context, a billingAccount, cfg Bill
 	}
 	defer b.unclaim(a.ID)
 	rctx, cancel := context.WithTimeout(ctx, 3*billingTimeout)
+	started := b.now()
 	r := readUpstreamBilling(rctx, b.HTTP, a, b.IsOfficial)
+	r.incidentStarted = started
 	cancel()
 	now := b.now()
 	r.AccountID, r.At = a.ID, now
+	r.incidentFP = credKey(a.ID, "apikey", a.BaseURL, a.APIKey)
 	if prev != nil && r.Status == BillingOK && prev.At.Before(now) {
 		cost, err := b.Store.OurCost(ctx, a.ID, prev.At, now)
 		if err != nil {
@@ -231,13 +234,27 @@ func (b *BillingService) ReadNow(ctx context.Context, accountID int64) (BillingS
 	if l, has := latest[accountID]; has {
 		prev = &l
 	}
+	var done bool
 	if prev == nil || b.now().Sub(prev.At) >= billingMinManual {
-		if _, err := b.readOne(ctx, *acc, b.config(ctx), prev); err != nil {
+		done, err = b.readOne(ctx, *acc, b.config(ctx), prev)
+		if err != nil {
 			return BillingSummary{}, err
 		}
 		b.invalidate()
 	}
-	return b.Summary(ctx, accountID)
+	v, err := b.Summary(ctx, accountID)
+	v.ReadResult = "accepted"
+	if done {
+		switch v.Status {
+		case BillingOK:
+			v.ReadResult = "success"
+		case BillingSkipped:
+			v.ReadResult = "skipped"
+		default:
+			v.ReadResult = "failed"
+		}
+	}
+	return v, err
 }
 
 // Summaries 所有账号的摘要（缓存一分钟：上游账号页、调度总览会频繁要）

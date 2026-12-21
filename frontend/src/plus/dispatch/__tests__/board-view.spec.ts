@@ -1,18 +1,18 @@
 // [plus] 上游账号看板视图测试：非在岗账号默认隐藏、KPI 仅统计在岗账号、切换显示开关与状态标签
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { createI18n } from 'vue-i18n'
+import zhPlus from '@/i18n/locales/zh/plus'
 import type { AccountRow, Board, Cols } from '../api'
 
-const { boardMock, snoozeMock, routerPushMock } = vi.hoisted(() => ({
+const { boardMock, routerPushMock } = vi.hoisted(() => ({
   boardMock: vi.fn(),
-  snoozeMock: vi.fn(),
   routerPushMock: vi.fn()
 }))
 
 vi.mock('../api', () => ({
   dispatchApi: {
     board: boardMock,
-    snooze: snoozeMock
   }
 }))
 
@@ -90,6 +90,7 @@ function makeBoard(accounts: AccountRow[]): Board {
 }
 
 const commonStubs = {
+  RouterLink: { template: '<a><slot /></a>' },
   AppLayout: { template: '<div><slot /></div>' },
   Select: {
     props: ['modelValue', 'options'],
@@ -106,6 +107,7 @@ const commonStubs = {
 function mountBoard() {
   return mount(BoardView, {
     global: {
+      plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: zhPlus } })],
       stubs: commonStubs
     }
   })
@@ -115,6 +117,14 @@ describe('BoardView (R4.4 non-serving visibility)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
+  })
+
+  it('keeps a short dotted business name in the account row', async () => {
+    boardMock.mockResolvedValue(makeBoard([makeAccount({ id: 1, name: 'claude.pro' })]))
+    const wrapper = mountBoard()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="dispatch-board-row"]').text()).toContain('claude.pro')
+    wrapper.unmount()
   })
 
   it('hides non-serving accounts by default and derives KPIs solely from activeAccounts', async () => {

@@ -516,6 +516,9 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		notifyOpenAIAutoReset(*account.ParentAccountID)
 	}
 
+	if result != nil && handleErr == nil {
+		result.incidentProof = plusCompletedHTTP(account, resp)
+	} // [plus]
 	return result, handleErr
 }
 

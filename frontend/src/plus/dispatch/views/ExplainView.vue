@@ -67,6 +67,7 @@ const route = useRoute()
 const router = useRouter()
 const groups = ref<Group[]>([])
 const accounts = ref<Record<string, string>>({})
+const servingAccountIds = ref<number[] | null>(null)
 const models = ref<string[]>([])
 const groupId = ref(Number(route.query.group_id) || 0)
 const model = ref(String(route.query.model ?? ''))
@@ -93,13 +94,19 @@ const accountSelectValue = computed<number | null>({
   }
 })
 const accountOptions = computed<SelectOption[]>(() => {
+  const allowed = servingAccountIds.value !== null ? new Set(servingAccountIds.value) : null
   const opts: SelectOption[] = Object.entries(accounts.value)
     .map(([id, name]) => ({ id: Number(id), name }))
-    .filter((a) => Number.isFinite(a.id) && a.id > 0)
+    .filter((a) => Number.isFinite(a.id) && a.id > 0 && (!allowed || allowed.has(a.id)))
     .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN') || a.id - b.id)
     .map((a) => ({ value: a.id, label: a.name, description: `#${a.id}` }))
-  if (accountId.value > 0 && !accounts.value[String(accountId.value)]) {
-    opts.unshift({ value: accountId.value, label: `#${accountId.value}` })
+  if (accountId.value > 0 && !opts.some((o) => o.value === accountId.value)) {
+    const name = accounts.value[String(accountId.value)]
+    opts.unshift({
+      value: accountId.value,
+      label: name || `#${accountId.value}`,
+      ...(name ? { description: `#${accountId.value}` } : {})
+    })
   }
   return opts
 })
@@ -115,9 +122,11 @@ async function loadGroups() {
     const ov = await dispatchApi.overview(86400)
     groups.value = ov.groups.map((g) => ({ id: g.id, name: g.name, platform: g.platform }))
     accounts.value = ov.names?.accounts ?? {}
+    servingAccountIds.value = ov.serving_account_ids ?? null
   } catch {
     groups.value = []
     accounts.value = {}
+    servingAccountIds.value = null
   }
 }
 

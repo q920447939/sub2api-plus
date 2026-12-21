@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/plus/dispatch/alloc"
@@ -64,11 +66,17 @@ func (l rulesLoader) LoadLocks(ctx context.Context) (map[int64]time.Time, error)
 
 // ---------- 事件：异步写进账号履历 ----------
 
+const timelineDedupWindow = 30 * time.Minute
+
 // timelineWriter 在请求路径上收事件，后台写库；队列满了丢弃并记日志（不能拖慢请求）
 type timelineWriter struct {
-	store  TimelineStore
-	ch     chan TimelineEntry
-	locked func(accountID int64) bool // 账号是否被人工锁定；装配时设置，早于第一个事件
+	store    TimelineStore
+	ch       chan TimelineEntry
+	locked   func(accountID int64) bool               // 账号是否被人工锁定；装配时设置，早于第一个事件
+	canPause func(accountID int64, model string) bool // 账号所在线路是否真的会被故障保护暂停（单账号或不足 KeepHealthy 时保底不暂停）
+
+	dedupMu sync.Mutex
+	dedup   map[string]time.Time // key: "accountID|model|kind" -> 上次写入时间
 }
 
 func newTimelineWriter(store TimelineStore) *timelineWriter {
@@ -94,7 +102,33 @@ func (w *timelineWriter) start(ctx context.Context) {
 
 // OnEvent 给 runtime.Guard 用
 func (w *timelineWriter) OnEvent(e runtime.Event) {
-	entry := buildTimeline(e, w.locked != nil && w.locked(e.AccountID))
+	locked := w.locked != nil && w.locked(e.AccountID)
+	canPause := !locked && (w.canPause == nil || w.canPause(e.AccountID, e.Model))
+	if !locked && !canPause {
+		at := e.At
+		if at.IsZero() {
+			at = time.Now()
+		}
+		key := fmt.Sprintf("%d|%s|%s", e.AccountID, strings.ToLower(strings.TrimSpace(e.Model)), e.Kind)
+		w.dedupMu.Lock()
+		if prev, ok := w.dedup[key]; ok && at.Sub(prev) < timelineDedupWindow {
+			w.dedupMu.Unlock()
+			return
+		}
+		if w.dedup == nil {
+			w.dedup = map[string]time.Time{}
+		}
+		if len(w.dedup) >= 512 {
+			for k, ts := range w.dedup {
+				if at.Sub(ts) >= timelineDedupWindow {
+					delete(w.dedup, k)
+				}
+			}
+		}
+		w.dedup[key] = at
+		w.dedupMu.Unlock()
+	}
+	entry := buildTimelineWithState(e, locked, canPause)
 	select {
 	case w.ch <- entry:
 	default:
@@ -104,12 +138,27 @@ func (w *timelineWriter) OnEvent(e runtime.Event) {
 
 // buildTimeline locked 为 true 时写明账号已人工锁定、系统没有调整（否则履历写「暂停分配」，页面上看是误导）
 func buildTimeline(e runtime.Event, locked bool) TimelineEntry {
+	return buildTimelineWithState(e, locked, true)
+}
+
+func buildTimelineWithState(e runtime.Event, locked, canPause bool) TimelineEntry {
 	d := time.Duration(0)
 	if !e.Until.IsZero() {
 		d = e.Until.Sub(e.At).Round(time.Second)
 	}
-	detail, _ := json.Marshal(map[string]any{"until": e.Until, "seconds": int(d.Seconds()), "attempts": e.Attempts,
-		"failures": e.Failures, "cause": e.Cause, "count": e.Count, "locked": locked})
+	detailMap := map[string]any{
+		"until":    e.Until,
+		"seconds":  int(d.Seconds()),
+		"attempts": e.Attempts,
+		"failures": e.Failures,
+		"cause":    e.Cause,
+		"count":    e.Count,
+		"locked":   locked,
+	}
+	if !locked && !canPause {
+		detailMap["paused"] = false
+	}
+	detail, _ := json.Marshal(detailMap)
 	summary := fmt.Sprintf("最近 %d 次请求中失败 %d 次（%s），暂停分配 %s；%d 分钟内第 %d 次", e.Attempts, e.Failures, e.Cause, fmtDuration(d), e.WindowMinutes, e.Count)
 	if e.Kind == runtime.EventReduce {
 		summary = fmt.Sprintf("最近 %d 次请求中失败 %d 次（%s），分配上限降至最低，进入恢复期", e.Attempts, e.Failures, e.Cause)
@@ -117,10 +166,82 @@ func buildTimeline(e runtime.Event, locked bool) TimelineEntry {
 	if e.Kind == runtime.EventEscalate {
 		summary = fmt.Sprintf("%d 分钟内第 %d 次暂停分配，建议转入受限", e.WindowMinutes, e.Count)
 	}
-	if locked {
+	switch {
+	case locked:
 		summary = lockedSummary(e, d)
+	case !canPause:
+		summary = noPauseSummary(e)
 	}
 	return TimelineEntry{AccountID: e.AccountID, Model: e.Model, Kind: string(e.Kind), Summary: summary, Detail: detail, At: e.At}
+}
+
+// noPauseSummary 线路可用账号不足、保底不暂停时的履历文案：如实写明保底继续承接未暂停
+func noPauseSummary(e runtime.Event) string {
+	if e.Kind == runtime.EventEscalate {
+		return fmt.Sprintf("%d 分钟内第 %d 次达到暂停线，但线路可用账号不足，保底继续承接未暂停", e.WindowMinutes, e.Count)
+	}
+	return fmt.Sprintf("最近 %d 次请求中失败 %d 次（%s），但线路可用账号不足，保底继续承接未暂停", e.Attempts, e.Failures, e.Cause)
+}
+
+// canPauseInCatalog 判断该账号在 model 上是否存在至少一个启用分组可满足暂停条件（除自己外至少有 keepHealthy 个正常在岗且支持该模型的候选账号）。
+// 目录尚未加载（cat == nil）或账号不在目录中时保守返回 true。
+func canPauseInCatalog(cat *Catalog, keepHealthy int, accountID int64, model string) bool {
+	if cat == nil {
+		return true
+	}
+	a := cat.Accounts[accountID]
+	if a == nil {
+		return true
+	}
+	if keepHealthy <= 0 {
+		keepHealthy = 1
+	}
+	if !a.Serving() || !a.Supports(model) {
+		return false
+	}
+	hasOtherCandidates := func(g *CatGroup) bool {
+		if !g.Active() {
+			return false
+		}
+		others := 0
+		for _, oid := range g.Accounts {
+			if oid == accountID {
+				continue
+			}
+			other := cat.Accounts[oid]
+			if other != nil && other.Serving() && other.Supports(model) {
+				others++
+				if others >= keepHealthy {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if len(a.Groups) > 0 {
+		for _, gid := range a.Groups {
+			if hasOtherCandidates(cat.Groups[gid]) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, g := range cat.Groups {
+		if !g.Active() {
+			continue
+		}
+		contains := false
+		for _, oid := range g.Accounts {
+			if oid == accountID {
+				contains = true
+				break
+			}
+		}
+		if contains && hasOtherCandidates(g) {
+			return true
+		}
+	}
+	return false
 }
 
 // lockedSummary 账号被人工锁定时的履历文案：写清楚本来会怎么处理、实际没有动

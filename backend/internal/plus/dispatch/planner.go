@@ -62,7 +62,14 @@ func (p Planner) Cover(ctx context.Context, plan Plan, item Item, cat *Catalog) 
 			case det == nil:
 				row.Why = "检测项类型已不支持"
 			default:
-				if ok, why := det.Supports(ctx, plan.Platform, m); !ok {
+				var ok bool
+				var why string
+				if is, has := det.(ItemSupporter); has {
+					ok, why = is.SupportsItem(ctx, item, plan.Platform, m)
+				} else {
+					ok, why = det.Supports(ctx, plan.Platform, m)
+				}
+				if !ok {
 					row.Why = why
 					break
 				}

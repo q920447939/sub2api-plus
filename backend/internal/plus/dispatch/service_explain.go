@@ -50,11 +50,11 @@ func (s *Service) Explain(ctx context.Context, accountID, groupID int64, model s
 	v := &ExplainView{AsOf: st.now, Apply: st.cfg.Apply, GroupID: groupID, Model: model, Rows: []ExplainRow{}, Names: st.names()}
 	switch {
 	case groupID > 0 && model != "":
-		s.explainLane(st, v, groupID, model)
+		s.explainLane(st, v, groupID, model, accountID)
 	case groupID > 0:
 		l := st.lanes()
 		for _, m := range l.GroupModels(groupID) {
-			s.explainLane(st, v, groupID, m.Model)
+			s.explainLane(st, v, groupID, m.Model, accountID)
 		}
 	case accountID > 0:
 		a := st.cat.Accounts[accountID]
@@ -82,7 +82,7 @@ func (s *Service) Explain(ctx context.Context, accountID, groupID int64, model s
 		sort.Strings(models)
 		for _, gid := range a.Groups {
 			for _, m := range models {
-				s.explainLane(st, v, gid, m)
+				s.explainLane(st, v, gid, m, accountID)
 			}
 		}
 	default:
@@ -106,8 +106,8 @@ func (s *Service) Explain(ctx context.Context, accountID, groupID int64, model s
 	return v, nil
 }
 
-// explainLane 把一条线路的所有账号（含被排除的）都列出来
-func (s *Service) explainLane(st *state, v *ExplainView, groupID int64, model string) {
+// explainLane 把一条线路上参与调度（或指定的目标）账号解释出来
+func (s *Service) explainLane(st *state, v *ExplainView, groupID int64, model string, targetAccountID int64) {
 	g := st.cat.Groups[groupID]
 	if g == nil {
 		return
@@ -123,10 +123,16 @@ func (s *Service) explainLane(st *state, v *ExplainView, groupID int64, model st
 		}
 		switch {
 		case !a.Serving():
+			if targetAccountID == 0 || id != targetAccountID {
+				continue
+			}
 			chain := []Reason{{Code: ReasonNotServing, Detail: notServingText(a)}}
 			rows = append(rows, ExplainRow{AccountID: id, AccountName: a.Name, GroupID: groupID, Model: model, Gate: "block",
 				Reason: Dominant(chain), Chain: chain, Steps: []alloc.Step{}})
 		case !a.Supports(model):
+			if targetAccountID == 0 || id != targetAccountID {
+				continue
+			}
 			chain := []Reason{{Code: ReasonNotSupporting, Detail: "账号没有这个模型"}}
 			rows = append(rows, ExplainRow{AccountID: id, AccountName: a.Name, GroupID: groupID, Model: model, Gate: "block",
 				Reason: Dominant(chain), Chain: chain, Steps: []alloc.Step{}})
@@ -135,9 +141,7 @@ func (s *Service) explainLane(st *state, v *ExplainView, groupID int64, model st
 		}
 	}
 	if len(cands) == 0 {
-		if len(rows) > 0 {
-			v.Mode, v.LaneDead = "dead", true
-		}
+		v.Mode, v.LaneDead = "dead", true
 		v.Rows = append(v.Rows, sortExplain(rows)...)
 		return
 	}

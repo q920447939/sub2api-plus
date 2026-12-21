@@ -12,10 +12,12 @@ export type Gran = 'hour' | 'day'
 export interface Slot {
   t: number
   n: number
+  failed?: number
   score: number | null
   status: Status
   err_pct?: number
   ttft?: number
+  reasons?: string[]
 }
 
 export interface Cols {
@@ -138,8 +140,7 @@ export interface AccountRow {
   billing?: BillingBrief
   /** 余额 / Key 闸门：明确读到用完或 Key 失效时才有，列表上亮「已停分配」 */
   gate?: GateBrief
-  /** 「已知」：到这个时间之前不提醒 */
-  snooze_until?: string
+  incidents?: IncidentHint[]
   /** 人工锁定：到这个时间之前系统不自动调整 */
   lock_until?: string
 }
@@ -289,6 +290,8 @@ export interface RecordView {
 }
 
 export interface AccountDetail {
+  incident_activity?: (Pick<IncidentEvent, 'id' | 'incident_id' | 'at' | 'action' | 'actor_id' | 'actor_name'> & { type_code: IncidentType; member_priority?: string })[]
+  incidents?: Incident[]
   account: AccountRow
   models: ModelRow[]
   quiet: number
@@ -379,6 +382,7 @@ export interface TypeSpec {
   identity: boolean
   has_prompt: boolean
   has_answers: boolean
+  has_aliases?: boolean
   rule_text: string
   rule_fields: RuleField[]
   default_every: number
@@ -499,6 +503,7 @@ export interface BillingBrief {
 }
 
 export interface BillingSummary {
+  read_result?: 'accepted' | 'skipped' | 'success' | 'failed'
   account_id: number
   /** sub2api | newapi | unsupported；空 = 还没读过 */
   kind: '' | 'sub2api' | 'newapi' | 'unsupported'
@@ -877,20 +882,84 @@ export interface GuardedAcc {
   groups?: number
 }
 
-export interface TodoItem {
-  platform: string
-  level: 'bad' | 'warn'
-  /** 标签：具体失败原因 / 成功率偏低 / 故障降权 / 反复暂停 / 零权重 / 余额用完 / 检测测不了 / 线路没有账号可接 */
-  kind: string
-  /** 线路类待办没有具体账号（0） */
-  account_id: number
+export type IncidentType = 'BALANCE_LOW' | 'KEY_INVALID' | 'SUCCESS_RATE_LOW' | 'LANE_DEAD' | 'DETECT_FAIL' | 'DETECT_STALE' | 'ZERO_WEIGHT' | 'REPEAT_PAUSE'
+export type IncidentStatus = 'open' | 'acknowledged' | 'snoozed' | 'verifying' | 'resolved' | 'dismissed'
+export interface IncidentHint {
+  result?: 'normal' | 'unknown' | 'abnormal'
+  blocked?: boolean
+  member_priority?: string
+  id: number
+  priority: 'P0' | 'P1' | 'P2' | 'P3'
+  type_code: IncidentType
+  status: IncidentStatus
+}
+export interface IncidentEvidence {
+  source_at?: string
+  reading_at?: string
+  gate_at?: string
+  blocked?: boolean
+  balance?: number
+  hours_left?: number
+  unlimited?: boolean
+  reading_status?: string
+  ok_15m?: number
+  fail_15m?: number
+  ok_24h?: number
+  fail_24h?: number
+  min_samples?: number
+  basis?: string
+  window?: string
+  latest_sample?: string
+  reason?: string
+  reduced?: boolean
   group_id?: number
   model?: string
-  name: string
-  groups: string[]
-  ok: number
-  fail: number
-  detail: string
+  plan_id?: number
+  interval_minutes?: number
+  count?: number
+}
+export interface Incident extends IncidentHint {
+  version: number
+  platform: string
+  scope_type: string
+  scope_key: string
+  result: 'normal' | 'unknown' | 'abnormal'
+  first_at: string
+  last_abnormal_at: string
+  observed_at: string
+  verify_at?: string
+  snooze_until?: string
+  acknowledged_at?: string
+  acknowledged_by?: number
+  acknowledged_name?: string
+  closed_at?: string
+  cleared_at?: string
+  close_reason?: string
+  actor_id?: number
+  recurrence_of?: number
+  cause_id?: number
+  evidence: IncidentEvidence
+  members: {
+    account_id: number
+    platform: string
+    result: string
+    priority?: string
+    joined_at: string
+    released_at?: string
+    release_reason?: string
+    evidence: IncidentEvidence
+  }[]
+}
+export interface IncidentEvent {
+  id: number
+  incident_id: number
+  at: string
+  action: string
+  actor_id?: number
+  actor_name?: string
+  account_id?: number
+  before?: Incident
+  after: Incident
 }
 
 // ---------- 检测健康 / 零流量 / 份额历史（运营可观测） ----------
@@ -983,9 +1052,8 @@ export interface Overview {
   groups: OverviewGroup[]
   /** 故障保护中的账号，按账号去重（各分组里的「故障保护中」是同一批账号重复出现） */
   guarded: GuardedAcc[]
-  todo: TodoItem[]
-  /** 标了「已知」、暂时不列出的账号数 */
-  snoozed: number
+  incidents: Incident[]
+  serving_account_ids?: number[]
   names: NameMap
 }
 
@@ -1126,6 +1194,7 @@ export interface GateState {
 
 /** 账号页余额卡上的闸门行 */
 export interface GateView {
+  read_result?: BillingSummary['read_result']
   account_id: number
   state?: GateState
   blocked: boolean
@@ -1289,6 +1358,8 @@ export interface AuditEntry {
   target_type: 'weight' | 'detect' | 'config'
   target_id: string
   summary: string
+  before?: unknown
+  after?: unknown
   created_at: string
 }
 
@@ -1309,7 +1380,11 @@ export const dispatchApi = {
   retest: (id: number, item: number, models: string[], repeat = 1, onlyUntested = false) =>
     post<RetestResult>(`/accounts/${id}/probes/${item}/retest`, { models, repeat, only_untested: onlyUntested }),
   ignore: (id: number, item: number, model: string, on: boolean) => post(`/accounts/${id}/probes/${item}/ignore`, { model, on }),
-  snooze: (id: number, on: boolean) => post(`/accounts/${id}/snooze`, { on }),
+  incidents: (account_id?: number, before?: number, platform?: string) =>
+    get<{ items: Incident[]; has_more: boolean }>('/incidents', { view: 'history', paged: 1, account_id, before, platform }),
+  incident: (id: number, before?: number) => get<{ item: Incident; events: IncidentEvent[]; has_more: boolean }>(`/incidents/${id}`, { before }),
+  incidentAction: (id: number, version: number, action: string, reason?: string) =>
+    post<Incident>(`/incidents/${id}/actions`, { action, reason, version }),
   lock: (id: number, on: boolean) => post(`/accounts/${id}/lock`, { on }),
   billing: (id: number) => get<BillingSummary>(`/accounts/${id}/billing`),
   billingRead: (id: number) => post<BillingSummary>(`/accounts/${id}/billing/read`),
@@ -1331,7 +1406,13 @@ export const dispatchApi = {
   undo: (id: number) => post(`/records/${id}/undo`),
   badges: () => get<Record<string, string>>('/badges'),
   runtime: () => get<RuntimeView>('/runtime'),
-  timeline: (accountId = 0, days = 30) => get<TimelineEntry[]>('/timeline', { account_id: accountId, days }),
+  timeline: (accountId = 0, days = 30, beforeId?: number, limit?: number) =>
+    get<TimelineEntry[]>('/timeline', {
+      account_id: accountId,
+      days,
+      ...(beforeId ? { before_id: beforeId } : {}),
+      ...(limit ? { limit } : {})
+    }),
   overview: (windowSec?: number) => get<Overview>('/overview', windowSec != null ? { window: windowSec } : undefined),
   detectHealth: () => get<DetectHealth>('/detect/health'),
   silence: (id: number) => get<SilenceView>(`/accounts/${id}/silence`),

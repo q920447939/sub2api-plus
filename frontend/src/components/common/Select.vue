@@ -12,6 +12,7 @@
       :aria-describedby="ariaDescribedby"
       :class="[
         'select-trigger',
+        props.size === 'sm' && 'select-trigger-sm',
         isOpen && 'select-trigger-open',
         error && 'select-trigger-error',
         disabled && 'select-trigger-disabled'
@@ -39,7 +40,7 @@
       <span class="select-icon">
         <Icon
           name="chevronDown"
-          size="md"
+          :size="props.size === 'sm' ? 'sm' : 'md'"
           :class="['transition-transform duration-200', isOpen && 'rotate-180']"
         />
       </span>
@@ -144,6 +145,7 @@ interface Props {
   placeholder?: string
   disabled?: boolean
   error?: boolean
+  size?: 'sm' | 'md'
   searchable?: boolean | 'auto'
   searchPlaceholder?: string
   emptyText?: string
@@ -170,6 +172,7 @@ interface Emits {
 const props = withDefaults(defineProps<Props>(), {
   disabled: false,
   error: false,
+  size: 'md',
   searchable: 'auto',
   creatable: false,
   creatablePrefix: '',
@@ -528,6 +531,10 @@ onUnmounted(() => {
   @apply focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/30;
   @apply hover:border-gray-300 dark:hover:border-dark-500;
   @apply cursor-pointer;
+}
+
+.select-trigger-sm {
+  @apply rounded-lg px-2.5 py-1.5 text-xs gap-1;
 }
 
 .select-trigger-open {

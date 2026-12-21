@@ -1,7 +1,9 @@
 package dispatch
 
 import (
+	"fmt"
 	"math"
+	"sort"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/plus/channelstatus"
@@ -80,10 +82,12 @@ func (h Health) StatusOf(score *int) Status {
 type Slot struct {
 	T       int64    `json:"t"`
 	N       int64    `json:"n"`
+	Failed  int64    `json:"failed,omitempty"`
 	Score   *int     `json:"score"`
 	Status  Status   `json:"status"`
 	ErrPct  *float64 `json:"err_pct,omitempty"`
 	TTFT    *float64 `json:"ttft,omitempty"` // 秒
+	Reasons []string `json:"reasons,omitempty"`
 	Adjusts int      `json:"adjusts,omitempty"`
 }
 
@@ -142,7 +146,10 @@ func (h Health) Timeline(t *TrafficSet, f TFilter, g Gran, n int) []Slot {
 			failed = a.accountFailed()
 			total = a.Requests + failed
 		}
-		s := Slot{T: starts[i], N: total, Score: sc, Status: h.StatusOf(sc)}
+		s := Slot{T: starts[i], N: total, Failed: failed, Score: sc, Status: h.StatusOf(sc)}
+		if failed > 0 {
+			s.Reasons = slotReasons(a, failed, accountScoped)
+		}
 		if total > 0 {
 			e := round1(float64(failed) * 100 / float64(total))
 			s.ErrPct = &e
@@ -152,6 +159,54 @@ func (h Health) Timeline(t *TrafficSet, f TFilter, g Gran, n int) []Slot {
 			s.TTFT = &v
 		}
 		out[i] = s
+	}
+	return out
+}
+
+func slotReasons(a Agg, failed int64, accountScoped bool) []string {
+	limited := a.ClientLimited
+	if accountScoped {
+		limited = a.AttemptLimited
+		if limited == 0 && a.AttemptFails() == 0 && a.Limited > 0 {
+			limited = a.Limited
+		}
+	}
+	known := a.AuthFail + limited + a.Upstream5xx + a.TimeoutFail + a.NoAccountFail
+	var other int64
+	if failed > known {
+		other = failed - known
+	}
+	type item struct {
+		label string
+		count int64
+		order int
+	}
+	candidates := []item{
+		{label: "鉴权/余额", count: a.AuthFail, order: 0},
+		{label: "429 限流", count: limited, order: 1},
+		{label: "上游 5xx", count: a.Upstream5xx, order: 2},
+		{label: "超时/断流", count: a.TimeoutFail, order: 3},
+		{label: "无可用账号", count: a.NoAccountFail, order: 4},
+		{label: "上游报错", count: other, order: 5},
+	}
+	var items []item
+	for _, c := range candidates {
+		if c.count > 0 {
+			items = append(items, c)
+		}
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].count != items[j].count {
+			return items[i].count > items[j].count
+		}
+		return items[i].order < items[j].order
+	})
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = fmt.Sprintf("%s %d", it.label, it.count)
 	}
 	return out
 }

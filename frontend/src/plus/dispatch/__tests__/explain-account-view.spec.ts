@@ -46,7 +46,6 @@ vi.mock('../api', () => ({
     config: configMock,
     timeline: timelineMock,
     silence: vi.fn().mockResolvedValue(null),
-    snooze: vi.fn(),
     undo: vi.fn()
   }
 }))
@@ -84,7 +83,18 @@ const commonStubs = {
     template: '<a :data-to="typeof to === \'string\' ? to : JSON.stringify(to)"><slot /></a>'
   },
   ApplyOff: { template: '<div />' },
-  StatusBar: { template: '<div />' },
+  StatusBar: {
+    props: {
+      bars: { type: Array, default: () => [] },
+      gran: { type: String, default: 'hour' },
+      marks: { type: Array, default: () => [] },
+      tall: { type: Boolean, default: false },
+      showAxis: { type: Boolean, default: false },
+      clickable: { type: Boolean, default: false }
+    },
+    emits: ['select-slot'],
+    template: '<div data-testid="stub-status-bar" :data-show-axis="String(showAxis)" :data-clickable="String(clickable)" />'
+  },
   WeightDialog: { template: '<div />' },
   ExplainDialog: { template: '<div />' },
   ProbeDialog: { template: '<div />' },
@@ -125,8 +135,7 @@ function makeOverview(): Overview {
       }
     ],
     guarded: [],
-    todo: [],
-    snoozed: 0,
+    incidents: [],
     names: {
       accounts: {
         '2': 'Zeta-上游',
@@ -354,7 +363,84 @@ describe('ExplainView (R5.3 selectors)', () => {
     await flushPromises()
     expect(explainAccountMock).toHaveBeenLastCalledWith(2, '')
   })
+
+  it('filters account dropdown via serving_account_ids (including empty []) while keeping ?account_id= fallback', async () => {
+    overviewMock.mockResolvedValue({
+      ...makeOverview(),
+      serving_account_ids: [1],
+      names: {
+        accounts: { '1': 'Alpha-上游', '2': 'Zeta-上游', '3': 'Disabled-上游' },
+        groups: { '10': 'Claude 主力池' }
+      }
+    })
+    const w1 = mount(ExplainView, { global: { plugins: [createTestI18n()], stubs: commonStubs } })
+    await flushPromises()
+    await w1.get('[data-testid="dispatch-explain-account"] button.select-trigger').trigger('click')
+    expect(w1.findAll('[data-testid="dispatch-explain-account"] [role="option"]').map((o) => o.text())).toEqual([
+      'Alpha-上游#1'
+    ])
+
+    // Empty serving_account_ids: [] must exclude all non-serving accounts instead of falling back to unfiltered
+    overviewMock.mockResolvedValue({
+      ...makeOverview(),
+      serving_account_ids: [],
+      names: {
+        accounts: { '1': 'Alpha-上游', '2': 'Zeta-上游' },
+        groups: { '10': 'Claude 主力池' }
+      }
+    })
+    mockRoute.query = { account_id: '2' }
+    const wEmpty = mount(ExplainView, { global: { plugins: [createTestI18n()], stubs: commonStubs } })
+    await flushPromises()
+    await wEmpty.get('[data-testid="dispatch-explain-account"] button.select-trigger').trigger('click')
+    expect(wEmpty.findAll('[data-testid="dispatch-explain-account"] [role="option"]').map((o) => o.text())).toEqual([
+      'Zeta-上游#2'
+    ])
+  })
 })
+
+function makeAccountDetail(patch: Partial<AccountDetail> = {}): AccountDetail {
+  return {
+    account: {
+      id: 42,
+      name: 'Claude-42',
+      platform: 'anthropic',
+      group_ids: [10],
+      created_at: '2026-11-01T00:00:00Z',
+      is_new: false,
+      last_at: '2026-12-13T02:30:00Z',
+      last_hour: 1765591200,
+      cols: {
+        score: 92,
+        status: 'up',
+        hours: 24,
+        n24: 120,
+        failed: 2,
+        err_pct: 1.7,
+        ttft: 1.5,
+        tps: 44,
+        cache: 70,
+        cache_read: 9000
+      },
+      bars: [],
+      week_ok: 800,
+      week_fail: 4,
+      fail_models: [],
+      probes: [],
+      rules: [],
+      marks: [],
+      needs: false,
+      guard: []
+    },
+    models: [],
+    quiet: 0,
+    groups: [],
+    records: [],
+    names: { accounts: { '42': 'Claude-42' }, groups: { '10': 'Claude 主力池' } },
+    platform: 'anthropic',
+    ...patch
+  }
+}
 
 describe('AccountView (R5.4 错误日志 Ops link)', () => {
   beforeEach(() => {
@@ -365,50 +451,22 @@ describe('AccountView (R5.4 错误日志 Ops link)', () => {
     timelineMock.mockResolvedValue([])
   })
 
-  it('renders 错误日志 header link to /admin/ops with platform, accountId, and 24h upstream query', async () => {
-    const detail: AccountDetail = {
-      account: {
-        id: 42,
-        name: 'Claude-42',
-        platform: 'anthropic',
-        group_ids: [10],
-        created_at: '2026-11-01T00:00:00Z',
-        is_new: false,
-        last_at: '2026-12-13T02:30:00Z',
-        last_hour: 1765591200,
-        cols: {
-          score: 92,
-          status: 'up',
-          hours: 24,
-          n24: 120,
-          failed: 2,
-          err_pct: 1.7,
-          ttft: 1.5,
-          tps: 44,
-          cache: 70,
-          cache_read: 9000
-        },
-        bars: [],
-        week_ok: 800,
-        week_fail: 4,
-        fail_models: [],
-        probes: [],
-        rules: [],
-        marks: [],
-        needs: false,
-        guard: []
-      },
-      models: [],
-      quiet: 0,
-      groups: [],
-      records: [],
-      names: { accounts: { '42': 'Claude-42' }, groups: { '10': 'Claude 主力池' } },
-      platform: 'anthropic'
-    }
+  it('keeps a short dotted business name in the account heading', async () => {
+    const detail = makeAccountDetail()
+    detail.account.name = 'claude.pro'
     accountMock.mockResolvedValue(detail)
+    const wrapper = mount(AccountView, { global: { plugins: [createTestI18n()], stubs: commonStubs } })
+    await flushPromises()
+    expect(wrapper.get('h1').text()).toBe('claude.pro')
+    wrapper.unmount()
+  })
+
+  it('renders 错误日志 header link to /admin/ops with platform, accountId, and 24h upstream query', async () => {
+    accountMock.mockResolvedValue(makeAccountDetail())
 
     const wrapper = mount(AccountView, {
       global: {
+        plugins: [createTestI18n()],
         stubs: commonStubs
       }
     })
@@ -427,5 +485,170 @@ describe('AccountView (R5.4 错误日志 Ops link)', () => {
         error_type: 'upstream'
       }
     })
+  })
+
+  it('navigates to /admin/ops with tr=custom, start_time, and end_time when StatusBar emits select-slot', async () => {
+    const slotTs = 1765591200
+    accountMock.mockResolvedValue(
+      makeAccountDetail({
+        account: {
+          ...makeAccountDetail().account,
+          bars: [{ t: slotTs, n: 20, failed: 3, score: 72, status: 'warn' }]
+        }
+      })
+    )
+
+    const wrapper = mount(AccountView, {
+      global: { plugins: [createTestI18n()], stubs: commonStubs }
+    })
+    await flushPromises()
+
+    const statusBar = wrapper.getComponent(commonStubs.StatusBar)
+    expect(statusBar.attributes('data-show-axis')).toBe('true')
+    expect(statusBar.attributes('data-clickable')).toBe('true')
+
+    statusBar.vm.$emit('select-slot', { t: slotTs, n: 20, failed: 3, score: 72, status: 'warn' })
+    await flushPromises()
+
+    expect(routerPushMock).toHaveBeenCalledWith({
+      path: '/admin/ops',
+      query: {
+        platform: 'anthropic',
+        account_id: '42',
+        tr: 'custom',
+        start_time: new Date(slotTs * 1000).toISOString(),
+        end_time: new Date((slotTs + 3600) * 1000).toISOString(),
+        open_error_details: '1',
+        error_type: 'upstream'
+      }
+    })
+  })
+
+  it('uses the local balance evidence at event time, not the site or latest reading', async () => {
+    const event = { at: new Date().toISOString(), incident_id: 13, type_code: 'BALANCE_LOW' as const }
+    accountMock.mockResolvedValue(makeAccountDetail({ incident_activity: [
+      { ...event, id: 3, action: 'resolved' },
+      { ...event, id: 2, action: 'escalated', member_priority: 'P0' },
+      { ...event, id: 1, action: 'opened', member_priority: 'P2' }
+    ] }))
+    const w = mount(AccountView, { global: { plugins: [createTestI18n()], stubs: commonStubs } })
+    await flushPromises()
+    const history = w.get('[data-testid=dispatch-history]').text()
+    expect(history).toContain('余额事项 · 已恢复')
+    expect(history).toContain('余额不足 · 优先级提高')
+    expect(history).toContain('余额预警 · 首次发现')
+    expect(history).not.toMatch(/#13|暂停分配/)
+    w.unmount()
+  })
+
+  it('hides billing card and gate-probe button when billing is unsupported or skipped, with honest gate copy', async () => {
+    for (const billing of [
+      { kind: 'unsupported' as const, status: 'skipped' as const, message: '不支持' },
+      { kind: 'sub2api' as const, status: 'skipped' as const, message: '跳过' }
+    ]) {
+      accountMock.mockResolvedValue(
+        makeAccountDetail({
+          billing,
+          gate: { blocked: false, state: null }
+        })
+      )
+      const w = mount(AccountView, { global: { plugins: [createTestI18n()], stubs: commonStubs } })
+      await flushPromises()
+
+      expect(w.find('[data-testid="dispatch-billing"]').exists()).toBe(false)
+      expect(w.find('[data-testid="dispatch-gate-probe"]').exists()).toBe(false)
+      expect(w.find('[data-testid="dispatch-gate-ack"]').exists()).toBe(false)
+      expect(w.find('[data-testid="dispatch-gate-tag"]').text()).toBe('不支持查余额')
+      const gateText = w.find('[data-testid="dispatch-gate"]').text()
+      expect(gateText).toContain('该上游不支持主动查询账单余额')
+      expect(gateText).toContain('当实时请求报错「余额不足」或「Key 鉴权失败」达到阈值时自动暂停常规分配')
+    }
+
+    // Unsupported billing with real hot_path ok state (e.g. 腾讯云hy4-0.5 in prod) never claims active balance reading
+    accountMock.mockResolvedValue(
+      makeAccountDetail({
+        billing: { kind: 'unsupported', status: 'skipped', message: '不支持' },
+        gate: {
+          blocked: false,
+          state: { account_id: 42, kind: 'balance', state: 'ok', source: 'hot_path', observed_at: '2026-12-14T12:51:52Z' }
+        }
+      })
+    )
+    const wHotPathOk = mount(AccountView, { global: { plugins: [createTestI18n()], stubs: commonStubs } })
+    await flushPromises()
+    expect(wHotPathOk.find('[data-testid="dispatch-billing"]').exists()).toBe(false)
+    expect(wHotPathOk.find('[data-testid="dispatch-gate-probe"]').exists()).toBe(false)
+    expect(wHotPathOk.find('[data-testid="dispatch-gate-ack"]').exists()).toBe(false)
+    expect(wHotPathOk.find('[data-testid="dispatch-gate-tag"]').text()).toBe('调用正常（不查余额）')
+    expect(wHotPathOk.find('[data-testid="dispatch-gate"]').text()).not.toContain('读到余额正常')
+    expect(wHotPathOk.find('[data-testid="dispatch-gate"]').text()).toContain('该上游不支持主动查询账单余额')
+
+    // Blocked gate shows ack button and honest recovery instructions
+    accountMock.mockResolvedValue(
+      makeAccountDetail({
+        billing: { kind: 'unsupported', status: 'skipped', message: '不支持' },
+        gate: {
+          blocked: true,
+          state: { account_id: 42, kind: 'balance', state: 'empty', source: 'hot_path', observed_at: '2026-12-14T12:05:00Z' }
+        }
+      })
+    )
+    const wBlocked = mount(AccountView, { global: { plugins: [createTestI18n()], stubs: commonStubs } })
+    await flushPromises()
+    expect(wBlocked.find('[data-testid="dispatch-gate-ack"]').exists()).toBe(true)
+    expect(wBlocked.find('[data-testid="dispatch-gate"]').text()).not.toContain('下一轮余额读取')
+
+    // Supported billing shows both billing card and gate-probe button
+    accountMock.mockResolvedValue(
+      makeAccountDetail({
+        billing: { kind: 'sub2api', status: 'ok', balance: 25.5 },
+        gate: { blocked: false, state: null }
+      })
+    )
+    const wSupported = mount(AccountView, { global: { plugins: [createTestI18n()], stubs: commonStubs } })
+    await flushPromises()
+    expect(wSupported.find('[data-testid="dispatch-billing"]').exists()).toBe(true)
+    expect(wSupported.find('[data-testid="dispatch-gate-probe"]').exists()).toBe(true)
+    expect(wSupported.find('[data-testid="dispatch-gate-tag"]').text()).toBe('还没读到余额')
+  })
+
+  it('paginates timeline via before_id cursor on 加载更多 and deduplicates appended entries', async () => {
+    accountMock.mockResolvedValue(makeAccountDetail())
+    const page1 = Array.from({ length: 50 }, (_, idx) => ({
+      id: 100 - idx,
+      account_id: 42,
+      model: 'claude-sonnet-4-6',
+      kind: 'avoid',
+      summary: `事件 #${100 - idx}`,
+      at: new Date(Date.now() - idx * 60_000).toISOString()
+    }))
+    const page2 = [
+      // Duplicate id 51 plus one older entry 50
+      page1[49],
+      {
+        id: 50,
+        account_id: 42,
+        model: 'claude-opus-4-6',
+        kind: 'reduce',
+        summary: '事件 #50',
+        at: new Date(Date.now() - 50 * 60_000).toISOString()
+      }
+    ]
+    timelineMock.mockResolvedValueOnce(page1).mockResolvedValueOnce(page2)
+
+    const wrapper = mount(AccountView, { global: { plugins: [createTestI18n()], stubs: commonStubs } })
+    await flushPromises()
+
+    expect(timelineMock).toHaveBeenCalledWith(42, 30, undefined, 50)
+    expect(wrapper.findAll('[data-testid="dispatch-history-event"]')).toHaveLength(50)
+    const loadMoreBtn = wrapper.find('[data-testid="dispatch-history-load-more"]')
+    expect(loadMoreBtn.exists()).toBe(true)
+
+    await loadMoreBtn.trigger('click')
+    await flushPromises()
+
+    expect(timelineMock).toHaveBeenLastCalledWith(42, 30, 51, 50)
+    expect(wrapper.findAll('[data-testid="dispatch-history-event"]')).toHaveLength(51)
+    expect(wrapper.find('[data-testid="dispatch-history-load-more"]').exists()).toBe(false)
   })
 })

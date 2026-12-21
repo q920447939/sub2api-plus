@@ -210,29 +210,30 @@ func (st *state) accountProbes(a *CatAccount, models []laneModel) []ProbeTag {
 
 // AccountRow 账号列表的一行（一份运营摘要）
 type AccountRow struct {
-	ID            int64       `json:"id"`
-	Name          string      `json:"name"`
-	Platform      string      `json:"platform"`
-	Serving       bool        `json:"serving"`
-	Schedulable   bool        `json:"schedulable"`
-	AccountStatus string      `json:"account_status"`
-	Groups        []int64     `json:"group_ids"`
-	CreatedAt   time.Time   `json:"created_at"`
-	IsNew       bool        `json:"is_new"`
-	LastAt      *time.Time  `json:"last_at"`   // 最近一次请求（近 2 小时内才有精确时间）
-	LastHour    *int64      `json:"last_hour"` // 否则给最近有请求的小时
-	Cols        Cols        `json:"cols"`
-	Bars        []Slot      `json:"bars"`
-	WeekOK      int64       `json:"week_ok"`
-	WeekFail    int64       `json:"week_fail"`
-	FailModels  []FailModel `json:"fail_models"` // 调用失败多（真实流量）；「模型异常」只来自身份类检测（见 Probes）
-	Probes      []ProbeTag  `json:"probes"`
-	Rules       []Rule      `json:"rules"`
-	Marks       []time.Time `json:"marks"`                  // 调整发生的时间（状态条上标出来）
-	Needs       bool        `json:"needs"`                  // 需要处理：健康分降级 / 异常、有模型异常、有检测没通过
-	LockUntil   *time.Time  `json:"lock_until,omitempty"`   // 人工锁定：到这个时间之前系统不自动调整
-	Guard       []GuardTag  `json:"guard"`                  // 故障保护现在的状态（暂停分配中、恢复期久未升档、建议转入受限）
-	SnoozeUntil *time.Time  `json:"snooze_until,omitempty"` // 「已知」：到这个时间之前不提醒
+	ID            int64          `json:"id"`
+	Name          string         `json:"name"`
+	Platform      string         `json:"platform"`
+	Serving       bool           `json:"serving"`
+	Schedulable   bool           `json:"schedulable"`
+	AccountStatus string         `json:"account_status"`
+	Groups        []int64        `json:"group_ids"`
+	CreatedAt     time.Time      `json:"created_at"`
+	IsNew         bool           `json:"is_new"`
+	LastAt        *time.Time     `json:"last_at"`   // 最近一次请求（近 2 小时内才有精确时间）
+	LastHour      *int64         `json:"last_hour"` // 否则给最近有请求的小时
+	Cols          Cols           `json:"cols"`
+	Bars          []Slot         `json:"bars"`
+	WeekOK        int64          `json:"week_ok"`
+	WeekFail      int64          `json:"week_fail"`
+	FailModels    []FailModel    `json:"fail_models"` // 调用失败多（真实流量）；「模型异常」只来自身份类检测（见 Probes）
+	Probes        []ProbeTag     `json:"probes"`
+	Rules         []Rule         `json:"rules"`
+	Marks         []time.Time    `json:"marks"` // 调整发生的时间（状态条上标出来）
+	LockUntil     *time.Time     `json:"lock_until,omitempty"`
+	Needs         bool           `json:"needs"`
+	Incidents     []IncidentHint `json:"incidents"`
+	Guard         []GuardTag     `json:"guard"` // 故障保护现在的状态（暂停分配中、恢复期久未升档、建议转入受限）
+	SnoozeUntil   *time.Time     `json:"-"`     // Go-only compatibility, never a state source
 	// State 调度状态（和调度总览同一个口径）；FailReason 近 24 小时最多的失败原因（认不出时是「上游报错」）
 	State      string `json:"state"`
 	FailReason string `json:"fail_reason,omitempty"`
@@ -305,13 +306,7 @@ func (s *Service) accountRow(ctx context.Context, st *state, a *CatAccount, g Gr
 			r.Rules = append(r.Rules, x)
 		}
 	}
-	r.Needs = r.Cols.Status == channelstatus.StatusDown || r.Cols.Status == channelstatus.StatusWarn || len(r.FailModels) > 0
-	for _, p := range r.Probes {
-		if p.State == "fail" {
-			r.Needs = true
-		}
-	}
-	attend(&r, st.guardOf(a.ID), st.snooze[a.ID])
+	attend(&r, st.guardOf(a.ID))
 	if u, locked := st.locks[a.ID]; locked {
 		r.LockUntil = &u
 	}
@@ -406,6 +401,11 @@ func (s *Service) Board(ctx context.Context, g Gran) (*Board, error) {
 	s.attachStates(ctx, st, b.Accounts)
 	s.attachBilling(ctx, b.Accounts)
 	s.attachGate(b.Accounts)
+	items, err := s.activeIncidents(ctx, 0)
+	if err != nil {
+		return nil, err
+	}
+	attachIncidents(b.Accounts, items)
 	for k, p := range plat {
 		p.Cols = st.cols(TFilter{Accounts: platAcc[k]})
 		b.Platforms = append(b.Platforms, *p)
@@ -467,13 +467,15 @@ type AccountLane struct {
 
 // AccountDetail 账号详情
 type AccountDetail struct {
-	Account  AccountRow   `json:"account"`
-	Models   []ModelRow   `json:"models"`
-	Quiet    int          `json:"quiet"` // 另有几个模型请求很少（不列出）
-	Groups   []GroupRow   `json:"groups"`
-	Records  []RecordView `json:"records"`
-	Names    NameMap      `json:"names"`
-	Platform string       `json:"platform"`
+	IncidentActivity []IncidentActivity `json:"incident_activity"`
+	Incidents        []Incident         `json:"incidents"`
+	Account          AccountRow         `json:"account"`
+	Models           []ModelRow         `json:"models"`
+	Quiet            int                `json:"quiet"` // 另有几个模型请求很少（不列出）
+	Groups           []GroupRow         `json:"groups"`
+	Records          []RecordView       `json:"records"`
+	Names            NameMap            `json:"names"`
+	Platform         string             `json:"platform"`
 	// Billing 上游余额和实际倍率（不是 API Key 账号、或还没读过时只有 account_id）
 	Billing *BillingSummary `json:"billing,omitempty"`
 	// Gate 余额 / Key 闸门（账号页余额卡上的那一行）
@@ -521,6 +523,19 @@ func (s *Service) Account(ctx context.Context, id int64, g Gran) (*AccountDetail
 	s.attachStates(ctx, st, one)
 	s.attachBilling(ctx, one)
 	s.attachGate(one)
+	items, err := s.activeIncidents(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	attachIncidents(one, items)
+	d.Incidents = items
+	d.IncidentActivity = []IncidentActivity{}
+	if s.DB != nil {
+		d.IncidentActivity, err = NewRepository(s.DB).incidentActivity(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+	}
 	d.Account = one[0]
 	d.Gate = s.gateViewAt(id, st.cfg.Gate)
 	if s.Billing != nil && a.Type == "apikey" { // 只读 API Key 账号的上游

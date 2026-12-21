@@ -24,6 +24,7 @@ type TimelineFilter struct {
 	AccountID int64
 	Kinds     []string
 	Since     time.Time
+	BeforeID  int64
 	Limit     int
 }
 
@@ -52,13 +53,20 @@ func (r *Repository) ListTimeline(ctx context.Context, f TimelineFilter) ([]Time
 	if f.Limit <= 0 || f.Limit > 1000 {
 		f.Limit = 200
 	}
+	beforeID := f.BeforeID
+	if beforeID < 0 {
+		beforeID = 0
+	}
 	kinds := f.Kinds
 	if kinds == nil {
 		kinds = []string{}
 	}
 	rows, err := r.db.QueryContext(ctx, `SELECT id, account_id, model, kind, summary, detail, at FROM plus_dispatch_timeline
-		WHERE ($1 = 0 OR account_id = $1) AND (cardinality($2::text[]) = 0 OR kind = ANY($2::text[])) AND at >= $3
-		ORDER BY at DESC, id DESC LIMIT $4`, f.AccountID, pq.StringArray(kinds), f.Since, f.Limit)
+		WHERE ($1 = 0 OR account_id = $1)
+		  AND (cardinality($2::text[]) = 0 OR kind = ANY($2::text[]))
+		  AND at >= $3
+		  AND ($4 = 0 OR id < $4)
+		ORDER BY at DESC, id DESC LIMIT $5`, f.AccountID, pq.StringArray(kinds), f.Since, beforeID, f.Limit)
 	if err != nil {
 		return nil, err
 	}

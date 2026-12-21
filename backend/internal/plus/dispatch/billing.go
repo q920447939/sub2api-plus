@@ -77,15 +77,18 @@ type BillingReading struct {
 	Status    string // ok | failed | skipped
 	// KeyInvalid 上游明说这个 Key 已不可用（Sub2API 的 isValid=false：停用、过期或额度用完）。
 	// 账上可能还有余额，但请求一定失败——不能因为读到余额就当成正常。
-	KeyInvalid bool
-	Balance    *float64 // 剩余额度（美元）；额度不限或拿不到时为空
-	Unlimited  bool     // 上游声明额度不限
-	Used       *float64 // 这个 Key 的累计扣费（美元）：New API 是累计已用；Sub2API 是「今天」的实际扣费
-	UsedTotal  *float64 // Sub2API 的「累计」实际扣费，只用来核对「今天」有没有清零、旧日志有没有被删
-	OurCost    float64  // 从上一次读数到这一次，我们按原价算的这个账号的费用（美元）
-	Plan       string   // 上游返回的套餐名（钱包余额 / 订阅名 / Key 配额）
-	Message    string   // 出错或跳过的原因（给人看）
-	NextAt     time.Time
+	KeyInvalid        bool
+	incidentFP        string
+	incidentStarted   time.Time // request start, distinct from completion/next poll
+	incidentUncertain bool      // do not infer unsupported from a transient response
+	Balance           *float64  // 剩余额度（美元）；额度不限或拿不到时为空
+	Unlimited         bool      // 上游声明额度不限
+	Used              *float64  // 这个 Key 的累计扣费（美元）：New API 是累计已用；Sub2API 是「今天」的实际扣费
+	UsedTotal         *float64  // Sub2API 的「累计」实际扣费，只用来核对「今天」有没有清零、旧日志有没有被删
+	OurCost           float64   // 从上一次读数到这一次，我们按原价算的这个账号的费用（美元）
+	Plan              string    // 上游返回的套餐名（钱包余额 / 订阅名 / Key 配额）
+	Message           string    // 出错或跳过的原因（给人看）
+	NextAt            time.Time
 }
 
 func fptr(v float64) *float64 { return &v }
@@ -186,6 +189,9 @@ func parseNewAPITokenUsage(body []byte, st newAPIStatus) (BillingReading, error)
 	q := st.QuotaPerUnit
 	// Key 上的「不限额度」只是说这个 Key 自己不封顶，花的仍是上游用户的钱包，钱包会用完，所以 New API 从不算「不限」
 	r := BillingReading{Kind: BillingNewAPI, Status: BillingOK, Used: fptr(*v.Data.TotalUsed / q), Plan: "Key 用量"}
+	// An unlimited key on an older server may have no wallet field at
+	// all. A missing value on a metered key is instead inconclusive.
+	r.incidentUncertain = v.Code != nil && !*v.Code || (!v.Data.Unlimited && v.Data.TotalAvailable == nil)
 	var user *float64
 	if v.Data.UserQuota != nil && v.Data.UserQuota.TotalAvailable != nil {
 		user = fptr(*v.Data.UserQuota.TotalAvailable / q)
@@ -227,6 +233,7 @@ func parseNewAPIBillingUsage(body []byte, st newAPIStatus, inCurrency bool) (Bil
 
 // BillingSummary 一个账号的余额和实际倍率（页面用）
 type BillingSummary struct {
+	ReadResult  string     `json:"read_result,omitempty"`
 	AccountID   int64      `json:"account_id"`
 	Kind        string     `json:"kind"`              // sub2api | newapi | unsupported；空 = 还没读过
 	Status      string     `json:"status"`            // ok | failed | skipped

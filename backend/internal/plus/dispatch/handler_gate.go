@@ -1,6 +1,10 @@
 package dispatch
 
-import "github.com/gin-gonic/gin"
+import (
+	"time"
+
+	"github.com/gin-gonic/gin"
+)
 
 // gate 账号页余额卡：闸门状态 + 配置
 func (h *Handler) gate(c *gin.Context) {
@@ -28,7 +32,13 @@ func (h *Handler) gateAck(c *gin.Context) {
 	if !actorOK {
 		return
 	}
+	started := time.Now()
 	v, err := h.S.GateAck(c.Request.Context(), id, req.Hours, actor)
+	outcome := "success"
+	if err != nil {
+		outcome = "failed"
+	}
+	h.receipt(c, id, actor, "gate_ack", outcome, started)
 	ok(c, v, err)
 }
 
@@ -42,7 +52,13 @@ func (h *Handler) gateClearAck(c *gin.Context) {
 	if !actorOK {
 		return
 	}
+	started := time.Now()
 	v, err := h.S.GateClearAck(c.Request.Context(), id, actor)
+	outcome := "success"
+	if err != nil {
+		outcome = "failed"
+	}
+	h.receipt(c, id, actor, "gate_clear_ack", outcome, started)
 	ok(c, v, err)
 }
 
@@ -52,6 +68,12 @@ func (h *Handler) gateProbe(c *gin.Context) {
 	if !idOK {
 		return
 	}
-	v, err := h.S.GateProbe(c.Request.Context(), id)
+	actor, valid := actorOf(c)
+	if !valid {
+		return
+	}
+	started := time.Now()
+	v, b, err := h.S.gateProbeResult(c.Request.Context(), id)
+	h.receipt(c, id, actor, "gate_probe", readResult(b, err, started), started)
 	ok(c, v, err)
 }

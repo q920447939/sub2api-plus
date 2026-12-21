@@ -11,7 +11,7 @@ const {
   detectHealthMock,
   allocHistoryMock,
   restoreMock,
-  snoozeMock,
+  actionMock,
   routerPushMock,
   routerReplaceMock,
   mockRoute
@@ -21,7 +21,7 @@ const {
   detectHealthMock: vi.fn(),
   allocHistoryMock: vi.fn(),
   restoreMock: vi.fn(),
-  snoozeMock: vi.fn(),
+  actionMock: vi.fn(),
   routerPushMock: vi.fn(),
   routerReplaceMock: vi.fn(),
   mockRoute: {
@@ -37,7 +37,8 @@ vi.mock('../api', () => ({
     detectHealth: detectHealthMock,
     allocHistory: allocHistoryMock,
     restore: restoreMock,
-    snooze: snoozeMock,
+    incidentAction: actionMock,
+    incident: vi.fn().mockResolvedValue({ events: [] }),
     config: vi.fn().mockResolvedValue({ config: { apply: true, runtime: { enabled: true } }, version: 1 }),
     saveConfig: vi.fn()
   }
@@ -56,6 +57,7 @@ vi.mock('@/stores/app', () => ({
   useAppStore: () => ({ showSuccess: vi.fn(), showError: vi.fn() })
 }))
 
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import OverviewView from '../views/OverviewView.vue'
 import GroupView from '../views/GroupView.vue'
 import LaneTable from '../shared/LaneTable.vue'
@@ -260,8 +262,7 @@ function makeOverview(patch: Partial<Overview> = {}): Overview {
       }
     ],
     guarded: [],
-    todo: [],
-    snoozed: 0,
+    incidents: [],
     names: { accounts: { '7': 'opus-07' }, groups: { '1': 'Claude 零流量异常池', '2': 'Claude 标准池' } },
     ...patch
   }
@@ -499,7 +500,7 @@ describe('OverviewView · 调度总览诊断升级', () => {
     mockRoute.query = {}
     overviewMock.mockReset()
     detectHealthMock.mockReset().mockResolvedValue(null)
-    snoozeMock.mockReset().mockResolvedValue(undefined)
+    actionMock.mockReset().mockResolvedValue(undefined)
     routerPushMock.mockReset()
     routerReplaceMock.mockReset()
   })
@@ -536,11 +537,14 @@ describe('OverviewView · 调度总览诊断升级', () => {
     expect(matrix.text()).not.toContain('自动重试成功')
     expect(matrix.text()).not.toContain('当前并发')
 
-    // todo 为空时待处理事项完全隐藏（不占空间）
-    expect(w.find('[data-testid="dispatch-todo-card"]').exists()).toBe(false)
-    expect(w.text()).not.toContain('待处理事项')
+    // 当前为空也要能查历史。
+    expect(w.find('[data-testid="dispatch-incidents"]').exists()).toBe(true)
+    expect(w.text()).toContain('历史')
     expect(w.text()).not.toContain('没有待处理事项')
 
+    expect(w.findAll('[data-testid="dispatch-group-row"]')).toHaveLength(3)
+    await anthCard.trigger('click')
+    expect(w.get('[data-testid="incident-platform"]').text()).toContain('Claude')
     const rows = w.findAll('[data-testid="dispatch-group-row"]')
     expect(rows).toHaveLength(2)
     expect(rows[0].text()).toContain('Claude 零流量异常池')
@@ -585,38 +589,12 @@ describe('OverviewView · 调度总览诊断升级', () => {
           summary: '当前时间段请求不足 20 次'
         }
       ],
-      todo: [
-        {
-          platform: 'anthropic',
-          level: 'bad',
-          kind: '线路没有账号可接',
-          account_id: 0,
-          group_id: 101,
-          model: 'claude-opus-4-6',
-          name: '组A · claude-opus-4-6',
-          groups: null as unknown as string[],
-          ok: 0,
-          fail: 0,
-          detail: '线路无可用账号'
-        },
-        {
-          platform: 'anthropic',
-          level: 'bad',
-          kind: '线路没有账号可接',
-          account_id: 0,
-          group_id: 102,
-          model: 'claude-opus-4-6',
-          name: '组B · claude-opus-4-6',
-          groups: undefined as unknown as string[],
-          ok: 0,
-          fail: 0,
-          detail: '线路无可用账号'
-        },
-        { platform: 'anthropic', level: 'warn', kind: '零权重', account_id: 3, name: 'acc-3', groups: ['G3'], ok: 0, fail: 0, detail: 'd3' },
-        { platform: 'anthropic', level: 'warn', kind: '零权重', account_id: 4, name: 'acc-4', groups: ['G4'], ok: 0, fail: 0, detail: 'd4' },
-        { platform: 'anthropic', level: 'warn', kind: '零权重', account_id: 5, name: 'acc-5', groups: ['G5'], ok: 0, fail: 0, detail: 'd5' },
-        { platform: 'anthropic', level: 'warn', kind: '零权重', account_id: 6, name: 'acc-6', groups: ['G6'], ok: 0, fail: 0, detail: 'd6' }
-      ],
+      incidents: Array.from({ length: 6 }, (_, i) => ({
+        id: i + 10, version: 3, status: 'open' as const, type_code: 'BALANCE_LOW' as const, priority: 'P1' as const,
+        platform: 'anthropic', scope_type: 'site', scope_key: 'site-' + i, result: 'abnormal' as const,
+        first_at: '2026-12-01T00:00:00Z', last_abnormal_at: '2026-12-01T00:00:00Z', observed_at: '2026-12-01T00:00:00Z',
+        evidence: {}, members: []
+      })),
       guarded: [
         { account_id: 7, platform: 'anthropic', models: ['claude-opus-4-6'], paused: true, groups: 2 }
       ]
@@ -635,31 +613,32 @@ describe('OverviewView · 调度总览诊断升级', () => {
     expect(hiddenEmpty.text()).toContain('已隐藏 1 个无流量闲置分组')
     expect(hiddenEmpty.find('td').attributes('colspan')).toBe('8')
 
-    // 点击「显示全部」恢复显示
+    // 点击「显示全部」恢复显示，验证可用账号副标题（全部正常承接，不含旧版「个未启用」）
     await w.find('[data-testid="dispatch-show-all-groups"]').trigger('click')
     expect(w.findAll('[data-testid="dispatch-group-row"]')).toHaveLength(1)
-    expect(w.find('[data-testid="dispatch-group-row"]').text()).toContain('全部可用')
+    const rowText = w.find('[data-testid="dispatch-group-row"]').text()
+    expect(rowText).toContain('全部正常承接')
+    expect(rowText).not.toContain('全部可用')
+    expect(rowText).not.toContain('个未启用')
 
     // 待处理事项位于平台卡片下方、8 列分组矩阵上方
     const html = w.html()
     expect(html.indexOf('待处理事项')).toBeGreaterThan(-1)
     expect(html.indexOf('待处理事项')).toBeLessThan(html.indexOf('dispatch-diag-matrix'))
 
-    // 待办默认展示前 5 条，且 null/undefined groups 不会抛异常；含 /admin/dispatch/board 链接
-    expect(w.findAll('[data-testid="dispatch-todo"]')).toHaveLength(5)
-    expect(w.find('[data-testid="dispatch-todo-board-link"]').attributes('data-to')).toBe('/admin/dispatch/board')
-    expect(w.find('[data-testid="dispatch-todo-expand"]').text()).toContain('展开全部 (6)')
-
-    // 仅账号类待办（account_id > 0）展示「标为已知」按钮，点击后调用 snooze 并刷新 overview
-    const snoozeBtns = w.findAll('[data-testid="dispatch-todo-snooze"]')
-    expect(snoozeBtns).toHaveLength(3)
-    await snoozeBtns[0].trigger('click')
+    expect(w.findAll('[data-testid="incident"]')).toHaveLength(5)
+    await w.find('[data-testid="incident"] button').trigger('click')
     await flushPromises()
-    expect(snoozeMock).toHaveBeenCalledWith(3, true)
+    await w.find('[data-testid="incident-snooze"]').trigger('click')
+    await flushPromises()
+    expect(actionMock).not.toHaveBeenCalled()
+    w.getComponent(ConfirmDialog).vm.$emit('confirm')
+    await flushPromises()
+    expect(actionMock).toHaveBeenCalledWith(10, 3, 'snooze', undefined)
     expect(overviewMock).toHaveBeenCalledTimes(2)
-
-    await w.find('[data-testid="dispatch-todo-expand"]').trigger('click')
-    expect(w.findAll('[data-testid="dispatch-todo"]')).toHaveLength(6)
+    const expand = w.findAll('button').find(b => b.text() === '展开全部 (6)')!
+    await expand.trigger('click')
+    expect(w.findAll('[data-testid="incident"]')).toHaveLength(6)
 
     // 故障保护默认折叠，点击展开可见
     expect(w.find('[data-testid="dispatch-guarded"]').exists()).toBe(false)
@@ -690,6 +669,33 @@ describe('OverviewView · 调度总览诊断升级', () => {
     await vi.advanceTimersByTimeAsync(30000)
     await flushPromises()
     expect(overviewMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('无在岗账号时可用账号副标题显示「无在岗账号」，且不再渲染「个未启用」', async () => {
+    overviewMock.mockResolvedValue(
+      makeOverview({
+        groups: [
+          {
+            ...makeOverview().groups[0],
+            serving: 0,
+            accounts: 0,
+            zero_accounts: 0,
+            blocked_accounts: 0,
+            dead_lanes: 0,
+            keys: 1,
+            users: 1
+          }
+        ]
+      })
+    )
+    const w = mount(OverviewView, {
+      global: { plugins: [createTestI18n()], stubs: commonStubs }
+    })
+    await flushPromises()
+    const row = w.find('[data-testid="dispatch-group-row"]')
+    expect(row.text()).toContain('0 / 0')
+    expect(row.text()).toContain('无在岗账号')
+    expect(row.text()).not.toContain('个未启用')
   })
 
   it('接口报错时通过 extractApiErrorMessage 展示错误信息', async () => {
@@ -762,8 +768,11 @@ describe('GroupView · 分组诊断详情页', () => {
     expect(html.indexOf('dispatch-account-attribution')).toBeLessThan(html.indexOf('dispatch-trend-panel'))
     expect(html.indexOf('dispatch-failure-comp')).toBeLessThan(html.indexOf('dispatch-trend-panel'))
 
-    // max_concurrency >= 999 显示「不限」，禁止 / 9,999
+    // 账号归因行使用中文平台名而不暴露英文原始 a.status，共享坏账号使用 blockReasonLabel 翻译 reason
     const attrRows = w.findAll('[data-testid="dispatch-attr-row"]')
+    expect(attrRows[0].text()).not.toContain('active')
+    expect(attrRows[1].text()).not.toContain('active')
+    expect(attrRows[0].text()).toContain('故障保护暂停')
     expect(attrRows[1].text()).toContain('2（不限）')
     expect(attrRows[1].text()).not.toContain('9,999')
 
@@ -834,6 +843,35 @@ describe('GroupView · 分组诊断详情页', () => {
   })
 
   it('支持线路 ExplainDialog、用户明细默认 window 标签（waiting>0 自动切 realtime）与窗口用户跳 /admin/ops', async () => {
+    // 账号归因行 shared_bad_accounts 枚举原因走 blockReasonLabel 翻译
+    overviewGroupMock.mockResolvedValueOnce(
+      makeGroupDetail({
+        shared_bad_accounts: [
+          {
+            account_id: 7,
+            account_name: 'opus-07',
+            reason: 'guard_paused',
+            other_groups: [{ id: 2, name: 'Claude Max 专线', platform: 'anthropic', fail_rate: 18.4, state: 'failing' }]
+          },
+          {
+            account_id: 8,
+            account_name: 'sonnet-08',
+            reason: 'gate_balance_fallback',
+            other_groups: [{ id: 3, name: '备用池', platform: 'anthropic', fail_rate: 5.0, state: 'warn' }]
+          }
+        ]
+      })
+    )
+    const wBanner = mount(GroupView, {
+      global: { plugins: [createTestI18n()], stubs: commonStubs }
+    })
+    await flushPromises()
+    const bannerText = wBanner.find('[data-testid="dispatch-shared-bad-banner"]').text()
+    expect(bannerText).toContain('故障保护暂停')
+    expect(bannerText).toContain('余额不足降权')
+    expect(bannerText).not.toContain('guard_paused')
+    expect(bannerText).not.toContain('gate_balance_fallback')
+
     // 1. 当 realtime_users 无排队时，默认选中 window（窗口请求与报错）并带 user_id 跳 /admin/ops
     overviewGroupMock.mockResolvedValue(
       makeGroupDetail({

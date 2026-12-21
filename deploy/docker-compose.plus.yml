@@ -75,6 +75,11 @@ services:
       # OpenAI Responses WebSocket（方案 B：先开路由、默认关，按分组灰度）
       - GATEWAY_OPENAI_WS_MODE_ROUTER_V2_ENABLED=${GATEWAY_OPENAI_WS_MODE_ROUTER_V2_ENABLED:-false}
       - GATEWAY_OPENAI_WS_INGRESS_MODE_DEFAULT=${GATEWAY_OPENAI_WS_INGRESS_MODE_DEFAULT:-off}
+      # OpenAI Responses video_read 服务端桥接（/v1/files 暂存 + video_read），默认开启
+      - GATEWAY_CODEX_VIDEO_READ_BRIDGE_ENABLED=${GATEWAY_CODEX_VIDEO_READ_BRIDGE_ENABLED:-true}
+      # [plus] Unified Ops Hub 只读监控快照鉴权
+      - OPSHUB_READ_TOKEN=${OPSHUB_READ_TOKEN:-}
+      - OPSHUB_ALLOWED_CIDRS=${OPSHUB_ALLOWED_CIDRS:-}
     depends_on:
       postgres:
         condition: service_healthy

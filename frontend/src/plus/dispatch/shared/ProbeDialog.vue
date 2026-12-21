@@ -13,7 +13,7 @@
           <span class="flex-1" />
           <template v-if="data.untested.length">
             <span class="text-xs text-gray-500">每个测</span>
-            <Select :model-value="repeat" :options="REPEAT_OPTIONS" class="w-16" data-testid="dispatch-probe-repeat" @update:model-value="setRepeat" />
+            <Select :model-value="repeat" :options="REPEAT_OPTIONS" size="sm" class="w-20" data-testid="dispatch-probe-repeat" @update:model-value="setRepeat" />
             <span class="text-xs text-gray-500">次</span>
             <button type="button" class="btn btn-secondary btn-sm" :disabled="busy || !data.direct" data-testid="dispatch-probe-batch" @click="runUntested">
               全部未检测 ×{{ data.untested.length }}
@@ -31,6 +31,13 @@
 
       <div v-if="!data.models.length && !data.untested.length" class="py-10 text-center text-sm text-gray-400">
         既没有检测记录，也没有可测的模型：先在账号上用模型映射声明这个账号支持哪些模型，或在检测计划里选上模型
+      </div>
+
+      <div v-if="data.models.length && !data.spec.gallery" class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-500" data-testid="dispatch-probe-legend">
+        <span class="inline-flex items-center gap-1.5"><i class="h-2.5 w-2.5 rounded-[3px] bg-primary-500" />通过</span>
+        <span class="inline-flex items-center gap-1.5"><i class="h-2.5 w-2.5 rounded-[3px] bg-red-500" />未通过</span>
+        <span class="inline-flex items-center gap-1.5"><i class="h-2.5 w-2.5 rounded-[3px] bg-amber-500" />请求出错（如欠费/超时，不计真伪）</span>
+        <span class="inline-flex items-center gap-1.5"><i class="h-2.5 w-2.5 rounded-[3px] bg-gray-300 dark:bg-dark-500" />置信度不足/跳过</span>
       </div>
 
       <div v-for="m in data.models" :key="m.model" class="mt-4 border-t border-gray-100 pt-4 dark:border-dark-700">
@@ -145,7 +152,7 @@ const canIgnore = (m: M) => !!m.ignore || m.verdict?.level === 'bad'
 
 function verdictTag(m: M): { text: string; tone: 'green' | 'oamber' | 'gray' | 'red' } {
   const v = m.verdict!
-  if (v.level === 'bad') return { text: '未通过', tone: 'oamber' }
+  if (v.level === 'bad') return { text: '未通过', tone: data.value?.spec.identity ? 'red' : 'oamber' }
   if (v.level === 'ok') return { text: v.ignored ? '通过（有误报）' : '通过', tone: 'green' }
   if (v.level === 'fault') return { text: '测不了', tone: 'red' }
   if (v.level === 'info') return { text: v.short, tone: 'gray' }

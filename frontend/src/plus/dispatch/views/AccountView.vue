@@ -3,22 +3,20 @@
 <template>
   <AppLayout>
     <div class="space-y-4" data-testid="dispatch-account">
-      <div class="flex items-center gap-1.5 text-sm text-gray-500">
+      <div class="flex flex-wrap items-center gap-1.5 text-sm text-gray-500 [overflow-wrap:anywhere]">
         <router-link :to="`${DISPATCH_BASE}/board`" class="text-primary-600 hover:underline">上游账号</router-link>
-        <template v-if="d"><span class="text-gray-400">›</span><span>{{ a.name }}</span></template>
+        <template v-if="d"><span class="text-gray-400">›</span><span>{{ displayName(a.name, 'account') || label('account', { id: a.id }) }}</span></template>
       </div>
       <div v-if="!d" class="py-16 text-center text-sm text-gray-400">{{ error || '加载中…' }}</div>
       <template v-else>
         <div class="flex flex-wrap items-start gap-3">
-          <div>
-            <h1 class="text-2xl font-bold text-gray-900 dark:text-white">{{ a.name }}</h1>
+          <div class="min-w-0 max-w-full [overflow-wrap:anywhere]">
+            <h1 class="text-2xl font-bold text-gray-900 dark:text-white">{{ displayName(a.name, 'account') || label('account', { id: a.id }) }}</h1>
             <div class="mb-2.5 mt-1 text-sm text-gray-500">{{ platformName(a.platform) }} · {{ groupsText }} · 最近请求 {{ lastText(a.last_at, a.last_hour) }}</div>
             <Tags :rules="a.rules" :probes="a.probes" :groups="a.group_ids.length" :group-name="gname" :is-new="a.is_new" :created-at="a.created_at" :fail-models="a.fail_models" :guard="a.guard" :state="a.state" :fail-reason="a.fail_reason" :billing="a.billing" :gate="a.gate" @probe="probe = { accountId: a.id, itemId: $event }" />
-            <div v-if="a.lock_until" class="mt-1.5 text-xs text-gray-500">已锁定 · {{ snoozeText(a.lock_until) }} 前系统不自动调整</div>
-            <div v-if="a.snooze_until" class="mt-1.5 text-xs text-gray-500">已知 · {{ snoozeText(a.snooze_until) }} 前不提醒 <button type="button" class="text-primary-600 hover:underline" @click="snooze(false)">取消</button></div>
-            <button v-else-if="a.needs" type="button" class="btn btn-secondary btn-sm mt-1.5" title="看过了（比如额度用完、等充值）：24 小时内这个账号不再亮「需要处理」，也不列进调度总览的待处理事项；不影响流量分配和故障保护，到期后问题还在会再提醒" data-testid="dispatch-snooze" @click="snooze(true)">标为已知</button>
+            <div v-if="a.lock_until" class="mt-1.5 text-xs text-gray-500">已锁定 · {{ lockText(a.lock_until) }} 前系统不自动调整</div>
           </div>
-          <div class="ml-auto flex items-center gap-3">
+          <div class="ml-auto flex flex-wrap items-center gap-3">
             <div class="inline-flex rounded-lg bg-gray-100 p-0.5 dark:bg-dark-700">
               <button v-for="g in GRANS" :key="g.v" type="button" class="rounded-md px-3 py-1 text-sm" :class="gran === g.v ? 'bg-white font-medium shadow-sm dark:bg-dark-900' : 'text-gray-500'" @click="gran = g.v">{{ g.n }}</button>
             </div>
@@ -33,9 +31,11 @@
           </div>
         </div>
 
+        <IncidentPanel :items="d.incidents ?? []" :names="d.names" :account-id="a.id" @changed="load" />
+
         <ApplyOff v-if="!applyOn && a.rules.length" :rules="a.rules.length" @changed="load" />
 
-        <div class="card grid grid-flow-col auto-cols-fr divide-x divide-gray-100 dark:divide-dark-700">
+        <div class="card grid grid-cols-2 divide-x sm:grid-cols-4 xl:grid-cols-7 divide-gray-100 dark:divide-dark-700">
           <Kpi label="健康分" :value="String(c.score ?? '--')" :sub="STATUS_META[c.status].label" :tone="LV.score(c.score)" />
           <Kpi label="24 小时请求" :value="num(c.n24)" />
           <Kpi label="错误率" :value="pct1(c.err_pct)" :sub="times(c.failed)" :tone="LV.err(c.err_pct)" />
@@ -45,19 +45,18 @@
           <Kpi label="7 天成功" :value="num(a.week_ok)" :sub="`失败 ${num(a.week_fail)}`" />
         </div>
         <div class="card px-5 py-4">
-          <StatusBar :bars="a.bars" :gran="gran" :marks="a.marks" tall />
-          <div class="mt-2.5 flex justify-between text-xs text-gray-400"><span>{{ gran === 'day' ? '30 天前' : '48 小时前' }}</span><span>现在</span></div>
+          <StatusBar :bars="a.bars" :gran="gran" :marks="a.marks" tall show-axis clickable @select-slot="onSelectSlot" />
         </div>
 
-        <div v-if="d.billing" class="card px-5 py-4" data-testid="dispatch-billing">
+        <div v-if="d.billing && !billingUnsupported" class="card px-5 py-4" data-testid="dispatch-billing">
           <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
             <div class="text-sm font-semibold">上游余额和实际倍率</div>
             <span class="text-xs text-gray-500">{{ KIND_TEXT[d.billing.kind] }}<template v-if="d.billing.plan"> · {{ d.billing.plan }}</template></span>
             <span class="flex-1" />
             <span class="text-xs text-gray-400">{{ billingWhen }}</span>
-            <button type="button" class="btn btn-secondary btn-sm" :disabled="reading" data-testid="dispatch-billing-read" @click="readBilling">{{ reading ? '读取中…' : '立即读取' }}</button>
+            <button type="button" class="btn btn-secondary btn-sm" :disabled="reading" data-testid="dispatch-billing-read" @click="readBilling">{{ label(reading ? 'gateRead' : 'billing_read') }}</button>
           </div>
-          <div v-if="d.billing.message" class="mt-1.5 text-xs" :class="d.billing.status === 'failed' ? 'text-red-600' : 'text-gray-500'">{{ d.billing.message }}</div>
+          <div v-if="d.billing.message" class="mt-1.5 text-xs" :class="d.billing.status === 'failed' ? 'text-red-600' : 'text-gray-500'">{{ d.billing.status === 'failed' ? label('billFailed') : displayName(d.billing.message) }}</div>
           <div v-if="d.billing.kind === 'sub2api' || d.billing.kind === 'newapi'" class="mt-3 grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4">
             <div>
               <div class="text-xs text-gray-500">剩余额度</div>
@@ -84,13 +83,13 @@
 
         <div v-if="d.gate" class="card px-5 py-4" data-testid="dispatch-gate">
           <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <div class="text-sm font-semibold">余额与 Key 失效保护</div>
+            <div class="text-sm font-semibold">{{ label('gateTitle') }}</div>
             <Tag :text="gateMeta.text" :tone="gateMeta.tone" data-testid="dispatch-gate-tag" />
             <span class="text-xs text-gray-500">{{ gateWhen }}</span>
             <span class="flex-1" />
-            <button type="button" class="btn btn-secondary btn-sm" :disabled="gateBusy" data-testid="dispatch-gate-probe" @click="probeGate">{{ gateBusy ? '读取中…' : '立即读取余额' }}</button>
-            <button v-if="gateAcked" type="button" class="btn btn-secondary btn-sm" :disabled="gateBusy" data-testid="dispatch-gate-clear" @click="clearGateAck">取消确认</button>
-            <button v-else type="button" class="btn btn-primary btn-sm" :disabled="gateBusy" data-testid="dispatch-gate-ack" @click="ackGate">确认已充值 · 恢复分配</button>
+            <button v-if="!billingUnsupported" type="button" class="btn btn-secondary btn-sm" :disabled="gateBusy" data-testid="dispatch-gate-probe" @click="probeGate">{{ label(gateBusy ? 'gateRead' : 'gate_probe') }}</button>
+            <button v-if="gateAcked" type="button" class="btn btn-secondary btn-sm" :disabled="gateBusy" data-testid="dispatch-gate-clear" @click="clearGateAck">{{ label('gate_clear_ack') }}</button>
+            <button v-else-if="d.gate.blocked || d.gate.state?.state === 'empty'" type="button" class="btn btn-primary btn-sm" :disabled="gateBusy" data-testid="dispatch-gate-ack" @click="restoreId = id">{{ restoreTitle }}</button>
           </div>
           <div class="mt-1.5 text-xs" :class="d.gate.blocked ? 'text-red-600' : 'text-gray-500'">{{ gateText }}</div>
         </div>
@@ -181,7 +180,7 @@
         </div>
 
         <div class="flex flex-wrap items-center gap-3 px-1 pt-2 text-sm text-gray-500">
-          <span>履历<span class="ml-2 text-xs text-gray-400">系统自动处置（暂停分配、压到最低、反复暂停）和人工调整，按时间排</span></span>
+          <span>履历<span class="ml-2 text-xs text-gray-400">系统处置、人工调整和最近 100 条事项事件，按时间排</span></span>
           <span class="flex-1" />
           <div class="inline-flex rounded-lg bg-gray-100 p-0.5 dark:bg-dark-700">
             <button v-for="n in HIST_DAYS" :key="n" type="button" class="rounded-md px-3 py-1 text-xs" :class="histDays === n ? 'bg-white font-medium shadow-sm dark:bg-dark-900' : 'text-gray-500'" @click="histDays = n">近 {{ n }} 天</button>
@@ -190,17 +189,26 @@
         <div class="card overflow-hidden p-0" data-testid="dispatch-history">
           <template v-for="h in history" :key="h.key">
             <RecordCard v-if="h.rec" :rec="h.rec" :names="d.names" @undo="undo" @move-away="moveAway" />
-            <div v-else-if="h.ev" class="flex items-start gap-3 border-b border-gray-100 px-5 py-2.5 text-sm last:border-0 dark:border-dark-700" data-testid="dispatch-history-event">
+            <div v-else-if="h.ev" class="flex flex-wrap items-start gap-3 border-b border-gray-100 px-5 py-2.5 text-sm last:border-0 dark:border-dark-700" data-testid="dispatch-history-event">
               <span class="w-24 shrink-0 pt-0.5 text-xs tabular-nums text-gray-500">{{ dt(h.ev.at) }}</span>
               <Tag :text="EVENT_TEXT[h.ev.kind] ?? h.ev.kind" :tone="h.ev.kind === 'escalate' ? 'red' : h.ev.kind === 'avoid' ? 'dark' : 'amber'" />
               <span class="shrink-0 pt-0.5 font-mono text-xs text-gray-600 dark:text-dark-300">{{ h.ev.model }}</span>
-              <span class="min-w-0 flex-1 text-gray-700 dark:text-dark-200">{{ h.ev.summary }}</span>
+              <span class="min-w-0 flex-1 basis-36 text-gray-700 [overflow-wrap:anywhere] dark:text-dark-200">{{ h.ev.summary }}</span>
             </div>
           </template>
           <div v-if="!history.length" class="py-8 text-center text-sm text-gray-400">{{ histError || `近 ${histDays} 天没有系统处置，也没有人工调整` }}</div>
+          <div v-if="hasMoreEvents" class="border-t border-gray-100 px-5 py-3 text-center dark:border-dark-700">
+            <button type="button" class="btn btn-secondary btn-sm" :disabled="loadingMoreEvents" data-testid="dispatch-history-load-more" @click="loadMoreEvents">
+              {{ loadingMoreEvents ? '加载中…' : '加载更多' }}
+            </button>
+          </div>
         </div>
       </template>
     </div>
+    <ConfirmDialog :show="restoreId !== null" :title="restoreTitle" :message="label('gateEffect')"
+                   :confirm-text="restoreTitle" :cancel-text="label('cancel')" @cancel="restoreId = null" @confirm="ackGate">
+      <p v-if="d" class="text-sm font-medium [overflow-wrap:anywhere]">{{ displayName(a.name, 'account') || label('account', { id: id }) }} · #{{ id }}</p>
+    </ConfirmDialog>
     <WeightDialog :target="weight" @close="weight = null" @saved="load" />
     <ExplainDialog :target="explain" @close="explain = null" />
     <ProbeDialog :target="probe" @close="probe = null" @changed="load" @open-run="runId = $event" />
@@ -214,8 +222,11 @@ import { useRoute, useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
-import { dispatchApi, type AccountDetail, type DispatchState, type Gran, type GroupRow, type RecordView, type SilenceView, type TimelineEntry } from '../api'
+import { dispatchApi, type AccountDetail, type DispatchState, type Gran, type GroupRow, type RecordView, type SilenceView, type Slot, type TimelineEntry } from '../api'
 import { DISPATCH_BASE } from '../routes'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import { useIncidentText, displayName } from '../shared/incidents'
+import IncidentPanel from '../shared/IncidentPanel.vue'
 import ApplyOff from '../shared/ApplyOff.vue'
 import ColCells from '../shared/ColCells.vue'
 import ColHeads from '../shared/ColHeads.vue'
@@ -240,6 +251,7 @@ import { KIND_TEXT, hoursText, rateText as bRate, readToast, urgent, usd } from 
 
 const GRANS = [{ v: 'hour' as const, n: '按小时' }, { v: 'day' as const, n: '按天' }]
 const HIST_DAYS = [7, 30, 180] as const
+const TIMELINE_PAGE_SIZE = 50
 const EVENT_TEXT: Record<string, string> = { avoid: '暂停分配', reduce: '压到最低', escalate: '反复暂停' }
 const route = useRoute()
 const router = useRouter()
@@ -256,13 +268,20 @@ const probe = ref<{ accountId: number; itemId: number; model?: string } | null>(
 const runId = ref<number | null>(null)
 const histDays = ref<(typeof HIST_DAYS)[number]>(30)
 const events = ref<TimelineEntry[]>([])
+const hasMoreEvents = ref(false)
+const loadingMoreEvents = ref(false)
 const histError = ref('')
 const reading = ref(false)
 const gateBusy = ref(false)
 const silence = ref<SilenceView | null>(null)
 const silenceBusy = ref(false)
 
+const billingUnsupported = computed(() => d.value?.billing?.kind === 'unsupported' || d.value?.billing?.status === 'skipped')
+
 // 余额 / Key 闸门
+const { label, actorText, actionText } = useIncidentText()
+const restoreId = ref<number | null>(null)
+const restoreTitle = computed(() => label(gate.value?.state?.kind === 'key' ? 'keyConfirm' : 'gateConfirm'))
 const gate = computed(() => d.value?.gate)
 const gateAcked = computed(() => {
   const at = gate.value?.state?.ack_until
@@ -271,32 +290,38 @@ const gateAcked = computed(() => {
 const gateMeta = computed(() => {
   const g = gate.value
   if (!g) return { text: '—', tone: 'gray' as const }
-  if (g.blocked) return g.state?.kind === 'key' ? { text: 'Key 失效 · 已停分配', tone: 'red' as const } : { text: '余额用完 · 已停分配', tone: 'red' as const }
-  if (gateAcked.value) return { text: '余额用完 · 已确认', tone: 'amber' as const }
-  if (g.state?.state === 'empty') return { text: '余额用完 · 读取已过期', tone: 'amber' as const }
-  if (g.state?.state === 'ok') return { text: '余额正常', tone: 'green' as const }
-  return { text: '还没读到余额', tone: 'gray' as const }
+  if (g.blocked) return { text: label(g.state?.kind === 'key' ? 'KEY_INVALID' : 'emptyBalance'), tone: 'red' as const }
+  if (gateAcked.value) return { text: label('override'), tone: 'amber' as const }
+  if (g.state?.state === 'empty') return { text: label(g.state.kind === 'key' ? 'priorKey' : 'priorEmpty'), tone: 'amber' as const }
+  if (g.state?.state === 'ok') return { text: label(billingUnsupported.value ? 'normalRequest' : 'normalBalance'), tone: 'green' as const }
+  return { text: label(billingUnsupported.value ? 'unsupported' : 'noReading'), tone: 'gray' as const }
 })
-const GATE_SOURCE: Record<string, string> = { poll: '余额轮询', hot_path: '调用结果', probe: '手动读取', manual: '人工确认' }
 const gateWhen = computed(() => {
   const s = gate.value?.state
-  if (!s) return '还没有读到上游余额；读到用完，或调用被上游拒绝后才会停分配'
-  const at = new Date(s.observed_at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
-  return `${GATE_SOURCE[s.source] ?? s.source} · ${at}${s.balance != null ? ` · 余额 ${usd(s.balance)}` : ''}`
+  if (!s) return billingUnsupported.value ? label('unsupportedHelp') : ''
+  return [label(s.source), dt(s.observed_at), s.balance != null ? label('balance') + ' ' + usd(s.balance) : ''].filter(Boolean).join(' · ')
 })
 const gateText = computed(() => {
   const g = gate.value
   if (!g) return ''
-  if (gateAcked.value) return `已人工确认恢复：${new Date(g.state!.ack_until!).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })} 前不再按之前的读取结果停分配；之后再有新的余额用完记录会重新停。`
-  if (g.blocked) return g.state?.kind === 'key' ? '上游 Key 认证失败：换 Key 之前它的请求都会失败。换好后点「确认已充值 · 恢复分配」，或等下一次读到正常的余额。' : '上游余额已用完：不再给它分份额（默认仅兜底）。充值后点「确认已充值 · 恢复分配」；下一轮余额读取读到正常也会自动解除。'
-  return '没有停分配：读到余额正常、调用成功，或上次读取已经太早。'
+  if (gateAcked.value) return label('gateUntil', { time: dt(g.state?.ack_until) })
+  if (g.blocked) {
+    const impact = label(g.config?.mode === 'block' ? 'gateBlock' : 'gateFallback')
+    return impact + ' · ' + label(g.state?.kind === 'key' ? 'gateKeyAdvice' : 'gateBalanceAdvice')
+  }
+  if (billingUnsupported.value) return (g.state ? label('unsupportedHelp') + ' · ' : '') + label('unsupportedWait')
+  return label('notBlocked')
 })
 async function probeGate() {
   gateBusy.value = true
   try {
-    d.value!.gate = await dispatchApi.gateProbe(id.value)
-    d.value!.billing = await dispatchApi.billing(id.value)
-    toastReading(d.value!.billing)
+    const account = id.value
+    const result = await dispatchApi.gateProbe(account)
+    const reading = await dispatchApi.billing(account)
+    if (id.value !== account) return
+    if (result.read_result === 'accepted') appStore.showInfo(label('accepted'))
+    else toastReading(reading)
+    await load()
   } catch (e) {
     appStore.showError(extractApiErrorMessage(e))
   } finally {
@@ -304,10 +329,15 @@ async function probeGate() {
   }
 }
 async function ackGate() {
+  if (restoreId.value !== id.value || gateBusy.value) return
+  restoreId.value = null
   gateBusy.value = true
   try {
-    d.value!.gate = await dispatchApi.gateAck(id.value)
-    appStore.showSuccess('已确认恢复分配')
+    const account = id.value
+    await dispatchApi.gateAck(account)
+    if (id.value !== account) return
+    appStore.showSuccess(label('gateDone'))
+    await load()
   } catch (e) {
     appStore.showError(extractApiErrorMessage(e))
   } finally {
@@ -317,8 +347,11 @@ async function ackGate() {
 async function clearGateAck() {
   gateBusy.value = true
   try {
-    d.value!.gate = await dispatchApi.gateClearAck(id.value)
-    appStore.showSuccess('已取消确认')
+    const account = id.value
+    await dispatchApi.gateClearAck(account)
+    if (id.value !== account) return
+    appStore.showSuccess(label('clearDone'))
+    await load()
   } catch (e) {
     appStore.showError(extractApiErrorMessage(e))
   } finally {
@@ -360,8 +393,12 @@ async function readBilling() {
   if (!d.value) return
   reading.value = true
   try {
-    d.value.billing = await dispatchApi.billingRead(id.value)
-    toastReading(d.value.billing)
+    const account = id.value
+    const result = await dispatchApi.billingRead(account)
+    if (id.value !== account) return
+    if (result.read_result === 'accepted') appStore.showInfo(label('accepted'))
+    else toastReading(result)
+    await load()
   } catch (e) {
     appStore.showError(extractApiErrorMessage(e))
   } finally {
@@ -375,10 +412,10 @@ const c = computed(() => d.value!.account.cols)
 const gname = (gid: number) => d.value?.names.groups[String(gid)] ?? `#${gid}`
 // 读余额的结果如实说：读失败 / 没去读不能让页面显示「已读取」
 function toastReading(b: { status?: string; message?: string }) {
-  const t = readToast(b)
-  if (t.kind === 'success') appStore.showSuccess(t.text)
-  else if (t.kind === 'warning') appStore.showWarning(t.text)
-  else appStore.showInfo(t.text)
+  const { kind } = readToast(b)
+  if (kind === 'success') appStore.showSuccess(label('billDone'))
+  else if (kind === 'warning') appStore.showWarning(label('billFailed'))
+  else appStore.showInfo(label('skipped'))
 }
 // 这个账号所在的几个分组策略不同时，分组名下面写清这个分组按哪个策略算（一样就不啰嗦）
 const stratText = (v?: GroupRow['strategy']) => (v ? STRATEGY_TEXT[v] : '')
@@ -392,15 +429,18 @@ const noTraffic = computed(() => {
   if (!v) return false
   return v.models.every((m) => m.bars.every((b) => !b.n))
 })
+let silenceSerial = 0
 async function loadSilence() {
   if (!d.value) return
+  const token = ++silenceSerial
   silenceBusy.value = true
   try {
-    silence.value = await dispatchApi.silence(d.value.account.id)
+    const result = await dispatchApi.silence(d.value.account.id)
+    if (token === silenceSerial) silence.value = result
   } catch {
-    silence.value = null
+    if (token === silenceSerial) silence.value = null
   } finally {
-    silenceBusy.value = false
+    if (token === silenceSerial) silenceBusy.value = false
   }
 }
 const groupsText = computed(() => {
@@ -424,44 +464,122 @@ function toggleGroup(gid: number) {
   openGroups.value = s
 }
 
+function activityTitle(e: NonNullable<AccountDetail['incident_activity']>[number]) {
+  if (e.type_code !== 'BALANCE_LOW') return label(e.type_code)
+  if (e.member_priority === 'P0') return label('emptyBalance')
+  if (e.member_priority === 'P1' || e.member_priority === 'P2') return label('BALANCE_LOW')
+  return label('balanceActivity')
+}
+
 // 履历：系统处置（账号履历）和人工调整（调整记录）按时间合在一起
 const history = computed(() => {
   const since = Date.now() - histDays.value * 24 * 3600 * 1000
   const recs = (d.value?.records ?? []).filter((r) => new Date(r.created_at).getTime() >= since)
   const out: { key: string; at: number; rec?: RecordView; ev?: TimelineEntry }[] = [
     ...recs.map((r) => ({ key: `r${r.id}`, at: new Date(r.created_at).getTime(), rec: r })),
+    ...(d.value?.incident_activity ?? []).filter(e => new Date(e.at).getTime() >= since).map(e => ({
+      key: 'i' + e.id,
+      at: new Date(e.at).getTime(),
+      ev: {
+        id: e.id, at: e.at, account_id: id.value, kind: label('incident'), model: '', detail: {},
+        summary: activityTitle(e) + ' · ' + actionText(e.action) + ' · ' + actorText(e)
+      }
+    })),
     ...events.value.map((e) => ({ key: `e${e.id}`, at: new Date(e.at).getTime(), ev: e }))
   ]
   return out.sort((x, y) => y.at - x.at)
 })
 
+let detailSerial = 0
+let timelineSerial = 0
 async function load() {
+  const token = ++detailSerial
   try {
     const [detail, cfg] = await Promise.all([dispatchApi.account(id.value, gran.value), dispatchApi.config()])
+    if (token !== detailSerial) return
     d.value = detail
     applyOn.value = cfg.config.apply
     error.value = ''
     if (noTraffic.value) void loadSilence()
   } catch (e) {
-    error.value = extractApiErrorMessage(e)
+    if (token === detailSerial) error.value = extractApiErrorMessage(e)
   }
 }
+watch(id, () => {
+  restoreId.value = null
+  detailSerial++
+  silenceSerial++
+  d.value = null
+  silence.value = null
+  silenceBusy.value = false
+  error.value = ''
+})
 watch([id, gran], () => {
   if (route.params.id) void load()
 }, { immediate: true })
 
 async function loadEvents() {
+  const token = ++timelineSerial
+  loadingMoreEvents.value = hasMoreEvents.value = false
+  events.value = []
   try {
-    events.value = await dispatchApi.timeline(id.value, histDays.value)
+    const rows = await dispatchApi.timeline(id.value, histDays.value, undefined, TIMELINE_PAGE_SIZE)
+    if (token !== timelineSerial) return
+    events.value = rows
+    hasMoreEvents.value = rows.length === TIMELINE_PAGE_SIZE
     histError.value = ''
   } catch (e) {
+    if (token !== timelineSerial) return
     events.value = []
+    hasMoreEvents.value = false
     histError.value = extractApiErrorMessage(e)
   }
 }
+
+async function loadMoreEvents() {
+  if (loadingMoreEvents.value || !events.value.length) return
+  const token = timelineSerial
+  const minId = Math.min(...events.value.map((e) => e.id))
+  loadingMoreEvents.value = true
+  try {
+    const rows = await dispatchApi.timeline(id.value, histDays.value, minId, TIMELINE_PAGE_SIZE)
+    if (token !== timelineSerial) return
+    const seen = new Set(events.value.map((e) => e.id))
+    for (const r of rows) {
+      if (!seen.has(r.id)) {
+        events.value.push(r)
+        seen.add(r.id)
+      }
+    }
+    hasMoreEvents.value = rows.length === TIMELINE_PAGE_SIZE
+  } catch (e) {
+    if (token === timelineSerial) appStore.showError(extractApiErrorMessage(e))
+  } finally {
+    if (token === timelineSerial) loadingMoreEvents.value = false
+  }
+}
+
 watch([id, histDays], () => {
   if (route.params.id) void loadEvents()
 }, { immediate: true })
+
+function onSelectSlot(s: Slot) {
+  if (!(s.failed && s.failed > 0) || !d.value) return
+  const startMs = s.t * 1000
+  const endMs = (s.t + (gran.value === 'day' ? 86400 : 3600)) * 1000
+  void router.push({
+    path: '/admin/ops',
+    query: {
+      ...(a.value.platform ? { platform: a.value.platform } : {}),
+      account_id: String(a.value.id),
+      tr: 'custom',
+      start_time: new Date(startMs).toISOString(),
+      end_time: new Date(endMs).toISOString(),
+      open_error_details: '1',
+      error_type: 'upstream'
+    }
+  })
+}
 
 function openAccount(aid: number) {
   openModel.value = ''
@@ -478,17 +596,7 @@ async function undo(rid: number) {
   }
 }
 
-// 「已知，24 小时内不提醒」：看过了（额度用完、等充值之类），到期前这个账号不再亮「需要处理」，到期后问题还在会再亮
-async function snooze(on: boolean) {
-  try {
-    await dispatchApi.snooze(id.value, on)
-    appStore.showSuccess(on ? '已记下，24 小时内不再提醒' : '已取消，重新提醒')
-    await load()
-  } catch (e) {
-    appStore.showError(extractApiErrorMessage(e))
-  }
-}
-const snoozeText = (iso: string) => new Date(iso).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
+const lockText = (iso: string) => new Date(iso).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
 
 function moveAway(p: { accountId: number; models: string[] }) {
   weight.value = { accountId: p.accountId, model: p.models[0], also: p.models.slice(1), note: '这些模型在它身上全部失败', pauseAll: true }

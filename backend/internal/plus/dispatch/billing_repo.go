@@ -53,14 +53,18 @@ func (r *Repository) AddBillingReading(ctx context.Context, b BillingReading) er
 	if !b.NextAt.IsZero() {
 		next = b.NextAt
 	}
+	var started any
+	if !b.incidentStarted.IsZero() && !b.incidentUncertain {
+		started = b.incidentStarted
+	}
 	_, err := r.db.ExecContext(ctx, `
-		INSERT INTO plus_dispatch_billing (account_id, at, kind, status, balance, unlimited, used, used_total, our_cost, plan, message, next_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-		b.AccountID, b.At, b.Kind, b.Status, b.Balance, b.Unlimited, b.Used, b.UsedTotal, b.OurCost, b.Plan, b.Message, next)
+		INSERT INTO plus_dispatch_billing (account_id, at, kind, status, balance, unlimited, used, used_total, our_cost, plan, message, next_at, key_invalid,incident_fp,incident_started_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+		b.AccountID, b.At, b.Kind, b.Status, b.Balance, b.Unlimited, b.Used, b.UsedTotal, b.OurCost, b.Plan, b.Message, next, b.KeyInvalid, b.incidentFP, started)
 	return err
 }
 
-const billingCols = `id, account_id, at, kind, status, balance, unlimited, used, used_total, our_cost, plan, message, next_at`
+const billingCols = `id, account_id, at, kind, status, balance, unlimited, used, used_total, our_cost, plan, message, next_at,key_invalid,coalesce(incident_fp,''),incident_started_at`
 
 func scanBilling(rows *sql.Rows) (BillingReading, error) {
 	var (
@@ -68,9 +72,12 @@ func scanBilling(rows *sql.Rows) (BillingReading, error) {
 		bal, used, usedTotal sql.NullFloat64
 		next                 sql.NullTime
 	)
-	if err := rows.Scan(&b.ID, &b.AccountID, &b.At, &b.Kind, &b.Status, &bal, &b.Unlimited, &used, &usedTotal, &b.OurCost, &b.Plan, &b.Message, &next); err != nil {
+	var started sql.NullTime
+	if err := rows.Scan(&b.ID, &b.AccountID, &b.At, &b.Kind, &b.Status, &bal, &b.Unlimited, &used, &usedTotal, &b.OurCost, &b.Plan, &b.Message, &next, &b.KeyInvalid, &b.incidentFP, &started); err != nil {
 		return b, err
 	}
+	b.incidentStarted = started.Time
+	b.incidentUncertain = !started.Valid
 	if bal.Valid {
 		b.Balance = fptr(bal.Float64)
 	}
@@ -162,4 +169,51 @@ func (r *Repository) AccountRates(ctx context.Context, accountID int64) (*float6
 		a = fptr(account.Float64)
 	}
 	return d, a, nil
+}
+
+// AccountRatePair 上游声明倍率与账号配置倍率
+type AccountRatePair struct {
+	DeclaredRate *float64
+	AccountRate  *float64
+}
+
+// BatchAccountRatesStore 可选批量倍率查询接口（保持 BillingStore 接口不变）
+type BatchAccountRatesStore interface {
+	AccountRatesAll(ctx context.Context) (map[int64]AccountRatePair, error)
+}
+
+var _ BatchAccountRatesStore = (*Repository)(nil)
+
+// AccountRatesAll 单条 SQL 批量读取全站未删除账号的上游声明倍率与账号配置倍率
+func (r *Repository) AccountRatesAll(ctx context.Context) (map[int64]AccountRatePair, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT id,
+		       CASE WHEN extra->'upstream_billing_probe'->>'status' = 'ok'
+		             AND extra->'upstream_billing_probe'->'data'->>'effective_rate_multiplier' ~ '^[0-9]+(\.[0-9]+)?$'
+		            THEN (extra->'upstream_billing_probe'->'data'->>'effective_rate_multiplier')::double precision END,
+		       rate_multiplier::double precision
+		FROM accounts WHERE deleted_at IS NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[int64]AccountRatePair{}
+	for rows.Next() {
+		var (
+			id                int64
+			declared, account sql.NullFloat64
+		)
+		if err := rows.Scan(&id, &declared, &account); err != nil {
+			return nil, err
+		}
+		var pair AccountRatePair
+		if declared.Valid {
+			pair.DeclaredRate = fptr(declared.Float64)
+		}
+		if account.Valid {
+			pair.AccountRate = fptr(account.Float64)
+		}
+		out[id] = pair
+	}
+	return out, rows.Err()
 }

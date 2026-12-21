@@ -84,7 +84,7 @@ func (s *Service) Silence(ctx context.Context, accountID int64) (*SilenceView, e
 		}
 		// 用和热路径同一份决策链算「现在会不会分到」
 		tmp := &ExplainView{Rows: []ExplainRow{}}
-		s.explainLane(st, tmp, k.group, k.model)
+		s.explainLane(st, tmp, k.group, k.model, a.ID)
 		for _, r := range tmp.Rows {
 			if r.AccountID != a.ID {
 				continue

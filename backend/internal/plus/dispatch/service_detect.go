@@ -497,10 +497,14 @@ func (s *Service) SaveItem(ctx context.Context, req ItemReq, actor Actor) (int64
 		if old.Name != it.Name {
 			lines = append([]string{"名称「" + old.Name + "」→「" + it.Name + "」"}, lines...)
 		}
-		if string(old.Params) != string(it.Params) {
-			lines = append([]string{"题目"}, lines...)
+		if !jsonBytesEqual(old.Params, it.Params) {
+			paramLabel := "题目"
+			if spec.HasAliases && !spec.HasPrompt {
+				paramLabel = "等价模型"
+			}
+			lines = append([]string{paramLabel}, lines...)
 		}
-		if string(old.Rule) != string(it.Rule) {
+		if !jsonBytesEqual(old.Rule, it.Rule) {
 			lines = append([]string{"判定规则 " + ruleSentence(spec, old.Rule) + " → " + ruleSentence(spec, it.Rule)}, lines...)
 		}
 		if old.Enabled != it.Enabled {
@@ -514,6 +518,18 @@ func (s *Service) SaveItem(ctx context.Context, req ItemReq, actor Actor) (int64
 	s.audit(ctx, actor, "config", strings.ToLower(map[bool]string{true: "create", false: "update"}[old == nil]), itoa(id), sum, old, req)
 	s.Detect.Invalidate()
 	return id, nil
+}
+
+// jsonBytesEqual 忽略 Postgres jsonb 空格与键顺序差异，判断两份 JSON 内容是否语义一致
+func jsonBytesEqual(a, b json.RawMessage) bool {
+	var av, bv any
+	if err := json.Unmarshal(a, &av); err != nil {
+		return string(a) == string(b)
+	}
+	if err := json.Unmarshal(b, &bv); err != nil {
+		return string(a) == string(b)
+	}
+	return mustJSONString(av) == mustJSONString(bv)
 }
 
 // ruleSentence 判定规则写成一句话

@@ -25,7 +25,7 @@ func TestGuardOfHidesTagsForLockedAccount(t *testing.T) {
 
 	// 锁定的账号不会因为故障保护状态而亮「需要处理」
 	var r AccountRow
-	attend(&r, st.guardOf(7), time.Time{})
+	attend(&r, st.guardOf(7))
 	if r.Needs || r.Guard == nil || len(r.Guard) != 0 {
 		t.Fatalf("锁定账号的行不该因故障保护亮起，Guard 应是空数组：%+v", r)
 	}

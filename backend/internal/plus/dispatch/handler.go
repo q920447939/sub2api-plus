@@ -27,7 +27,9 @@ func (h *Handler) Register(admin *gin.RouterGroup) {
 	g.GET("/accounts/:id/probes/:item", h.probe)
 	g.POST("/accounts/:id/probes/:item/retest", h.retest)
 	g.POST("/accounts/:id/probes/:item/ignore", h.ignore)
-	g.POST("/accounts/:id/snooze", h.snooze)
+	g.GET("/incidents", h.incidents)
+	g.GET("/incidents/:id", h.incident)
+	g.POST("/incidents/:id/actions", h.incidentAction)
 	g.POST("/accounts/:id/lock", h.lock)
 	g.GET("/accounts/:id/billing", h.billing)
 	g.POST("/accounts/:id/billing/read", h.billingRead)
@@ -470,6 +472,8 @@ func (h *Handler) runtime(c *gin.Context) {
 func (h *Handler) timeline(c *gin.Context) {
 	acc, _ := strconv.ParseInt(c.Query("account_id"), 10, 64)
 	days, _ := strconv.Atoi(c.Query("days"))
-	v, err := h.S.TimelineOf(c.Request.Context(), acc, days)
+	beforeID, _ := strconv.ParseInt(c.Query("before_id"), 10, 64)
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	v, err := h.S.TimelineList(c.Request.Context(), acc, days, beforeID, limit)
 	ok(c, v, err)
 }

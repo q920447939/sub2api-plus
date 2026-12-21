@@ -330,8 +330,9 @@ func TestTrulyServingExclusions_AndDisabledGroupsFiltered(t *testing.T) {
 	if g1 == nil || g3 == nil {
 		t.Fatalf("缺少分组 1 或 3: %+v", ov.Groups)
 	}
-	// 分组 1：10 与 14 在岗 (Serving=2), 11/12/13 受阻 (BlockedAccounts=3), 14 为软零权重 (ZeroAccounts=1)
-	if g1.Serving != 2 || g1.BlockedAccounts != 3 || g1.ZeroAccounts != 1 || g1.Accounts != 5 {
+	// 分组 1：10 真正在岗 (Serving=1), 11/12/13 受阻 (BlockedAccounts=3), 14 为软零权重不计入 Serving (ZeroAccounts=1)
+	if g1.Serving != 1 || g1.BlockedAccounts != 3 || g1.ZeroAccounts != 1 || g1.Accounts != 5 ||
+		g1.Accounts != g1.Serving+g1.BlockedAccounts+g1.ZeroAccounts {
 		t.Fatalf("分组 1 TrulyServing/Blocked/Zero 口径错误: %+v", g1)
 	}
 	// 平台卡片应包含 composite 平台
@@ -865,5 +866,104 @@ func TestOverviewGroup_NoPseudoMetrics_DeadAndFallbackLanes_ReasonsDedup(t *test
 		if r == gFail.Summary || contains(r, "失败率 12.0%（12/100）") {
 			t.Fatalf("Reasons 不得与 Summary 重复: summary=%q reasons=%v", gFail.Summary, gFail.Reasons)
 		}
+	}
+}
+
+func TestOverview_R3GateModeFallback_JudgeAndServingAccountIDs(t *testing.T) {
+	now := time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
+	mk := func(id int64, status string, sched bool) *CatAccount {
+		return &CatAccount{
+			ID: id, Name: "acc" + itoa(id), Platform: "anthropic", Type: "apikey",
+			Status: status, Schedulable: sched, Concurrency: 4, Groups: []int64{1},
+			creds: map[string]any{"model_mapping": map[string]any{"a": "a"}},
+			memo:  &sync.Map{}, Models: []string{"a"}, CredKey: "k" + itoa(id),
+		}
+	}
+
+	// 1. GateModeFallback 耗尽计数进 BlockedAccounts (okServ=false, gate_balance_fallback / gate_key_fallback)，
+	//    且 1 serving + N disabled 不误报「仅单账号可用」
+	cat1 := &Catalog{
+		Accounts: map[int64]*CatAccount{
+			10: mk(10, "active", true),    // 正常 serving
+			11: mk(11, "active", true),    // GateModeFallback balance empty -> BlockedAccounts
+			12: mk(12, "active", true),    // GateModeFallback key empty -> BlockedAccounts
+			13: mk(13, "disabled", false), // 非在岗停用账号 -> 彻底不计入 Accounts / ServingAccountIDs
+		},
+		Groups:   map[int64]*CatGroup{1: {ID: 1, Name: "g1", Platform: "anthropic", Status: "active", Accounts: []int64{10, 11, 12, 13}}},
+		GroupIDs: []int64{1},
+	}
+	gate := NewAccountGate()
+	gate.now = func() time.Time { return now }
+	gate.SetConfig(GateConfig{Enabled: true, Mode: GateModeFallback, StaleSeconds: 3600})
+	gate.Set([]GateState{
+		{AccountID: 11, Kind: GateKindBalance, State: GateStateEmpty, ObservedAt: now.Add(-time.Minute), Source: GateSourcePoll},
+		{AccountID: 12, Kind: GateKindKey, State: GateStateEmpty, ObservedAt: now.Add(-time.Minute), Source: GateSourcePoll},
+	})
+	st1 := diagTestState(now, cat1, testTraffic(now, row(10, "a", 30)))
+	svc := &Service{GateLayer: gate}
+
+	// 校验 groupAccountStatus 返回 gate_balance_fallback / gate_key_fallback
+	if ok, reason := svc.groupAccountStatus(st1, nil, 1, cat1.Accounts[11], gate.Config(), gate.States(), true); ok || reason != "gate_balance_fallback" {
+		t.Fatalf("GateModeFallback 余额空应返回 false + gate_balance_fallback: ok=%v reason=%q", ok, reason)
+	}
+	if ok, reason := svc.groupAccountStatus(st1, nil, 1, cat1.Accounts[12], gate.Config(), gate.States(), true); ok || reason != "gate_key_fallback" {
+		t.Fatalf("GateModeFallback Key 失效应返回 false + gate_key_fallback: ok=%v reason=%q", ok, reason)
+	}
+
+	ov1, err := svc.overviewOf(context.Background(), st1, 86400)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := ov1.Groups[0]
+	if g.Serving != 1 || g.BlockedAccounts != 2 || g.ZeroAccounts != 0 || g.Accounts != 3 ||
+		g.Accounts != g.Serving+g.BlockedAccounts+g.ZeroAccounts {
+		t.Fatalf("GateModeFallback 组口径错误: %+v", g)
+	}
+	if !slices.Equal(ov1.ServingAccountIDs, []int64{10, 11, 12}) {
+		t.Fatalf("ServingAccountIDs 应剔除 disabled 账号 13 并按 ID 排序: %+v", ov1.ServingAccountIDs)
+	}
+
+	// 2. 1 serving + N disabled（组内仅剩 1 个在岗账号）：Accounts=1, Serving=1，不得触发「仅单账号可用」
+	catSingle := &Catalog{
+		Accounts: map[int64]*CatAccount{
+			10: mk(10, "active", true),
+			11: mk(11, "disabled", false),
+			12: mk(12, "active", false),
+		},
+		Groups:   map[int64]*CatGroup{1: {ID: 1, Name: "g-single", Platform: "anthropic", Status: "active", Accounts: []int64{10, 11, 12}}},
+		GroupIDs: []int64{1},
+	}
+	ovSingle, err := (&Service{}).overviewOf(context.Background(), diagTestState(now, catSingle, testTraffic(now, row(10, "a", 30))), 86400)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gs := ovSingle.Groups[0]
+	if gs.Accounts != 1 || gs.Serving != 1 || gs.Level != "good" || gs.Verdict != "运行正常" {
+		t.Fatalf("1 serving + N disabled 不应误报仅单账号可用: %+v", gs)
+	}
+
+	// 3. 0 serving + >=1 zero（即使 FallbackLanes == 0）不得报「无可用账号」，应回落到「仅零权重兜底」
+	gZeroOnly := OverviewGroup{ID: 2, Serving: 0, ZeroAccounts: 2, Accounts: 2, FallbackLanes: 0, ClientTotal: 25}
+	judgeOverviewGroup(&gZeroOnly)
+	if gZeroOnly.Level != "warn" || gZeroOnly.Verdict != "仅零权重兜底" || gZeroOnly.Summary != "绑定 2 个在岗账号，当前均为零权重兜底" {
+		t.Fatalf("0 serving + >=1 zero (FallbackLanes=0) 应判 warn 仅零权重兜底: %+v", gZeroOnly)
+	}
+
+	// 4. 全为非在岗账号时，Overview.ServingAccountIDs 必须序列化为 [] 而非 null
+	catEmpty := &Catalog{
+		Accounts: map[int64]*CatAccount{10: mk(10, "disabled", false)},
+		Groups:   map[int64]*CatGroup{1: {ID: 1, Name: "g-empty", Platform: "anthropic", Status: "active", Accounts: []int64{10}}},
+		GroupIDs: []int64{1},
+	}
+	ovEmpty, err := (&Service{}).overviewOf(context.Background(), diagTestState(now, catEmpty, testTraffic(now)), 86400)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(ovEmpty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(string(raw), `"serving_account_ids":[]`) {
+		t.Fatalf("0 个在岗账号时 serving_account_ids 必须序列化为 [] 而非 null: %s", string(raw))
 	}
 }

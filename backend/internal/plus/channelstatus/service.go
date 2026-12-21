@@ -268,6 +268,20 @@ func verdictWindows(base int) []int {
 // currentVerdicts 判定窗口内的当前状态：被动样本足够则按健康分，否则放宽窗口；
 // 仍无结论时交给兜底判定，再没有就是暂无数据
 func (s *Service) currentVerdicts(ctx context.Context, cfg Config, ids []int64, now time.Time) (map[int64]currentResult, error) {
+	out, lacking, err := s.passiveVerdictsOnly(ctx, cfg, ids, now)
+	if err != nil {
+		return nil, err
+	}
+	if len(lacking) > 0 && s.d.Fallback != nil {
+		for id, v := range s.d.Fallback.Judge(ctx, cfg, lacking) {
+			out[id] = currentResult{status: v.Status, score: v.Score}
+		}
+	}
+	return out, nil
+}
+
+// passiveVerdictsOnly 仅运行被动窗口顺延判定，不触发兜底探测（零写副作用）
+func (s *Service) passiveVerdictsOnly(ctx context.Context, cfg Config, ids []int64, now time.Time) (map[int64]currentResult, map[int64]int64, error) {
 	out := make(map[int64]currentResult, len(ids))
 	pending := make(map[int64]bool, len(ids))
 	for _, id := range ids {
@@ -282,7 +296,7 @@ func (s *Service) currentVerdicts(ctx context.Context, cfg Config, ids []int64, 
 		start := now.Add(-window)
 		sigs, err := s.d.Source.Fetch(ctx, pendingIDs(pending), start, now, window)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for id := range pending {
 			sig := sigs[id][start.Unix()]
@@ -299,14 +313,104 @@ func (s *Service) currentVerdicts(ctx context.Context, cfg Config, ids []int64, 
 			}
 		}
 	}
-	if len(pending) > 0 && s.d.Fallback != nil {
-		lacking := make(map[int64]int64, len(pending))
-		for id := range pending {
-			lacking[id] = lastRequests[id]
+	lacking := make(map[int64]int64, len(pending))
+	for id := range pending {
+		lacking[id] = lastRequests[id]
+	}
+	return out, lacking, nil
+}
+
+// ActiveGroupVerdict 全量活跃分组的只读判定视图（无视 cfg.Enabled 与 layout Visible 过滤）
+type ActiveGroupVerdict struct {
+	GroupID        int64    `json:"group_id"`
+	Name           string   `json:"name"`
+	Platform       string   `json:"platform"`
+	RateMultiplier float64  `json:"rate_multiplier"`
+	Status         Status   `json:"status"`
+	Score          *float64 `json:"score"`
+	WindowMinutes  int      `json:"window_minutes"`
+	Requests       int64    `json:"requests"`
+	TTFTP50Ms      *int64   `json:"ttft_p50_ms"`
+	CacheRate      *float64 `json:"cache_rate"`
+}
+
+// ActiveVerdictsSnapshot 全量活跃分组的只读快照
+type ActiveVerdictsSnapshot struct {
+	DataThrough *time.Time           `json:"data_through"`
+	MinSample   int64                `json:"min_sample"`
+	Groups      []ActiveGroupVerdict `json:"groups"`
+}
+
+// AllActiveVerdicts 返回全量活跃分组的被动判定结果：绕过 cfg.Enabled 与 layout.Visible，且绝不调用 FallbackJudge。
+func (s *Service) AllActiveVerdicts(ctx context.Context, windowMinutes int) (*ActiveVerdictsSnapshot, error) {
+	cfg, _, err := s.d.Config.Load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if windowMinutes > 0 {
+		cfg.JudgeWindowMinutes = windowMinutes
+	}
+	catalog, err := s.d.Catalog.ListGroups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := &ActiveVerdictsSnapshot{
+		DataThrough: s.dataThrough(ctx),
+		MinSample:   cfg.Rules.MinSample,
+		Groups:      make([]ActiveGroupVerdict, 0, len(catalog)),
+	}
+	if len(catalog) == 0 {
+		return out, nil
+	}
+	ids := make([]int64, len(catalog))
+	for i, g := range catalog {
+		ids[i] = g.ID
+	}
+	now := s.d.Now().Truncate(time.Minute)
+	current, _, err := s.passiveVerdictsOnly(ctx, cfg, ids, now)
+	if err != nil {
+		return nil, err
+	}
+	ttftByGroup, err := s.resolveDisplayTTFT(ctx, cfg, current, now)
+	if err != nil {
+		return nil, err
+	}
+	var cacheWindows map[int64]GroupCacheWindows
+	if s.d.CacheReader != nil {
+		var cacheIDs []int64
+		for _, id := range ids {
+			if current[id].windowMinutes > 0 {
+				cacheIDs = append(cacheIDs, id)
+			}
 		}
-		for id, v := range s.d.Fallback.Judge(ctx, cfg, lacking) {
-			out[id] = currentResult{status: v.Status, score: v.Score}
+		if len(cacheIDs) > 0 {
+			cw, cerr := s.d.CacheReader.FetchGroupCacheWindows(ctx, cacheIDs, now)
+			if cerr != nil {
+				log.Printf("[plus.channelstatus] load cache rate: %v", cerr)
+			} else {
+				cacheWindows = cw
+			}
 		}
+	}
+	for _, g := range catalog {
+		row := ActiveGroupVerdict{
+			GroupID:        g.ID,
+			Name:           g.Name,
+			Platform:       g.Platform,
+			RateMultiplier: g.RateMultiplier,
+			Status:         StatusUnknown,
+		}
+		if v, ok := current[g.ID]; ok {
+			row.Status, row.Score = v.status, roundScore(v.score)
+			row.WindowMinutes, row.Requests = v.windowMinutes, v.requests
+			if v.windowMinutes > 0 {
+				row.TTFTP50Ms = ttftByGroup[g.ID]
+				if cw, okCW := cacheWindows[g.ID]; okCW {
+					row.CacheRate = ComputeGroupCacheRateForWindow(cw, v.windowMinutes)
+				}
+			}
+		}
+		out.Groups = append(out.Groups, row)
 	}
 	return out, nil
 }

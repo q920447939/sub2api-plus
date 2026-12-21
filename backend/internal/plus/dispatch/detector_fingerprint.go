@@ -261,6 +261,146 @@ func (l *FingerprintLibrary) learn(results []lmfpd.AnalysisResult) {
 	}
 }
 
+// FingerprintParams 模型指纹识别配置：支持全局等价模型组
+type FingerprintParams struct {
+	// Aliases 每项支持两种格式：
+	// 1) 定向映射："gpt-6.2-sol: gpt-6-astra, gpt-6.2"（声称左侧模型时，识别为右侧任一模型均算通过）
+	// 2) 双向等价组："gpt-6.2-sol | gpt-6-astra"（组内互相等价）
+	Aliases []string `json:"aliases,omitempty"`
+}
+
+func normalizeFingerprintParams(raw json.RawMessage) (FingerprintParams, error) {
+	var p FingerprintParams
+	if err := decodeInto(raw, &p); err != nil {
+		return FingerprintParams{}, err
+	}
+	var out []string
+	for _, line := range p.Aliases {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if strings.Contains(line, "|") {
+			parts := strings.Split(line, "|")
+			var members []string
+			for _, part := range parts {
+				m := strings.TrimSpace(part)
+				if m == "" {
+					return FingerprintParams{}, fmt.Errorf("%w：等价模型格式无效，请使用「声称模型: 允许模型」或「模型A | 模型B」", ErrInvalid)
+				}
+				members = append(members, m)
+			}
+			if len(members) < 2 {
+				return FingerprintParams{}, fmt.Errorf("%w：等价模型格式无效，请使用「声称模型: 允许模型」或「模型A | 模型B」", ErrInvalid)
+			}
+			out = append(out, strings.Join(members, " | "))
+			continue
+		}
+		if strings.Contains(line, ":") {
+			leftRaw, rightRaw, _ := strings.Cut(line, ":")
+			var lefts []string
+			for _, part := range strings.Split(leftRaw, ",") {
+				if m := strings.TrimSpace(part); m != "" {
+					lefts = append(lefts, m)
+				}
+			}
+			var rights []string
+			for _, part := range strings.Split(rightRaw, ",") {
+				if m := strings.TrimSpace(part); m != "" {
+					rights = append(rights, m)
+				}
+			}
+			if len(lefts) == 0 || len(rights) == 0 {
+				return FingerprintParams{}, fmt.Errorf("%w：等价模型格式无效，请使用「声称模型: 允许模型」或「模型A | 模型B」", ErrInvalid)
+			}
+			out = append(out, strings.Join(lefts, ", ")+": "+strings.Join(rights, ", "))
+			continue
+		}
+		return FingerprintParams{}, fmt.Errorf("%w：等价模型格式无效，请使用「声称模型: 允许模型」或「模型A | 模型B」", ErrInvalid)
+	}
+	p.Aliases = out
+	return p, nil
+}
+
+func aliasTargetsForDeclared(params FingerprintParams, declared string) []string {
+	normDec := normalizeModel(declared)
+	if normDec == "" {
+		return nil
+	}
+	var targets []string
+	seen := map[string]bool{}
+	add := func(m string) {
+		nm := normalizeModel(m)
+		if nm == "" || seen[nm] {
+			return
+		}
+		seen[nm] = true
+		targets = append(targets, m)
+	}
+	for _, line := range params.Aliases {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if strings.Contains(line, "|") {
+			parts := strings.Split(line, "|")
+			matched := false
+			var members []string
+			for _, part := range parts {
+				m := strings.TrimSpace(part)
+				if m == "" {
+					continue
+				}
+				members = append(members, m)
+				if normalizeModel(m) == normDec {
+					matched = true
+				}
+			}
+			if matched {
+				for _, m := range members {
+					add(m)
+				}
+			}
+			continue
+		}
+		if strings.Contains(line, ":") {
+			leftRaw, rightRaw, _ := strings.Cut(line, ":")
+			matched := false
+			for _, part := range strings.Split(leftRaw, ",") {
+				if m := strings.TrimSpace(part); m != "" && normalizeModel(m) == normDec {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				for _, part := range strings.Split(rightRaw, ",") {
+					if m := strings.TrimSpace(part); m != "" {
+						add(m)
+					}
+				}
+			}
+		}
+	}
+	return targets
+}
+
+func matchFingerprintModel(params FingerprintParams, declared, prediction string) bool {
+	normDec := normalizeModel(declared)
+	normPred := normalizeModel(prediction)
+	if normDec == "" || normPred == "" {
+		return false
+	}
+	if normPred == normDec {
+		return true
+	}
+	for _, target := range aliasTargetsForDeclared(params, declared) {
+		if normalizeModel(target) == normPred {
+			return true
+		}
+	}
+	return false
+}
+
 // FingerprintRule 判定规则：最近 window 次有效结果里有 bad_min 次识别成别的模型 → 未通过；置信度低于 min_confidence 的那次不算
 type FingerprintRule struct {
 	WindowRule
@@ -287,11 +427,14 @@ type FingerprintDetector struct {
 	Library *FingerprintLibrary
 }
 
-var _ Detector = (*FingerprintDetector)(nil)
+var (
+	_ Detector      = (*FingerprintDetector)(nil)
+	_ ItemSupporter = (*FingerprintDetector)(nil)
+)
 
 func (d *FingerprintDetector) Spec() TypeSpec {
 	return TypeSpec{
-		Key: "fingerprint", Name: "模型指纹识别", Judges: true, Identity: true, DefaultEvery: 60,
+		Key: "fingerprint", Name: "模型指纹识别", Judges: true, Identity: true, HasAliases: true, DefaultEvery: 60,
 		Description: "让模型凭第一反应写约 300 个 1–355 的整数（每次 3 道），按它偏好的数字和参考库比对，识别它实际是哪个模型。基于 lm-detector（MIT）。",
 		RuleText:    "最近 {window} 次有效结果里有 {bad_min} 次识别成别的模型算未通过；置信度低于 {min_confidence}% 的那次不算；满 {min_valid} 次才下结论",
 		RuleFields:  []RuleField{{Key: "window", Min: 1, Max: 50}, {Key: "bad_min", Min: 1, Max: 50}, {Key: "min_confidence", Min: 1, Max: 100, Unit: "%"}, {Key: "min_valid", Min: 1, Max: 50}},
@@ -307,21 +450,39 @@ func (d *FingerprintDetector) Spec() TypeSpec {
 }
 
 func (d *FingerprintDetector) NormalizeItem(params, rule json.RawMessage) (json.RawMessage, json.RawMessage, error) {
+	p, err := normalizeFingerprintParams(params)
+	if err != nil {
+		return nil, nil, err
+	}
 	var r FingerprintRule
 	if err := decodeInto(rule, &r); err != nil {
 		return nil, nil, err
 	}
 	r.normalize()
-	return json.RawMessage(`{}`), mustJSON(r), nil
+	return mustJSON(p), mustJSON(r), nil
 }
 
-func (d *FingerprintDetector) Supports(_ context.Context, _ string, model string) (bool, string) {
+func (d *FingerprintDetector) Supports(ctx context.Context, platform string, model string) (bool, string) {
+	return d.SupportsItem(ctx, Item{}, platform, model)
+}
+
+func (d *FingerprintDetector) SupportsItem(_ context.Context, item Item, _ string, model string) (bool, string) {
+	if d.Library == nil {
+		return true, ""
+	}
 	ms := d.Library.Models()
 	if ms == nil {
 		return true, ""
 	}
 	if _, ok := ms[normalizeModel(model)]; ok {
 		return true, ""
+	}
+	var p FingerprintParams
+	_ = json.Unmarshal(item.Params, &p)
+	for _, target := range aliasTargetsForDeclared(p, model) {
+		if _, ok := ms[normalizeModel(target)]; ok {
+			return true, ""
+		}
 	}
 	return false, fmt.Sprintf("指纹参考库没有收录 %s", model)
 }
@@ -395,7 +556,7 @@ func (d *FingerprintDetector) Execute(ctx context.Context, in ExecInput) ExecRes
 		return res
 	}
 	declared := in.Target.Model
-	if ok, why := d.Supports(ctx, in.Platform, declared); !ok {
+	if ok, why := d.SupportsItem(ctx, in.Item, in.Platform, declared); !ok {
 		res.Outcome, res.Summary = OutcomeSkipped, why
 	}
 	// 有效回答不到 3 条时 lm-detector 只给部分排名、没有校准置信度：记为未知，不计入判定
@@ -418,7 +579,9 @@ func (d *FingerprintDetector) Execute(ctx context.Context, in ExecInput) ExecRes
 		}
 		top = append(top, map[string]any{"model": r.Model, "probability": round1(p)})
 	}
-	match := normalizeModel(an.Prediction) == normalizeModel(declared)
+	var p FingerprintParams
+	_ = json.Unmarshal(in.Item.Params, &p)
+	match := matchFingerprintModel(p, declared, an.Prediction)
 	res.Detail = map[string]any{
 		"declared": declared, "prediction": an.Prediction, "confidence": confVal, "match": match,
 		"top": top, "decision": an.Decision, "used_outputs": an.UsedOutputs, "library": det.BuiltAt(),
@@ -431,19 +594,37 @@ func (d *FingerprintDetector) Execute(ctx context.Context, in ExecInput) ExecRes
 	return res
 }
 
+func float64FromAny(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case float32:
+		return float64(x), true
+	case int:
+		return float64(x), true
+	case int64:
+		return float64(x), true
+	case json.Number:
+		f, err := x.Float64()
+		return f, err == nil
+	}
+	return 0, false
+}
+
 // Describe 按归类结果写一句话（规则改了以后历史记录的说法跟着变）
 func (d *FingerprintDetector) Describe(outcome string, detail map[string]any) string {
 	pred, _ := detail["prediction"].(string)
 	declared, _ := detail["declared"].(string)
-	conf, confKnown := detail["confidence"].(float64)
+	conf, confKnown := float64FromAny(detail["confidence"])
 	used := 0
-	if v, ok := detail["used_outputs"].(float64); ok {
-		used = int(v)
-	} else if v, ok := detail["used_outputs"].(int); ok {
-		used = v
+	if u, ok := float64FromAny(detail["used_outputs"]); ok {
+		used = int(u)
 	}
 	switch outcome {
 	case OutcomePass:
+		if pred != "" && declared != "" && normalizeModel(pred) != normalizeModel(declared) {
+			return fmt.Sprintf("声称 %s，识别为预期模型 %s（置信 %.0f%%）", declared, pred, conf)
+		}
 		return fmt.Sprintf("识别为 %s（置信 %.0f%%），和声称的一致", pred, conf)
 	case OutcomeFail, OutcomeIgnored:
 		return fmt.Sprintf("声称 %s，识别为 %s（置信 %.0f%%）", declared, pred, conf)
@@ -469,13 +650,35 @@ func (d *FingerprintDetector) classify(r FingerprintRule, match, confKnown bool,
 
 // Classify 按当前规则重新归类
 func (d *FingerprintDetector) Classify(item Item, run Run) string {
-	if run.Outcome == OutcomeError || run.Outcome == OutcomeSkipped {
-		return run.Outcome
+	if run.Outcome == OutcomeError {
+		return OutcomeError
 	}
+	var p FingerprintParams
+	_ = json.Unmarshal(item.Params, &p)
 	var r FingerprintRule
 	_ = json.Unmarshal(item.Rule, &r)
-	match, _ := run.Detail["match"].(bool)
-	conf, confKnown := run.Detail["confidence"].(float64)
+	declared, hasDec := run.Detail["declared"].(string)
+	pred, hasPred := run.Detail["prediction"].(string)
+	conf, confKnown := float64FromAny(run.Detail["confidence"])
+	var match bool
+	if hasDec && hasPred && declared != "" && pred != "" {
+		match = matchFingerprintModel(p, declared, pred)
+	} else {
+		match, _ = run.Detail["match"].(bool)
+	}
+	if run.Outcome == OutcomeSkipped {
+		if !hasDec || !hasPred || declared == "" || pred == "" {
+			return OutcomeSkipped
+		}
+		if !match {
+			if len(aliasTargetsForDeclared(p, declared)) == 0 {
+				return OutcomeSkipped
+			}
+			if ok, _ := d.SupportsItem(context.Background(), item, "", declared); !ok {
+				return OutcomeSkipped
+			}
+		}
+	}
 	return d.classify(r, match, confKnown, conf)
 }
 

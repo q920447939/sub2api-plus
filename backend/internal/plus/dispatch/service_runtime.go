@@ -65,13 +65,35 @@ func (s *Service) runtimeRows(st *state) []RuntimeRow {
 	return out
 }
 
-// Timeline 一个账号的履历（account = 0 表示全部）
+// TimelineOf 一个账号的履历（account = 0 表示全部）
 func (s *Service) TimelineOf(ctx context.Context, accountID int64, days int) ([]TimelineEntry, error) {
+	return s.TimelineList(ctx, accountID, days, 0, 500)
+}
+
+// TimelineList 分页查询账号履历（支持 beforeID 游标与 limit 上限）
+func (s *Service) TimelineList(ctx context.Context, accountID int64, days int, beforeID int64, limit int) ([]TimelineEntry, error) {
 	if s.Timeline == nil {
 		return []TimelineEntry{}, nil
 	}
 	if days <= 0 || days > 180 {
 		days = 30
 	}
-	return s.Timeline.ListTimeline(ctx, TimelineFilter{AccountID: accountID, Since: time.Now().AddDate(0, 0, -days), Limit: 500})
+	if beforeID < 0 {
+		beforeID = 0
+	}
+	if limit <= 0 {
+		if beforeID == 0 {
+			limit = 500
+		} else {
+			limit = 200
+		}
+	} else if limit > 1000 {
+		limit = 1000
+	}
+	return s.Timeline.ListTimeline(ctx, TimelineFilter{
+		AccountID: accountID,
+		Since:     time.Now().AddDate(0, 0, -days),
+		BeforeID:  beforeID,
+		Limit:     limit,
+	})
 }

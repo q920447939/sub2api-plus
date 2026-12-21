@@ -62,7 +62,7 @@
         <input v-model="note" class="input min-w-0 flex-1" placeholder="备注（可不填）" />
         <label class="flex items-center gap-1.5 text-sm text-gray-600 dark:text-gray-300" title="人工设定是例外：到期后这条线路回到系统按真实流量算的自动权重">
           有效期
-          <Select :model-value="expires" :options="EXPIRES.map((o) => ({ value: o.h, label: o.label }))" class="w-28" data-testid="dispatch-weight-expires" @update:model-value="setExpires" />
+          <Select :model-value="expires" :options="EXPIRES.map((o) => ({ value: o.h, label: o.label }))" class="w-36" data-testid="dispatch-weight-expires" @update:model-value="setExpires" />
         </label>
       </div>
     </div>

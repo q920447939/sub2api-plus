@@ -258,6 +258,9 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		result, handleErr = s.handleCCBufferedFromAnthropic(resp, c, originalModel, mappedModel, reasoningEffort, startTime)
 	}
 
+	if result != nil && handleErr == nil {
+		result.incidentProof = plusCompletedHTTP(account, resp)
+	} // [plus]
 	return result, handleErr
 }
 

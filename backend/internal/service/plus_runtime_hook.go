@@ -12,8 +12,13 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"net/http"
+	"strconv"
+	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/gin-gonic/gin"
@@ -81,4 +86,82 @@ func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
 		return
 	}
 	o.AttemptFailed(plusRequestID(c.Request.Context()), ev.AccountID, ev.UpstreamStatusCode, ev.Kind, ev.Scope, ev.Message)
+}
+
+// Optional successful-usage observation. Slot release alone is not proof
+// of a successful upstream request and carries no credential identity.
+type plusUsageObserver struct{ observe func(*Account, time.Time) }
+
+var plusUsage atomic.Pointer[plusUsageObserver]
+
+func SetPlusUsageObserver(observe func(*Account, time.Time)) {
+	plusUsage.Store(&plusUsageObserver{observe})
+}
+
+// plusExchange is set only on completed HTTP paths. Never retain request
+// headers, the request, or an account pointer in a settlement result.
+type plusExchange [sha256.Size]byte
+
+func plusIdentity(a *Account) plusExchange {
+	if a == nil || a.ID <= 0 || a.IsShadow() {
+		return plusExchange{}
+	}
+	field := "api_key"
+	switch a.Type {
+	case AccountTypeOAuth, AccountTypeSetupToken:
+		field = "access_token"
+	case AccountTypeAPIKey, "upstream":
+	default:
+		return plusExchange{}
+	}
+	key := a.GetCredential(field)
+	if key == "" {
+		return plusExchange{}
+	}
+	return sha256.Sum256([]byte(strings.Join([]string{strconv.FormatInt(a.ID, 10), a.Platform, a.Type, a.GetCredential("base_url"), key}, "\x00")))
+}
+
+// Compare the final HTTP request, not a token selected before retries.
+// Missing or ambiguous identity (including non-HTTP results) fails closed.
+func plusCompletedHTTP(a *Account, resp *http.Response) plusExchange {
+	if h := plusUsage.Load(); h == nil || h.observe == nil || a == nil || resp == nil || resp.Request == nil ||
+		resp.StatusCode < 200 || resp.StatusCode >= 300 || resp.Request.Response != nil {
+		return plusExchange{}
+	}
+	var actual string
+	bearer := false
+	for k, v := range resp.Request.Header {
+		switch strings.ToLower(k) {
+		case "authorization", "x-api-key", "x-goog-api-key", "api-key":
+			if len(v) != 1 || actual != "" || v[0] == "" {
+				return plusExchange{}
+			}
+			actual = v[0]
+			if strings.EqualFold(k, "Authorization") {
+				var ok bool
+				actual, ok = strings.CutPrefix(actual, "Bearer ")
+				if !ok || actual == "" {
+					return plusExchange{}
+				}
+				bearer = true
+			}
+		}
+	}
+	if a.Type == AccountTypeOAuth || a.Type == AccountTypeSetupToken {
+		if !bearer || actual != a.GetCredential("access_token") {
+			return plusExchange{}
+		}
+	} else if actual != a.GetCredential("api_key") {
+		return plusExchange{}
+	}
+	return plusIdentity(a)
+}
+
+func (proof plusExchange) observe(a *Account, started time.Time) {
+	if proof == (plusExchange{}) || started.IsZero() || !started.Before(time.Now()) || proof != plusIdentity(a) {
+		return
+	}
+	if h := plusUsage.Load(); h != nil && h.observe != nil {
+		h.observe(a, started)
+	}
 }

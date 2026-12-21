@@ -4,6 +4,7 @@ package plus
 
 import (
 	"context"
+	"database/sql"
 	"log"
 
 	"github.com/Wei-Shaw/sub2api/internal/plus/channelstatus"
@@ -12,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/plus/emailverify"
 	"github.com/Wei-Shaw/sub2api/internal/plus/feedback"
 	"github.com/Wei-Shaw/sub2api/internal/plus/iq"
+	"github.com/Wei-Shaw/sub2api/internal/plus/opshub"
 	"github.com/Wei-Shaw/sub2api/internal/plus/outreach"
 	"github.com/Wei-Shaw/sub2api/internal/plus/points"
 	"github.com/Wei-Shaw/sub2api/internal/plus/slotmachine"
@@ -48,11 +50,12 @@ func RegisterRoutes(
 		registerSlot(v1, plus, adminAuth, sub, apiKey, pointsSvc, checkinSvc)
 	}
 
-	registerChannelStatus(v1, plus, adminAuth, sub)
+	csSvc := registerChannelStatus(v1, plus, adminAuth, sub)
 	registerIQ(v1, plus, adminAuth, sub, apiKey)
-	registerDispatch(v1, adminAuth, sub, ops)
+	dispSvc := registerDispatch(v1, adminAuth, sub, ops)
 	registerFeedback(v1, plus, adminAuth, sub, pointsSvc != nil)
 	registerEmailVerify(v1, plus, adminAuth, sub, settings, userSvc, emailSvc, pointsSvc != nil)
+	registerOpsHub(v1, sub, ops, csSvc, dispSvc)
 }
 
 // registerEmailVerify wires 邮箱验证补齐模块。积分模块不可用时仍可使用，只是不发奖励。
@@ -86,15 +89,15 @@ func registerFeedback(v1, userGroup *gin.RouterGroup, adminAuth gin.HandlerFunc,
 }
 
 // registerDispatch wires 上游调度台（检测 + 判定 + 待处理 + 调度调整 + 操作记录），只有管理端接口。
-func registerDispatch(v1 *gin.RouterGroup, adminAuth gin.HandlerFunc, sub *service.SubscriptionService, ops *service.OpsService) {
+func registerDispatch(v1 *gin.RouterGroup, adminAuth gin.HandlerFunc, sub *service.SubscriptionService, ops *service.OpsService) *dispatch.Service {
 	db, err := service.PlusSQLDB(sub)
 	if err != nil {
 		log.Printf("[plus.dispatch] disabled: %v", err)
-		return
+		return nil
 	}
 	admin := v1.Group("/plus/admin")
 	admin.Use(adminAuth)
-	dispatch.Register(db, v1, admin, ops)
+	return dispatch.Register(db, v1, admin, ops)
 }
 
 // registerIQ wires 模型智商检测（鹈鹕画图画廊 + 定时检测）。
@@ -110,15 +113,28 @@ func registerIQ(v1, userGroup *gin.RouterGroup, adminAuth gin.HandlerFunc, sub *
 }
 
 // registerChannelStatus wires 渠道状态（读上游 V2 预聚合表，独立配置）。
-func registerChannelStatus(v1, userGroup *gin.RouterGroup, adminAuth gin.HandlerFunc, sub *service.SubscriptionService) {
+func registerChannelStatus(v1, userGroup *gin.RouterGroup, adminAuth gin.HandlerFunc, sub *service.SubscriptionService) *channelstatus.Service {
 	db, err := service.PlusSQLDB(sub)
 	if err != nil {
 		log.Printf("[plus.channelstatus] disabled: %v", err)
-		return
+		return nil
 	}
 	admin := v1.Group("/plus/admin")
 	admin.Use(adminAuth)
-	channelstatus.Register(db, userGroup, admin)
+	return channelstatus.Register(db, userGroup, admin)
+}
+
+// registerOpsHub wires 只读 Ops Hub 快照端点（直挂 v1，独立 OPSHUB_READ_TOKEN 鉴权）。
+func registerOpsHub(v1 *gin.RouterGroup, sub *service.SubscriptionService, ops *service.OpsService, csSvc *channelstatus.Service, dispSvc *dispatch.Service) {
+	var db *sql.DB
+	if sub != nil {
+		if d, err := service.PlusSQLDB(sub); err == nil {
+			db = d
+		} else {
+			log.Printf("[plus.opshub] sql db unavailable: %v", err)
+		}
+	}
+	opshub.Register(v1, db, ops, csSvc, dispSvc)
 }
 
 // registerPoints wires the points module. Returns nil on failure (disables dependents).

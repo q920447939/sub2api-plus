@@ -28,7 +28,7 @@ func observeBillingReading(gate *AccountGate, accountID int64, r BillingReading)
 }
 
 // Register 装配（Composition Root）：注册检测器、启动后台任务、挂管理端路由、把钩子接到上游选号。
-func Register(db *sql.DB, v1, admin *gin.RouterGroup, ops *service.OpsService) {
+func Register(db *sql.DB, v1, admin *gin.RouterGroup, ops *service.OpsService) *Service {
 	ctx := context.Background()
 	repo := NewRepository(db)
 	llm := newIQCompleter()
@@ -80,8 +80,11 @@ func Register(db *sql.DB, v1, admin *gin.RouterGroup, ops *service.OpsService) {
 	gate.Sink = gateLog.observe
 	guard.OnRecord = func(accountID int64, model string, failed bool, cause string) { gate.Observe(accountID, failed, cause) }
 	engine := hook.New(policy)
-	timeline.locked = engine.AccountLocked                 // 账号被人工锁定时，履历写「没有调整」
-	service.SetPlusAttemptObserver(attemptObserver{guard}) // 放在引擎之后：事件回调要用上面的 locked
+	timeline.locked = engine.AccountLocked // 账号被人工锁定时，履历写「没有调整」
+	timeline.canPause = func(accountID int64, model string) bool {
+		return canPauseInCatalog(snap.CachedCatalog(), guard.Config().KeepHealthy, accountID, model)
+	}
+	service.SetPlusAttemptObserver(attemptObserver{guard}) // 放在引擎之后：事件回调要用上面的 locked / canPause
 	runner := &hook.Runner{Engine: engine, Loader: rulesLoader{repo: repo, guard: guard, policy: policy}}
 	runner.Start(ctx)
 	service.SetPlusDispatchFilter(&dispatchFilter{Engine: engine, cold: cooldown})
@@ -94,7 +97,7 @@ func Register(db *sql.DB, v1, admin *gin.RouterGroup, ops *service.OpsService) {
 	preview := &Previewer{Store: repo}
 	svc := &Service{DB: db, Ops: ops, Config: repo, Setup: repo, Runs: repo, Ignores: repo, Rules: repo, AuditDB: repo,
 		Channel: channelstatus.NewRepository(db), Registry: registry, Planner: planner, Snap: snap, Detect: detect, Sched: sched,
-		Library: library, Preview: preview, Guard: guard, Policy: policy, GateLayer: gate, Gates: repo, Timeline: repo, Snoozes: repo, Locks: repo, Failures: repo, History: repo, OnRules: runner.Wake, LastSeen: lastSeenQuery(db),
+		Library: library, Preview: preview, Guard: guard, Policy: policy, GateLayer: gate, Gates: repo, Timeline: repo, Locks: repo, Failures: repo, History: repo, OnRules: runner.Wake, LastSeen: lastSeenQuery(db),
 		diagTTLs: map[string]any{}}
 	// 上游余额和实际倍率：用账号自己的 Key 只读读取它的上游（官方地址不读），到点才读
 	svc.Billing = &BillingService{Store: repo, HTTP: newBillingHTTP(), IsOfficial: service.PlusIsOfficialAPIBaseURL, DB: db,
@@ -135,7 +138,12 @@ func Register(db *sql.DB, v1, admin *gin.RouterGroup, ops *service.OpsService) {
 	auto.Start(ctx)
 	svc.Auto = auto
 	go refreshTraffic(ctx, traffic, snap)
+	successes := newIncidentSuccesses()
+	service.SetPlusUsageObserver(successes.record)
+	go successes.flushLoop(ctx, db)
+	go svc.runIncidents(ctx)
 	log.Printf("[plus.dispatch] 上游调度台已启动（%d 种检测方式）", len(registry.Specs()))
+	return svc
 }
 
 // dispatchFilter 把钩子引擎接到上游选号（service 和 hook 互不依赖，在这里转一下请求结构）

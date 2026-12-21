@@ -18,6 +18,15 @@ export function slotTime(t: number, gran: 'hour' | 'day'): string {
   return gran === 'day' ? `${d.getMonth() + 1}月${d.getDate()}日` : `${d.getMonth() + 1}月${d.getDate()}日 ${pad(d.getHours())}:00`
 }
 
+/** 状态条悬浮气泡的精确时间段 */
+export function slotRangeText(t: number, gran: 'hour' | 'day'): string {
+  const d = new Date(t * 1000)
+  const md = `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+  if (gran === 'day') return md
+  const e = new Date((t + 3600) * 1000)
+  return `${md} ${pad(d.getHours())}:00 – ${pad(e.getHours())}:00`
+}
+
 /** 最近请求：今天的写到秒，否则写日期 */
 export function lastText(lastAt: string | null, lastHour: number | null): string {
   if (lastAt) {

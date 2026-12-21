@@ -4,7 +4,6 @@ package dispatch
 
 import (
 	"testing"
-	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/plus/dispatch/runtime"
 )
@@ -22,40 +21,23 @@ func TestGuardTagsSkipNewcomerRampStall(t *testing.T) {
 		t.Fatalf("故障后的恢复期久未升档仍要提示：%+v", got[2])
 	}
 	var r AccountRow
-	attend(&r, got[1], time.Time{})
+	attend(&r, got[1])
 	if r.Needs {
 		t.Fatalf("放量中的新账号不该计入需要处理：%+v", r)
 	}
 }
 
-func TestAttendCountsOnlyStatesThatNeedAPerson(t *testing.T) {
-	var r AccountRow
-	attend(&r, []GuardTag{{Model: "m", Kind: "avoid"}}, time.Time{})
-	if r.Needs || len(r.Guard) != 1 {
-		t.Fatalf("暂停分配几分钟就过去，不该算需要处理：%+v", r)
+func TestNeedsOnlyActiveIncidents(t *testing.T) {
+	rows := []AccountRow{{ID: 1}, {ID: 2}}
+	attend(&rows[0], []GuardTag{{Kind: "escalate"}})
+	ms := []IncidentMember{{AccountID: 1}}
+	items := []Incident{{ID: 1, Status: knownStatus, Priority: "P0", Members: ms}, {ID: 2, Status: openStatus, Priority: "P3", Members: ms}, {ID: 3, Status: verifyStatus, Priority: "P1", Members: ms}}
+	attachIncidents(rows, items)
+	if rows[0].Needs || len(rows[0].Incidents) != 3 {
+		t.Fatal(rows)
 	}
-	for _, k := range []string{"stalled", "escalate"} {
-		r = AccountRow{}
-		attend(&r, []GuardTag{{Model: "m", Kind: k}}, time.Time{})
-		if !r.Needs {
-			t.Fatalf("%s 要人处理：%+v", k, r)
-		}
-	}
-}
-
-func TestAttendWithoutTagsKeepsGuardEmptyNotNil(t *testing.T) {
-	r := AccountRow{Needs: true}
-	attend(&r, nil, time.Time{})
-	if r.Guard == nil || len(r.Guard) != 0 || !r.Needs || r.SnoozeUntil != nil {
-		t.Fatalf("没有故障保护状态时 guard 应是空数组，已有的需要处理不能被清掉：%+v", r)
-	}
-}
-
-func TestAttendSnoozeSilencesUntilExpiry(t *testing.T) {
-	until := time.Now().Add(time.Hour)
-	r := AccountRow{Needs: true}
-	attend(&r, []GuardTag{{Model: "m", Kind: "escalate"}}, until)
-	if r.Needs || r.SnoozeUntil == nil || !r.SnoozeUntil.Equal(until) || len(r.Guard) != 1 {
-		t.Fatalf("「已知」期间不再亮需要处理，但状态标签还在：%+v", r)
+	attachIncidents(rows, append(items, Incident{ID: 4, Status: openStatus, Priority: "P1", Members: ms}))
+	if !rows[0].Needs || rows[1].Needs {
+		t.Fatal(rows)
 	}
 }

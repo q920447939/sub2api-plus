@@ -666,5 +666,8 @@ func (s *OpenAIGatewayService) forwardGrokChatCompletionsViaResponses(
 		}
 		result.ReasoningEffort = extractOpenAIReasoningEffortFromBody(body, upstreamModel, billingModel, originalModel)
 	}
+	if result != nil && err == nil {
+		result.incidentProof = plusCompletedHTTP(account, resp)
+	} // [plus]
 	return result, err
 }

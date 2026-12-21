@@ -44,6 +44,7 @@ func openDispatchTempDB(t *testing.T) *sql.DB {
 			name VARCHAR(100) NOT NULL,
 			platform VARCHAR(50) NOT NULL,
 			type VARCHAR(20) NOT NULL DEFAULT 'apikey',
+			proxy_id BIGINT,
 			credentials JSONB NOT NULL DEFAULT '{}',
 			extra JSONB NOT NULL DEFAULT '{}',
 			concurrency INT NOT NULL DEFAULT 3,

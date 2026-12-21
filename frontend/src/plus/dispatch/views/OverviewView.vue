@@ -33,7 +33,7 @@
         <span class="flex-1" />
 
         <!-- 自动刷新控制 -->
-        <div class="flex items-center gap-2 rounded-lg border border-gray-200 px-2.5 py-1 text-xs dark:border-dark-700" data-testid="dispatch-autorefresh">
+        <div class="flex max-w-full flex-wrap items-center gap-2 rounded-lg border border-gray-200 px-2.5 py-1 text-xs dark:border-dark-700" data-testid="dispatch-autorefresh">
           <button
             type="button"
             class="font-medium"
@@ -43,16 +43,15 @@
           >
             {{ t('plus.dispatchDiag.autoRefresh.label') }}
           </button>
-          <select
-            :value="autoRefresh.intervalSeconds.value"
-            class="bg-transparent text-xs text-gray-600 focus:outline-none dark:text-dark-200"
+          <Select
+            size="sm"
+            :model-value="autoRefresh.intervalSeconds.value"
+            :options="intervalOptions"
+            :aria-label="t('plus.dispatchDiag.autoRefresh.label')"
+            class="w-24"
             data-testid="dispatch-autorefresh-interval"
-            @change="onIntervalChange"
-          >
-            <option v-for="iv in autoRefresh.intervals" :key="iv" :value="iv">
-              {{ t('plus.dispatchDiag.autoRefresh.intervalUnit', { sec: iv }) }}
-            </option>
-          </select>
+            @update:model-value="onIntervalChange"
+          />
           <span class="tabular-nums text-gray-400" data-testid="dispatch-autorefresh-countdown">
             {{
               autoRefresh.enabled.value
@@ -99,6 +98,7 @@
             class="card px-5 py-4 text-left transition-shadow hover:shadow-sm"
             :class="p.platform === platform ? 'ring-2 ring-gray-900 dark:ring-white' : ''"
             :data-testid="`dispatch-platform-${p.platform}`"
+            :aria-pressed="p.platform === platform"
             data-platform-card
             @click="pick(p.platform)"
           >
@@ -150,79 +150,8 @@
           </button>
         </div>
 
-        <!-- 待处理事项（位于平台卡片下方、分组表上方；无待办时完全隐藏不占空间） -->
-        <template v-if="todo.length">
-          <div class="flex items-center gap-2 px-1 pt-1 text-sm text-gray-500">
-            {{ t('plus.dispatchDiag.overview.todoTitle') }} · {{ platformLabel(platform) }}
-            <span class="badge badge-danger">{{ todo.length }}</span>
-            <span v-if="data.snoozed" class="text-xs text-gray-400">
-              {{ t('plus.dispatchDiag.overview.snoozedTip', { count: data.snoozed }) }}
-            </span>
-            <span class="flex-1" />
-            <router-link
-              :to="`${DISPATCH_BASE}/board`"
-              class="text-xs font-medium text-primary-600 hover:underline dark:text-primary-400"
-              data-testid="dispatch-todo-board-link"
-            >
-              {{ t('plus.dispatchDiag.overview.viewAccounts') }}
-            </router-link>
-          </div>
-          <div class="card divide-y divide-gray-100 p-0 dark:divide-dark-700" data-testid="dispatch-todo-card">
-            <div
-              v-for="item in visibleTodos"
-              :key="`${item.account_id}-${item.group_id ?? 0}-${item.kind}-${item.model ?? ''}`"
-              class="flex items-center gap-3 px-4 py-2"
-              data-testid="dispatch-todo"
-            >
-              <div class="w-36 shrink-0">
-                <Tag :text="item.kind" :tone="item.level === 'bad' ? 'red' : 'amber'" />
-              </div>
-              <div class="min-w-0 flex-1">
-                <div class="truncate text-sm font-semibold">
-                  {{ item.name }}
-                  <span class="ml-2 text-xs font-normal text-gray-500">{{ groupsText(item.groups) }}</span>
-                </div>
-                <div class="truncate text-xs text-gray-500">{{ item.detail }}</div>
-              </div>
-              <div class="flex shrink-0 items-center gap-2">
-                <button
-                  v-if="item.account_id > 0"
-                  type="button"
-                  class="btn btn-secondary btn-sm"
-                  :disabled="snoozingId === item.account_id"
-                  data-testid="dispatch-todo-snooze"
-                  @click="snoozeTodo(item.account_id)"
-                >
-                  {{ t('plus.dispatchDiag.overview.snoozeTodo') }}
-                </button>
-                <router-link
-                  :to="
-                    item.group_id && !item.account_id
-                      ? { path: `${DISPATCH_BASE}/group/${item.group_id}`, query: { window: String(win) } }
-                      : `${DISPATCH_BASE}/account/${item.account_id}`
-                  "
-                  class="btn btn-secondary btn-sm"
-                >
-                  {{ item.group_id && !item.account_id ? t('plus.dispatchDiag.overview.viewLane') : t('plus.dispatchDiag.overview.handleNow') }}
-                </router-link>
-              </div>
-            </div>
-            <div v-if="todo.length > 5" class="px-4 py-2 text-center">
-              <button
-                type="button"
-                class="text-xs font-medium text-primary-600 hover:underline dark:text-primary-400"
-                data-testid="dispatch-todo-expand"
-                @click="todoExpanded = !todoExpanded"
-              >
-                {{
-                  todoExpanded
-                    ? t('plus.dispatchDiag.overview.collapseTodo')
-                    : t('plus.dispatchDiag.overview.expandAllTodo', { count: todo.length })
-                }}
-              </button>
-            </div>
-          </div>
-        </template>
+        <IncidentPanel :items="data.incidents ?? []" :names="data.names" :platform="platform"
+                       :platforms="(data.platforms ?? []).map(p => p.platform)" @platform="pick" @changed="load" />
 
         <!-- 8 列分组诊断矩阵 -->
         <div class="flex flex-wrap items-center justify-between gap-2 px-1 pt-2 text-sm text-gray-500">
@@ -485,7 +414,6 @@ import { useRoute, useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAutoRefresh } from '@/composables/useAutoRefresh'
-import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import {
   dispatchApi,
@@ -498,6 +426,8 @@ import {
   type WindowSec
 } from '../api'
 import { DISPATCH_BASE } from '../routes'
+import Select from '@/components/common/Select.vue'
+import IncidentPanel from '../shared/IncidentPanel.vue'
 import ApplyOff from '../shared/ApplyOff.vue'
 import DetectHealthCard from '../shared/DetectHealthCard.vue'
 import MasterSwitch from '../shared/MasterSwitch.vue'
@@ -526,15 +456,12 @@ const PLATFORM_KEY = 'plus-dispatch-overview-platform'
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
-const appStore = useAppStore()
 
 const data = ref<Overview | null>(null)
 const health = ref<DetectHealth | null>(null)
 const error = ref('')
 const loading = ref(false)
-const snoozingId = ref<number | null>(null)
 const hideIdleGroups = ref(true)
-const todoExpanded = ref(false)
 const guardedExpanded = ref(false)
 const win = ref<WindowSec>(normalizeWindowSec(route.query.window))
 const platform = ref(typeof route.query.platform === 'string' ? route.query.platform : (readPlatform() ?? ''))
@@ -554,6 +481,7 @@ function windowLabel(w: WindowSec): string {
 }
 
 function platformLabel(p: string): string {
+  if (!p) return t('plus.incidents.all')
   if (p === 'composite') return t('plus.dispatchDiag.compositePlatform')
   return platformName(p)
 }
@@ -582,25 +510,12 @@ function servingSubtitle(g: OverviewGroup): string {
   if (parts.length > 0) return parts.join(' · ')
   const total = groupAccountsTotal(g)
   if (total === 0) return t('plus.dispatchDiag.overview.noBoundAccounts')
-  if (g.serving < total) return t('plus.dispatchDiag.overview.disabledAccountsCount', { count: total - g.serving })
   return t('plus.dispatchDiag.overview.allAccountsServing')
 }
 
-async function snoozeTodo(accountId: number) {
-  if (accountId <= 0 || snoozingId.value === accountId) return
-  snoozingId.value = accountId
-  try {
-    await dispatchApi.snooze(accountId, true)
-    appStore.showSuccess('已记下，24 小时内不再提醒')
-    await load()
-  } catch (e) {
-    appStore.showError(extractApiErrorMessage(e))
-  } finally {
-    snoozingId.value = null
-  }
-}
-
+let overviewSerial = 0
 async function load() {
+  const token = ++overviewSerial
   const reqWin = win.value
   loading.value = true
   try {
@@ -608,19 +523,17 @@ async function load() {
       dispatchApi.overview(reqWin),
       dispatchApi.detectHealth().catch(() => null)
     ])
-    if (reqWin !== win.value) return
+    if (token !== overviewSerial || reqWin !== win.value) return
     data.value = ov
     health.value = h
-    const plats = data.value.platforms ?? []
-    if (!plats.some((p) => p.platform === platform.value)) {
-      platform.value = plats[0]?.platform ?? ''
-    }
     error.value = ''
   } catch (e) {
-    error.value = extractApiErrorMessage(e)
+    if (token === overviewSerial) error.value = extractApiErrorMessage(e)
   } finally {
-    loading.value = false
-    autoRefresh.resetCountdown()
+    if (token === overviewSerial) {
+      loading.value = false
+      autoRefresh.resetCountdown()
+    }
   }
 }
 
@@ -656,8 +569,16 @@ watch(
   }
 )
 
-function onIntervalChange(ev: Event) {
-  const n = Number((ev.target as HTMLSelectElement).value)
+watch(() => route.query.platform, p => {
+  platform.value = typeof p === 'string' ? p : ''
+})
+
+const intervalOptions = computed(() => autoRefresh.intervals.map(value => ({
+  value, label: t('plus.dispatchDiag.autoRefresh.intervalUnit', { sec: value })
+})))
+
+function onIntervalChange(value: unknown) {
+  const n = Number(value)
   if (Number.isFinite(n) && n > 0) {
     autoRefresh.setInterval(n)
   }
@@ -675,14 +596,12 @@ function pick(p: string) {
 
 const rateOf = (x: { ok: number; fail: number }) => okRate(x.ok, x.fail)
 const statesOf = (p: OverviewPlatform) => STATE_ORDER.filter((k) => Boolean(p.states?.[k]))
-const todo = computed(() => (data.value?.todo ?? []).filter((item) => item.platform === platform.value))
-const visibleTodos = computed(() => (todoExpanded.value ? todo.value : todo.value.slice(0, 5)))
-const groups = computed(() => (data.value?.groups ?? []).filter((g) => g.platform === platform.value))
+const groups = computed(() => (data.value?.groups ?? []).filter((g) => !platform.value || g.platform === platform.value))
 const hiddenIdleCount = computed(() => groups.value.filter(isHideableIdleGroup).length)
 const visibleGroups = computed(() =>
   hideIdleGroups.value ? groups.value.filter((g) => !isHideableIdleGroup(g)) : groups.value
 )
-const guardedHere = computed(() => (data.value?.guarded ?? []).filter((g) => g.platform === platform.value))
+const guardedHere = computed(() => (data.value?.guarded ?? []).filter((g) => !platform.value || g.platform === platform.value))
 const aname = (id: number) => data.value?.names?.accounts?.[String(id)] ?? `#${id}`
 
 const guardedNames = (list?: GuardedAcc[] | null) => {
@@ -705,13 +624,6 @@ const guardedTip = (list?: GuardedAcc[] | null) =>
         `${aname(g.account_id)}（${g.paused ? t('plus.dispatchDiag.overview.guardedPaused') : t('plus.dispatchDiag.overview.guardedReduced')}）：${(g.models ?? []).join('、')}`
     )
     .join('\n')
-
-const groupsText = (names?: string[] | null) => {
-  const list = names ?? []
-  return list.length > 1
-    ? t('plus.dispatchDiag.overview.moreGroups', { first: list[0], count: list.length })
-    : (list[0] ?? t('plus.dispatchDiag.overview.noGroupName'))
-}
 
 const openGroup = (id: number) =>
   router.push({ path: `${DISPATCH_BASE}/group/${id}`, query: { window: String(win.value) } })

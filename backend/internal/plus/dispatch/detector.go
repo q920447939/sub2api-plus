@@ -32,6 +32,7 @@ type TypeSpec struct {
 	Identity     bool          `json:"identity"`      // 判的是「模型是不是它声称的那个」：未通过就是「模型异常」
 	HasPrompt    bool          `json:"has_prompt"`    // 检测项上要填题面
 	HasAnswers   bool          `json:"has_answers"`   // 要填标准答案
+	HasAliases   bool          `json:"has_aliases,omitempty"`
 	RuleText     string        `json:"rule_text"`     // 判定规则的句子，{key} 位置放输入框
 	RuleFields   []RuleField   `json:"rule_fields"`   //
 	DefaultEvery int           `json:"default_every"` // 新建计划的默认频率（分钟）
@@ -56,6 +57,11 @@ type Detector interface {
 // Describer 可选：按当前归类重写一句话结论（比如指纹识别改了置信度门槛后，历史记录的说法跟着变）
 type Describer interface {
 	Describe(outcome string, detail map[string]any) string
+}
+
+// ItemSupporter 可选：支持按检测项配置（如全局等价模型组）判断是否支持某个模型
+type ItemSupporter interface {
+	SupportsItem(ctx context.Context, item Item, platform, model string) (bool, string)
 }
 
 // ExecInput 一次执行的输入

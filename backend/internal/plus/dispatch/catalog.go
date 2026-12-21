@@ -34,9 +34,13 @@ type CatAccount struct {
 	Direct      bool      `json:"direct"`     // 能否账号直连（API Key 类账号）
 	DirectWhy   string    `json:"direct_why"` // 不能直连的原因
 	Models      []string  `json:"models"`     // 模型映射里写了的模型（空 = 没配映射）
-	creds       map[string]any
-	extra       map[string]any
-	memo        *sync.Map // model → bool（目录快照会被多个请求共用，所以用并发安全的缓存）
+
+	incidentToken string // one-way digest only; never used for scheduling or serialization
+	implicitBase  bool
+	proxied       bool
+	creds         map[string]any
+	extra         map[string]any
+	memo          *sync.Map // model → bool（目录快照会被多个请求共用，所以用并发安全的缓存）
 }
 
 // Supports 账号支不支持这个模型（和网关选号同一个判断）
@@ -72,10 +76,12 @@ func (g *CatGroup) Active() bool {
 
 // Catalog 账号 / 分组目录快照
 type Catalog struct {
-	Accounts map[int64]*CatAccount
-	Groups   map[int64]*CatGroup
-	GroupIDs []int64 // 按 id 排序
-	byCred   map[string][]int64
+	Accounts    map[int64]*CatAccount
+	Groups      map[int64]*CatGroup
+	GroupIDs    []int64 // 按 id 排序
+	complete    bool
+	detComplete bool
+	byCred      map[string][]int64
 }
 
 // Aliases 和这个账号凭证相同的所有账号（含自己），按 id 升序
@@ -155,7 +161,8 @@ func (s SQLCatalog) LoadCatalog(ctx context.Context) (*Catalog, error) {
 		       COALESCE(ARRAY(SELECT ag.group_id FROM account_groups ag WHERE ag.account_id = a.id ORDER BY ag.group_id), '{}'),
 		       a.priority,
 		       COALESCE(a.credentials, '{}'::jsonb) - ARRAY['api_key', 'access_token', 'refresh_token', 'id_token', 'session_key', 'cookie'],
-		       COALESCE(a.extra, '{}'::jsonb)
+		       COALESCE(a.extra, '{}'::jsonb), a.proxy_id IS NOT NULL,
+               `+incidentIdentitySQL+`
 		FROM accounts a WHERE a.deleted_at IS NULL ORDER BY a.id`)
 	if err != nil {
 		return nil, err
@@ -169,7 +176,7 @@ func (s SQLCatalog) LoadCatalog(ctx context.Context) (*Catalog, error) {
 			creds, extr []byte
 		)
 		if err := rows.Scan(&a.ID, &a.Name, &a.Platform, &a.Type, &a.Status, &a.Schedulable, &a.Concurrency, &a.BaseURL, &key, &a.Rate, &a.CreatedAt, &groups,
-			&a.Priority, &creds, &extr); err != nil {
+			&a.Priority, &creds, &extr, &a.proxied, &a.incidentToken); err != nil {
 			return nil, err
 		}
 		a.memo = &sync.Map{}
@@ -194,6 +201,7 @@ func (s SQLCatalog) LoadCatalog(ctx context.Context) (*Catalog, error) {
 			a.Direct = true
 		}
 		if a.BaseURL == "" {
+			a.implicitBase = true
 			a.BaseURL = defaultBaseURL(a.Platform)
 		}
 		acc := a
@@ -230,6 +238,7 @@ func (s SQLCatalog) LoadCatalog(ctx context.Context) (*Catalog, error) {
 	for _, g := range cat.Groups {
 		sort.Slice(g.Accounts, func(i, j int) bool { return g.Accounts[i] < g.Accounts[j] })
 	}
+	cat.complete = true
 	return cat, nil
 }
 
@@ -368,9 +377,9 @@ func (s opsConcurrencySource) QueryActiveUserKeys(ctx context.Context, activeUse
 }
 
 // Concurrency 读取指定分组的实时并发快照：
-// 1) 上游账号侧并发通过 PlusAccountsLoadBatch 读取；
-// 2) 用户/Key 侧并发先从 Redis concurrency:user:active_index 获取活跃用户 ID，
-//    仅查询这些活跃用户在目标分组下的 api_keys；若活跃用户为空，零次 DB/Redis Key 批查。
+//  1. 上游账号侧并发通过 PlusAccountsLoadBatch 读取；
+//  2. 用户/Key 侧并发先从 Redis concurrency:user:active_index 获取活跃用户 ID，
+//     仅查询这些活跃用户在目标分组下的 api_keys；若活跃用户为空，零次 DB/Redis Key 批查。
 func (c *Catalog) Concurrency(ctx context.Context, db *sql.DB, ops *service.OpsService, groupIDs []int64, withUsers bool) GroupConcurrency {
 	if c == nil || ops == nil || len(groupIDs) == 0 {
 		return GroupConcurrency{

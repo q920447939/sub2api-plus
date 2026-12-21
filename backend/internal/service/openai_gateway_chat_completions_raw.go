@@ -293,6 +293,9 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 		addOpenAIUsage(&result.Usage, bridgeUsage)
 		result.UpstreamEndpoint = grokChatRawEndpoint
 	}
+	if result != nil && forwardErr == nil {
+		result.incidentProof = plusCompletedHTTP(account, resp)
+	} // [plus]
 	return result, forwardErr
 }
 

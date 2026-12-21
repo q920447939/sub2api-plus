@@ -12,7 +12,7 @@
             <button v-for="v in VIEWS" :key="v.k" type="button" class="rounded-md px-3 py-1 text-sm" :class="view === v.k ? 'bg-white font-medium shadow-sm dark:bg-dark-900' : 'text-gray-500'" @click="view = v.k; q.result = ''">{{ v.n }}</button>
           </div>
           <Select v-model="q.platform" :options="platformOptions" class="w-36" />
-          <Select v-if="!gallery" v-model="q.result" :options="resultOptions" class="w-36" />
+          <Select v-if="!gallery" v-model="q.result" :options="resultOptions" class="w-52" />
           <div class="relative w-48">
             <Icon name="search" size="md" class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
             <input v-model="kw" class="input pl-10" placeholder="搜索账号" />

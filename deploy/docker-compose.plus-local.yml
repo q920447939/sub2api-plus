@@ -57,6 +57,10 @@ services:
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env.plus-local}
       - JWT_SECRET=${JWT_SECRET:-dev-only-jwt-secret-change-for-prod}
       - TZ=${TZ:-Asia/Shanghai}
+      # OpenAI Responses video_read 服务端桥接（/v1/files 暂存 + video_read），默认开启
+      - GATEWAY_CODEX_VIDEO_READ_BRIDGE_ENABLED=${GATEWAY_CODEX_VIDEO_READ_BRIDGE_ENABLED:-true}
+      - OPSHUB_READ_TOKEN=${OPSHUB_READ_TOKEN:-}
+      - OPSHUB_ALLOWED_CIDRS=${OPSHUB_ALLOWED_CIDRS:-}
     volumes:
       - sub2api-plus-data:/app/data
 

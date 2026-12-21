@@ -73,7 +73,7 @@
                 <div class="flex min-w-[160px] items-center gap-2">
                   <span class="w-3 cursor-grab select-none text-gray-300 opacity-0 group-hover:opacity-100" draggable="true" title="拖动调整顺序" @click.stop @dragstart="dragStart(a.id, $event)" @dragend="dragEnd">⋮⋮</span>
                   <div>
-                    <div class="whitespace-nowrap text-[15px] font-semibold text-gray-900 dark:text-white">{{ a.name }}</div>
+                    <div class="max-w-64 break-words text-[15px] font-semibold text-gray-900 [overflow-wrap:anywhere] dark:text-white">{{ displayName(a.name, 'account') || incidentLabel('account', { id: a.id }) }}</div>
                     <div class="whitespace-nowrap text-xs text-gray-500">{{ groupsText(a.group_ids) }}</div>
                   </div>
                 </div>
@@ -88,9 +88,12 @@
                   <Tag v-else-if="a.schedulable === false || a.serving === false" text="未启用调度" tone="gray" data-testid="dispatch-inactive-tag" />
                 </div>
                 <Tags :rules="a.rules" :probes="a.probes" :groups="a.group_ids.length" :group-name="groupName" :is-new="a.is_new" :created-at="a.created_at" :fail-models="a.fail_models" :guard="a.guard" :state="a.state" :fail-reason="a.fail_reason" :billing="a.billing" :gate="a.gate" @probe="probe = { accountId: a.id, itemId: $event }" />
-                <div v-if="a.lock_until" class="mt-1.5 text-xs text-gray-500">已锁定 · {{ snoozeText(a.lock_until) }} 前系统不自动调整</div>
-                <div v-if="a.snooze_until" class="mt-1.5 text-xs text-gray-500">已知 · {{ snoozeText(a.snooze_until) }} 前不提醒 <button type="button" class="text-primary-600 hover:underline" @click="snooze(a.id, false)">取消</button></div>
-                <button v-else-if="a.needs" type="button" class="btn btn-secondary btn-sm mt-1.5" title="看过了（比如额度用完、等充值）：24 小时内这个账号不再亮「需要处理」，也不列进调度总览的待处理事项；不影响流量分配和故障保护，到期后问题还在会再提醒" data-testid="dispatch-snooze" @click="snooze(a.id, true)">标为已知</button>
+                <div v-if="a.lock_until" class="mt-1.5 text-xs text-gray-500">已锁定 · {{ lockText(a.lock_until) }} 前系统不自动调整</div>
+                <router-link v-for="x in a.incidents" :key="x.id" :to="DISPATCH_BASE + '/account/' + a.id"
+                  class="mr-2 mt-1 inline-block text-xs text-primary-600 hover:underline" @click.stop>
+                  {{ x.priority }} {{ incidentTitle(x) }} · {{ incidentState(x) }}
+                  <span v-if="x.status === 'acknowledged'"> · {{ incidentLabel('acknowledged') }}</span>
+                </router-link>
               </td>
               <ColCells :c="a.cols" />
               <td class="whitespace-nowrap">
@@ -118,7 +121,7 @@ import { useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
-import { useAppStore } from '@/stores/app'
+import { displayName, useIncidentText } from '../shared/incidents'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { dispatchApi, type AccountRow, type Board, type Gran } from '../api'
 import { DISPATCH_BASE } from '../routes'
@@ -135,6 +138,7 @@ import Tags from '../shared/Tags.vue'
 import WeightDialog, { type WeightTarget } from '../shared/WeightDialog.vue'
 import { COLS, LV, STATUS_META, lastText, num, pct1, platformName, times, tok } from '../shared/format'
 
+const { title: incidentTitle, state: incidentState, label: incidentLabel } = useIncidentText()
 const ORDER_KEY = 'plus-dispatch-order'
 const PLATFORM_KEY = 'plus-dispatch-platform'
 const GRANS = [{ v: 'hour' as const, n: '按小时' }, { v: 'day' as const, n: '按天' }]
@@ -155,19 +159,7 @@ const order = ref<Record<string, number[]>>(JSON.parse(localStorage.getItem(ORDE
 const weight = ref<WeightTarget | null>(null)
 const probe = ref<{ accountId: number; itemId: number } | null>(null)
 const runId = ref<number | null>(null)
-const appStore = useAppStore()
-
-// 「已知，24 小时内不提醒」：看过了（额度用完、等充值之类），到期前这个账号不再亮「需要处理」，到期后问题还在会再亮
-async function snooze(id: number, on: boolean) {
-  try {
-    await dispatchApi.snooze(id, on)
-    appStore.showSuccess(on ? '已记下，24 小时内不再提醒' : '已取消，重新提醒')
-    await load()
-  } catch (e) {
-    appStore.showError(extractApiErrorMessage(e))
-  }
-}
-const snoozeText = (iso: string) => new Date(iso).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
+const lockText = (iso: string) => new Date(iso).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
 
 async function load() {
   loading.value = true
