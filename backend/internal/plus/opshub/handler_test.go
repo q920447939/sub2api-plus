@@ -293,7 +293,7 @@ func TestSnapshot_NilGuardsAndOpsDisabledDegradation(t *testing.T) {
 		if d.Site.OpsMonitoringEnabled || d.ChannelStatusAvailable || d.DispatchAvailable {
 			t.Fatalf("expected all availability flags false: %+v", d)
 		}
-		if d.Groups == nil || d.Accounts == nil || d.Todos == nil || d.Site.JobHeartbeats == nil {
+		if d.Groups == nil || d.Accounts == nil || d.Incidents == nil || d.Site.JobHeartbeats == nil {
 			t.Fatalf("expected non-nil empty slices: %+v", d)
 		}
 		if d.DetectHealth != nil {
@@ -468,7 +468,17 @@ func TestSnapshot_DailyTier2SourceMathAndSensitiveFieldStripping(t *testing.T) {
 		},
 		Dispatch: &fakeDispatchReader{
 			ov: &dispatch.Overview{
-				Todo: []dispatch.TodoItem{{Platform: "anthropic", Level: "warn", Kind: "上游余额不足", AccountID: 45, Name: "anth-01", Groups: []string{"vip"}}},
+				Incidents: []dispatch.Incident{{
+					IncidentKey: dispatch.IncidentKey{Type: "BALANCE_LOW", Scope: "account", Key: "45"},
+					ID:          901, Version: 2, Platform: "anthropic", Status: "open", Priority: "P1", Result: "abnormal",
+					FirstAt: now.Add(-2 * time.Hour), LastBadAt: now.Add(-5 * time.Minute), ObservedAt: now,
+					Evidence: dispatch.IncidentEvidence{DayOK: 1200, DayFail: 7, Balance: fptr(3.5), GroupID: 12, Model: "claude-opus-5-5"},
+					Members: []dispatch.IncidentMember{{
+						AccountID: 45, Platform: "anthropic", Priority: "P1", Result: "abnormal", JoinedAt: now.Add(-2 * time.Hour),
+						Evidence: dispatch.IncidentEvidence{Balance: fptr(3.5), Blocked: true},
+					}},
+				}},
+				Names: dispatch.NameMap{Accounts: map[int64]string{45: "anth-01"}, Groups: map[int64]string{12: "vip"}},
 			},
 			board: &dispatch.Board{
 				Accounts: []dispatch.AccountRow{

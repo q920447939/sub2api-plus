@@ -79,15 +79,15 @@ func (h *Handler) Snapshot(c *gin.Context) {
 	win := normalizeWindowSec(c.Query("window"))
 
 	out := SnapshotData{
-		SchemaVersion: "1.0",
+		SchemaVersion: "2.0",
 		GeneratedAt:   now,
 		WindowSec:     win,
 		Site: SiteSnapshot{
 			JobHeartbeats: []*service.OpsJobHeartbeat{},
 		},
-		Groups:   []GroupSnapshot{},
-		Accounts: []AccountSnapshot{},
-		Todos:    []dispatch.TodoItem{},
+		Groups:    []GroupSnapshot{},
+		Accounts:  []AccountSnapshot{},
+		Incidents: []IncidentSnapshot{},
 	}
 
 	// 1. Site-level ops overview (nil-safe & monitoring-disabled degradation).
@@ -149,7 +149,7 @@ func (h *Handler) Snapshot(c *gin.Context) {
 			dispOv = ov
 			asOf := ov.AsOf.UTC()
 			out.DispatchAsOf = &asOf
-			out.SnoozedTodoCount = ov.Snoozed
+			out.Incidents, out.IncidentSummary = buildIncidentSnapshots(ov.Incidents, ov.Names, now)
 			if len(ov.Platforms) > 0 {
 				out.Platforms = ov.Platforms
 			}
@@ -292,18 +292,6 @@ func (h *Handler) Snapshot(c *gin.Context) {
 			}
 		}
 		out.Groups = groups
-	}
-
-	// Populate todos from dispatch overview.
-	if dispOv != nil && len(dispOv.Todo) > 0 {
-		todos := make([]dispatch.TodoItem, 0, len(dispOv.Todo))
-		for _, td := range dispOv.Todo {
-			if td.Groups == nil {
-				td.Groups = []string{}
-			}
-			todos = append(todos, td)
-		}
-		out.Todos = todos
 	}
 
 	// Populate accounts with billing summaries, batch account rates, and Asia/Shanghai daily Tier-2 source fields.
