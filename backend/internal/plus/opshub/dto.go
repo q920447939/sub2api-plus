@@ -20,8 +20,8 @@ type SnapshotData struct {
 	Platforms              []dispatch.OverviewPlatform `json:"platforms,omitempty"`
 	Groups                 []GroupSnapshot             `json:"groups"`
 	Accounts               []AccountSnapshot           `json:"accounts"`
-	Todos                  []dispatch.TodoItem         `json:"todos"`
-	SnoozedTodoCount       int                         `json:"snoozed_todo_count"`
+	Incidents              []IncidentSnapshot          `json:"incidents"`
+	IncidentSummary        IncidentSummarySnapshot     `json:"incident_summary"`
 	DetectHealth           *DetectHealthSnapshot       `json:"detect_health"`
 	DailyTokens            []DailyTokenStat            `json:"daily_tokens,omitempty"`
 	TopUsersToday          []TopUserStat               `json:"top_users_today,omitempty"`
