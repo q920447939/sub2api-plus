@@ -914,6 +914,8 @@ export interface IncidentEvidence {
   reduced?: boolean
   group_id?: number
   model?: string
+  lane_reason?: string
+  supported_elsewhere?: boolean
   plan_id?: number
   interval_minutes?: number
   count?: number

@@ -48,7 +48,7 @@ func (s *Service) incidentTick(ctx context.Context) error {
 	st.now = at.UTC()
 	repo := NewRepository(s.DB)
 	facts := s.incidentFacts(ctx, st, repo)
-	lanes, err := s.incidentLanes(ctx, st)
+	lanes, err := s.incidentLanes(ctx, st, facts)
 	if err != nil {
 		return err
 	}
@@ -99,7 +99,7 @@ func attachIncidents(rows []AccountRow, items []Incident) {
 
 // allocationOf omits lanes with zero candidates. Keep observing previously
 // dead lanes after traffic stops so a policy fix can be verified.
-func (s *Service) incidentLanes(ctx context.Context, st *state) (*AllocationView, error) {
+func (s *Service) incidentLanes(ctx context.Context, st *state, f incidentFacts) (*AllocationView, error) {
 	prior, err := readIncidents(ctx, s.DB, `SELECT snapshot FROM plus_dispatch_incident WHERE type_code='LANE_DEAD' AND NOT(snapshot ? 'cleared_at')`)
 	if err != nil {
 		return nil, err
@@ -119,7 +119,9 @@ func (s *Service) incidentLanes(ctx context.Context, st *state) (*AllocationView
 		}
 		lane, ok := lanes.explain(id, m)
 		if !ok {
-			lane = AllocLane{GroupID: id, Model: m.Model, Mode: "dead"}
+			lane = AllocLane{GroupID: id, Model: m.Model, Mode: "dead", Reason: laneNoCandidate}
+		} else if lane.Mode == "dead" {
+			lane.Reason = s.laneDeadReason(lane)
 		}
 		out.Lanes = append(out.Lanes, lane)
 	}
@@ -131,10 +133,18 @@ func (s *Service) incidentLanes(ctx context.Context, st *state) (*AllocationView
 	// GroupModels intentionally filters accounts for the allocation UI.
 	// A known route still exists when its last serving account leaves.
 	st.tr.Each(TFilter{From: st.tr.NowBucket() - 23*3600}, func(r *TRow) {
-		if r.Group > 0 && r.Account > 0 && r.Total() > 0 {
+		if r.Group > 0 && r.Model != "" && r.Total() > 0 {
 			observe(r.Group, laneModel{Model: r.Model})
 		}
 	})
+	// Rejections because no serving account supports the model never reach an
+	// account, so they are absent from traffic and GroupModels. Discover them
+	// from the 24h request facts once they cross the noise floor.
+	for k, v := range f.lanes {
+		if v.Rejects >= laneDeadMinRejects {
+			observe(k.Group, laneModel{Model: k.Model})
+		}
+	}
 	for _, x := range prior {
 		observe(x.Evidence.GroupID, laneModel{Model: x.Evidence.Model})
 	}

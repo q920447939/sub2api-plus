@@ -388,6 +388,7 @@ type incidentFacts struct {
 	gates       map[int64]GateState
 	rates       map[int64]rateFact
 	pauses      map[int64]int
+	lanes       map[laneKey]laneFact
 	minimum     int64
 	basis       string
 }
@@ -397,23 +398,12 @@ func observations(st *state, al *AllocationView, f incidentFacts) map[IncidentKe
 	emit := func(o observation) { out[o.IncidentKey] = o }
 	reduced := map[int64]bool{}
 	for _, l := range al.Lanes {
-		o := observation{IncidentKey: IncidentKey{laneDead, "group_model", itoa(l.GroupID) + ":" + l.Model}, Priority: "P0", At: st.now, Result: normal,
-			Evidence: IncidentEvidence{GroupID: l.GroupID, Model: l.Model}, Members: []IncidentMember{}}
-		if g := st.cat.Groups[l.GroupID]; g != nil {
-			o.Platform = g.Platform
-		}
-		if l.Mode == "dead" {
-			o.Result = abnormal
-		}
 		for _, r := range l.Rows {
 			if guardState(r) == StateReduced {
 				reduced[r.AccountID] = true
 			}
-			if a := st.cat.Accounts[r.AccountID]; a != nil {
-				o.Members = append(o.Members, IncidentMember{AccountID: a.ID, Platform: a.Platform})
-			}
 		}
-		emit(o)
+		emit(laneObservation(st, l, f))
 	}
 	detected := planObservations(st)
 	rc, _ := ruleCounts(st.rules)
@@ -529,6 +519,12 @@ func (s *Service) incidentFacts(ctx context.Context, st *state, repo *Repository
 	} else {
 		log.Printf("[dispatch.incidents] pauses: %v", e)
 	}
+	laneCtx, cancelLane := context.WithTimeout(ctx, 15*time.Second)
+	if f.lanes, err = incidentLaneFacts(laneCtx, repo.db, st.now); err != nil {
+		log.Printf("[dispatch.incidents] lanes: %v", err)
+		f.lanes = nil
+	}
+	cancelLane()
 	if f.basis == "unavailable" {
 		return f
 	}

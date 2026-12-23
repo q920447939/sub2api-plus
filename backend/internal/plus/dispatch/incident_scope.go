@@ -91,6 +91,13 @@ func nextEpisode(old Incident, o observation) (Incident, bool) {
 		if o.Result != abnormal || boundary == nil || !o.Evidence.LastFailure.After(laterTime(*old.ClosedAt, *boundary)) {
 			return old, false
 		}
+	case laneDead:
+		// A dismissed no_candidate reminder (P2) only said "no serving account
+		// maps this model here". Once one is added and the lane becomes a P0
+		// blocked route, that is a new failure, not the same reminder.
+		if old.Evidence.LaneReason != laneNoCandidate || o.Result != abnormal || o.Priority != "P0" {
+			return old, false
+		}
 	default:
 		return old, false
 	}

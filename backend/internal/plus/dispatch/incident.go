@@ -18,6 +18,10 @@ const (
 	zeroWeight  = "ZERO_WEIGHT"
 	repeatPause = "REPEAT_PAUSE"
 
+	// LANE_DEAD reason codes. No candidate means no serving account in the
+	// group supports the model; the others reuse scheduling reason codes.
+	laneNoCandidate = "no_candidate"
+
 	abnormal = "abnormal"
 	normal   = "normal"
 	unknown  = "unknown"
@@ -62,6 +66,8 @@ type IncidentEvidence struct {
 	Reduced       bool       `json:"reduced,omitempty"`
 	GroupID       int64      `json:"group_id,omitempty"`
 	Model         string     `json:"model,omitempty"`
+	LaneReason    string     `json:"lane_reason,omitempty"`
+	Elsewhere     bool       `json:"supported_elsewhere,omitempty"`
 	PlanID        int64      `json:"plan_id,omitempty"`
 	Interval      int        `json:"interval_minutes,omitempty"`
 	Count         int        `json:"count,omitempty"`
@@ -320,6 +326,18 @@ func evolve(x Incident, o observation) (Incident, string) {
 			o.Result = unknown
 		}
 	}
+	if x.Type == laneDead && o.Result == normal {
+		// A selectable candidate only means the lane can be retried. Recovery
+		// needs a successful request after the most recent failure.
+		boundary := x.LastBadAt
+		if x.ClosedAt != nil && x.ClosedAt.After(boundary) {
+			boundary = *x.ClosedAt
+		}
+		if o.Evidence.LatestOK.IsZero() || !o.Evidence.LatestOK.After(boundary) || !o.Evidence.LatestOK.Before(o.At) ||
+			o.Evidence.Latest.After(o.Evidence.LatestOK) {
+			o.Result = unknown
+		}
+	}
 	x.ObservedAt = o.At
 	x.Result = o.Result
 	if x.Type == rateLow && o.Result == normal && !o.Evidence.SourceAt.After(x.Evidence.SourceAt) {
@@ -329,6 +347,12 @@ func evolve(x Incident, o observation) (Incident, string) {
 		x.Members = o.Members
 	} else {
 		if o.Result != unknown || o.Type == rateLow {
+			// Keep the historical reason so a recovered lane still explains
+			// itself in the history list.
+			if x.Type == laneDead && o.Evidence.LaneReason == "" {
+				o.Evidence.LaneReason = x.Evidence.LaneReason
+				o.Evidence.Elsewhere = x.Evidence.Elsewhere
+			}
 			x.Evidence = o.Evidence
 		}
 		if o.Result != unknown {
@@ -364,10 +388,17 @@ func evolve(x Incident, o observation) (Incident, string) {
 	if o.Priority != "" && (o.Result == abnormal || o.Type == balanceLow) {
 		x.Priority = o.Priority
 	}
+	// A reminder downgraded to a tip must not stay in the paused tab.
+	if x.Priority == "P3" && x.SnoozeUntil != nil {
+		x.SnoozeUntil = nil
+	}
 	if o.Result == abnormal {
 		x.LastBadAt = o.At
 	}
-	pause := x.Type == rateLow && o.Result == unknown && (o.Evidence.Window == "quiet" || o.Evidence.Window == "sparse_clean" || o.Evidence.Window == "sparse" || o.Evidence.Basis == "unavailable" || o.Evidence.Window == "")
+	// The hysteresis band is neither recovery nor a new outbreak: keep
+	// verification progress without emitting events, but the same pause
+	// upkeep (expired snooze, stale verification) still applies.
+	pause := x.Type == rateLow && o.Result == unknown && (o.Evidence.Window == "quiet" || o.Evidence.Window == "sparse_clean" || o.Evidence.Window == "sparse" || o.Evidence.Basis == "unavailable" || o.Evidence.Window == "" || o.Evidence.Window == "hysteresis")
 	if pause {
 		if x.Status != dismissedStatus && x.Status != verifyStatus {
 			x.Status = x.activeStatus()
@@ -432,13 +463,19 @@ func evolve(x Incident, o observation) (Incident, string) {
 		action = "verification_reset"
 	case x.Status == verifyStatus && before.Status != verifyStatus:
 		action = "verifying"
-	case before.SnoozeUntil != nil && x.SnoozeUntil == nil:
-		action = "expired"
 	case x.Priority < before.Priority:
 		action = "escalated"
 	case x.Priority > before.Priority:
 		action = "deescalated"
-	case x.Result != before.Result && !(x.Type == rateLow && x.Status == verifyStatus):
+	case before.SnoozeUntil != nil && x.SnoozeUntil == nil:
+		action = "expired"
+	case x.Type == laneDead && x.Result == abnormal && before.Result == abnormal &&
+		x.Evidence.LaneReason != before.Evidence.LaneReason:
+		action = "observation_changed"
+	case x.Result != before.Result && x.Type != laneDead &&
+		!(x.Type == rateLow && x.Status == verifyStatus) &&
+		!(x.Type == rateLow && x.Result != normal &&
+			(x.Evidence.Window == "hysteresis" || before.Evidence.Window == "hysteresis")):
 		action = "observation_changed"
 	case !slices.EqualFunc(x.Members, before.Members, func(a, b IncidentMember) bool {
 		return a.AccountID == b.AccountID && a.Result == b.Result && a.Priority == b.Priority && (a.ReleasedAt == nil) == (b.ReleasedAt == nil)

@@ -31,8 +31,9 @@ type AllocRow struct {
 type AllocLane struct {
 	GroupID  int64      `json:"group_id"`
 	Model    string     `json:"model"`
-	Requests int64      `json:"requests"` // 近 24 小时
-	Mode     string     `json:"mode"`     // serving / fallback / dead
+	Requests int64      `json:"requests"`         // 近 24 小时
+	Mode     string     `json:"mode"`             // serving / fallback / dead
+	Reason   string     `json:"reason,omitempty"` // dead 时的原因码（no_candidate / model_unavailable / ...）
 	Rows     []AllocRow `json:"rows"`
 }
 

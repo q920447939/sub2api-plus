@@ -136,15 +136,22 @@ export function useIncidentText() {
   }
   function state(x: IncidentHint & { close_reason?: string; members?: Member[] }) {
     if (x.status === 'resolved') {
+      if (x.close_reason === 'no_demand') return label('no_demand')
       const retired = x.members?.length && x.members.every(m => m.release_reason && m.release_reason !== 'verified')
       return label(retired || (x.close_reason && x.close_reason !== 'verified') ? 'out_of_scope' : 'resolved')
     }
     if (x.status === 'verifying' || x.status === 'dismissed' || x.status === 'snoozed') return label(x.status)
     if (x.priority === 'P3') return label('tips')
-    if (x.result === 'unknown') return label(x.type_code === 'BALANCE_LOW' ? 'waiting' : x.type_code === 'SUCCESS_RATE_LOW' ? 'samples' : 'awaitCheck')
+    if (x.result === 'unknown') return label(x.type_code === 'LANE_DEAD' ? 'awaitSuccess' : x.type_code === 'BALANCE_LOW' ? 'waiting' : x.type_code === 'SUCCESS_RATE_LOW' ? 'samples' : 'awaitCheck')
     return label('open')
   }
-  function title(x: IncidentHint & { members?: Member[] }) {
+  function title(x: IncidentHint & { members?: Member[]; evidence?: Incident['evidence'] }) {
+    if (x.type_code === 'LANE_DEAD') {
+      const reason = x.evidence?.lane_reason
+      if (reason === 'no_candidate') return label(x.evidence?.supported_elsewhere ? 'laneNoCandidateHere' : 'laneNoCandidateAnywhere')
+      if (reason && reason !== 'blocked') return label('lane_' + reason)
+      return label('LANE_DEAD')
+    }
     if (x.type_code !== 'BALANCE_LOW') return label(x.type_code)
     const live = x.members?.filter(m => !m.released_at) ?? []
     const active = live.filter(m => m.result === 'abnormal')
@@ -160,6 +167,12 @@ export function useIncidentText() {
     if (x.status === 'dismissed') return label('manualEnd')
     if (x.status === 'resolved') return state(x) === label('resolved') ? label('recovered') : label('no_action')
     if (x.status === 'verifying') return label(x.result === 'unknown' ? 'verifyWait' : 'verifyAdvice')
+    if (x.type_code === 'LANE_DEAD') {
+      if (x.result === 'unknown') return label('laneWaitSuccess')
+      const reason = x.evidence?.lane_reason
+      if (reason === 'no_candidate') return label(x.evidence?.supported_elsewhere ? 'laneAdvice_here' : 'laneAdvice_anywhere')
+      return label('laneAdvice_upstream')
+    }
     if (x.result === 'unknown') return label(x.type_code === 'SUCCESS_RATE_LOW' ? 'rateWait' : x.type_code === 'BALANCE_LOW' ? 'lastKnown' : 'awaitCheck')
     if (x.type_code === 'BALANCE_LOW') {
       const active = x.members.filter(m => !m.released_at && m.result === 'abnormal')

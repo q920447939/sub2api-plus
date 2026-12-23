@@ -24,6 +24,7 @@ package service
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -235,4 +236,32 @@ func PlusAccountUpstreamModel(platform, accountType string, credentials map[stri
 func PlusAccountSupportsModel(platform, accountType string, credentials, extra map[string]any, model string) bool {
 	a := &Account{Platform: platform, Type: accountType, Credentials: credentials, Extra: extra}
 	return a.IsModelSupported(model)
+}
+
+// PlusAccountExplicitlySupportsModel 账号是否显式配置了这个模型：model_mapping 命中（含通配符）
+// 或 extra.allowed_models 命中。「空映射 = 允许所有」和透传默认放行都不算，用于区分
+// 「平台真的提供这个模型」和「账号没配映射」。
+func PlusAccountExplicitlySupportsModel(platform, accountType string, credentials, extra map[string]any, model string) bool {
+	requested := strings.TrimSpace(model)
+	if requested == "" {
+		return false
+	}
+	a := &Account{Platform: platform, Type: accountType, Credentials: credentials, Extra: extra}
+	// 透传模式网关会忽略 model_mapping（除非开启透传模型过滤），残留的旧映射不代表支持。
+	if !a.IsOpenAIPassthroughEnabled() || a.IsOpenAIPassthroughModelFilterEnabled() {
+		if mapping := a.GetModelMapping(); len(mapping) > 0 {
+			if mappingSupportsRequestedModel(mapping, model) {
+				return true
+			}
+			if normalized := normalizeRequestedModelForLookup(platform, model); normalized != model && mappingSupportsRequestedModel(mapping, normalized) {
+				return true
+			}
+		}
+	}
+	for _, allowed := range a.GetConfiguredAllowedModels() {
+		if allowed == requested {
+			return true
+		}
+	}
+	return false
 }

@@ -372,4 +372,27 @@ describe('incident lifecycle', () => {
     expect(w.text()).not.toMatch(/internal_receipt|unmapped_private_key|验证中/)
     w.unmount()
   })
+
+  it('explains a dead lane by reason and shows 24h traffic without promising recovery too early', async () => {
+    const base = { type_code: 'LANE_DEAD' as const, scope_type: 'group_model' as const, priority: 'P2' as const,
+      evidence: { group_id: 7, model: 'gpt-6-luna', ok_24h: 0, fail_24h: 53, latest_sample: at } }
+    const here = incident(1, { ...base, evidence: { ...base.evidence, lane_reason: 'no_candidate', supported_elsewhere: true } })
+    const w = panel([here])
+    expect(w.get('article').text()).toContain('分组里没有账号支持此模型')
+    expect(w.get('article').text()).toContain('其他分组有')
+    expect(w.get('article').text()).toContain('近 24 小时成功 0 次、失败 53 次')
+    await w.setProps({ items: [incident(1, { ...base, priority: 'P3', evidence: { ...base.evidence, lane_reason: 'no_candidate' } })] })
+    await w.get('[data-testid=incident-tab-tips]').trigger('click')
+    expect(w.get('article').text()).toContain('平台未提供此模型')
+    await w.setProps({ items: [incident(1, { ...base, priority: 'P0', result: 'abnormal',
+      evidence: { ...base.evidence, lane_reason: 'model_unavailable' } })] })
+    await w.get('[data-testid=incident-tab-current]').trigger('click')
+    expect(w.get('article').text()).toContain('上游没有此模型（404）')
+    expect(w.get('article').text()).toContain('出现成功请求后会自动确认恢复')
+    await w.setProps({ items: [incident(1, { ...base, priority: 'P0', result: 'unknown',
+      evidence: { ...base.evidence, lane_reason: 'model_unavailable' } })] })
+    expect(w.get('article').text()).toContain('等候一次成功请求')
+    expect(w.get('article').text()).toContain('还需要一次真实成功请求')
+    w.unmount()
+  })
 })

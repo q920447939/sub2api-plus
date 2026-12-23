@@ -42,6 +42,9 @@
           <span class="ml-auto text-gray-500 dark:text-dark-300">{{ label(x.closed_at ? 'closed' : 'observed') }} {{ dt(x.closed_at || x.observed_at) }}</span>
         </span>
         <span class="text-xs leading-5 text-gray-600 dark:text-dark-300">{{ advice(x) }}</span>
+        <span v-if="x.type_code === 'LANE_DEAD' && (x.evidence.fail_24h || x.evidence.ok_24h || x.evidence.latest_sample)" class="text-xs text-gray-500 dark:text-dark-300">
+          {{ label('laneTraffic', { ok: x.evidence.ok_24h || 0, fail: x.evidence.fail_24h || 0 }) }}<span v-if="x.evidence.latest_sample"> · {{ label('laneLatest', { time: dt(x.evidence.latest_sample) }) }}</span>
+        </span>
         <span v-if="x.type_code === 'SUCCESS_RATE_LOW'" class="text-xs text-gray-500 dark:text-dark-300">
           {{ rateText(x) }} · {{ label('background', { ok: x.evidence.ok_24h || 0, fail: x.evidence.fail_24h || 0 }) }}
         </span>
@@ -187,7 +190,7 @@ const lists = computed(() => {
   const items = props.items.filter(x => matchesPlatform(x, props.platform))
   return {
     current: items.filter(needsAction),
-    paused: items.filter(x => x.status === 'snoozed'),
+    paused: items.filter(x => x.status === 'snoozed' && x.priority !== 'P3'),
     checking: items.filter(x => x.status === 'verifying'),
     tips: items.filter(x => x.priority === 'P3'),
     history: past.value

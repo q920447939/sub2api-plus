@@ -109,6 +109,8 @@ type IncidentEvidenceSnapshot struct {
 	Reduced       bool       `json:"reduced,omitempty"`
 	GroupID       int64      `json:"group_id,omitempty"`
 	Model         string     `json:"model,omitempty"`
+	LaneReason    string     `json:"lane_reason,omitempty"`
+	Elsewhere     bool       `json:"supported_elsewhere,omitempty"`
 	PlanID        int64      `json:"plan_id,omitempty"`
 	Interval      int        `json:"interval_minutes,omitempty"`
 	Count         int        `json:"count,omitempty"`
@@ -164,6 +166,8 @@ func projectEvidence(e dispatch.IncidentEvidence) IncidentEvidenceSnapshot {
 		Reduced:       e.Reduced,
 		GroupID:       e.GroupID,
 		Model:         e.Model,
+		LaneReason:    e.LaneReason,
+		Elsewhere:     e.Elsewhere,
 		PlanID:        e.PlanID,
 		Interval:      e.Interval,
 		Count:         e.Count,

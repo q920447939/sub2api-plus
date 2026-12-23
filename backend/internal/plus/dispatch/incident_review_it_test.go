@@ -188,7 +188,7 @@ func TestIncidentReviewActiveLane(t *testing.T) {
 	cat := &Catalog{complete: true, GroupIDs: []int64{1}, Groups: map[int64]*CatGroup{1: {ID: 1, Status: "active"}}, Accounts: map[int64]*CatAccount{}}
 	s := Service{DB: db}
 	st := &state{cat: cat, now: now, tr: NewTrafficSet(now, []TRow{{Bucket: now.Unix(), TKey: TKey{Group: 1, Account: 7, Model: "fixture"}, Agg: Agg{Requests: 1}}})}
-	al, err := s.incidentLanes(ctx, st)
+	al, err := s.incidentLanes(ctx, st, incidentFacts{})
 	if err != nil || len(al.Lanes) != 1 || al.Lanes[0].Mode != "dead" {
 		t.Fatal("active lane lost with last candidate", err)
 	}
@@ -197,12 +197,12 @@ func TestIncidentReviewActiveLane(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.tr = NewTrafficSet(now, nil)
-	al, err = s.incidentLanes(ctx, st)
+	al, err = s.incidentLanes(ctx, st, incidentFacts{})
 	if err != nil || len(al.Lanes) != 1 || al.Lanes[0].Mode != "dead" {
 		t.Fatal("active lane lost without traffic", err)
 	}
 	cat.Groups[1].Status = "disabled"
-	al, err = s.incidentLanes(ctx, st)
+	al, err = s.incidentLanes(ctx, st, incidentFacts{})
 	if err != nil || len(al.Lanes) != 0 {
 		t.Fatal("disabled group still active", err)
 	}
