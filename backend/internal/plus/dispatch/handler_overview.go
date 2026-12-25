@@ -15,6 +15,11 @@ func windowParam(c *gin.Context) int {
 
 // 调度总览：平台 → 分组 → 待处理事项（分组页的线路明细在 overviewGroup）
 func (h *Handler) overview(c *gin.Context) {
+	if scopedDispatch(c) {
+		v, err := h.S.scopedOverview(c.Request.Context(), windowParam(c))
+		ok(c, v, err)
+		return
+	}
 	v, err := h.S.Overview(c.Request.Context(), windowParam(c))
 	ok(c, v, err)
 }

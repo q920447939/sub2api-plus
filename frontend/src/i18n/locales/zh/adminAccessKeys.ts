@@ -294,6 +294,10 @@ export default {
       "label": "删除优惠码",
       "category": "财务"
     },
+    "dispatch_dread": {
+      "label": "读取调度台总览、事项和账号看板（脱敏）",
+      "category": "监控"
+    },
     "ops_dread": {
       "label": "读取全站运维指标",
       "category": "监控"

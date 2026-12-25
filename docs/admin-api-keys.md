@@ -88,6 +88,43 @@
 - 用量记录仅返回请求自身的用量、计费快照及关联 ID，不嵌入用户 API Key、账户凭证或用户财务资料。优惠码使用记录及公告阅读记录也只返回记录字段与用户 ID。
 - 请求错误详情等敏感运维数据有单独权限。全站读取权限仍可能包含业务敏感数据，应只授予任务确实需要的项。
 
+## 调度台受限只读契约
+
+**dispatch.read** 是单独显式授予的全站只读权限。它只登记以下三个完整路由；不授予调度配置、账号操作、事件操作或任何写接口，也不要求 **full_access**。普通管理员/JWT 路径继续使用原处理器和完整响应，受限 Key 走安全投影。
+
+| GET 路径 | 查询参数与约定 |
+| --- | --- |
+| /api/v1/plus/admin/dispatch/overview | **window** 以秒计，支持 **900**（15 分钟）、**3600**（1 小时）、**86400**（24 小时）；省略或不支持值按 **900** 处理。 |
+| /api/v1/plus/admin/dispatch/incidents | **view=history** 读已结束事项；其他值读当前事项。可选 **account_id**、**platform**。历史查询用 **before=<last_item_id>** 作为排他游标（只返回 ID 严格小于该 ID 的事项）；每次历史查询至多返回 50 条，服务端最多读 51 条判断是否还有后续。UI 传 **paged=1** 时响应 **{items,has_more}**，空页为 **items:[]**、**has_more:false**；省略该参数时返回数组。当前事项列表不按 50 条分页；传 **paged=1** 只包装为 **{items,has_more:false}**。 |
+| /api/v1/plus/admin/dispatch/board | **gran=hour**（默认，24 个小时槽）或 **gran=day**（30 个日槽）。 |
+
+事件 type_code 为 BALANCE_LOW、KEY_INVALID、SUCCESS_RATE_LOW、DETECT_FAIL、DETECT_STALE、LANE_DEAD、ZERO_WEIGHT、REPEAT_PAUSE；priority 为 P0–P3，result 为 abnormal、normal、unknown。当前列表含 open、acknowledged、snoozed、verifying；历史列表含 resolved、dismissed。同账号/计划/模型的 DETECT_FAIL 与 DETECT_STALE 是不同事件类型及生命周期，可并存。GET /api/v1/plus/admin/dispatch/incidents/:id（IncidentPanel 的事件审计时间线）未授予：它使用原始详情响应，不属于安全投影；同时所有事件动作 POST 也不可用。受限看板保留列表、状态及已脱敏证据，但不包含操作者/原因/审计时间线。
+
+受限投影只暴露平台/资源 ID、状态、时间与必要的数值证据。scope_key 输出形如 ref:<sha256 截断引用>，不返回原始站点 URL 或模型键；证据不包含原模型名、原因文本、余额、剩余额度、操作者 ID/姓名、关闭原因、错误正文或凭证。匿名合成示意（非真实数据）：
+
+    {
+      "type_code": "DETECT_FAIL",
+      "scope_type": "account_plan_model",
+      "scope_key": "ref:00112233445566778899aabbccddeeff",
+      "platform": "openai",
+      "priority": "P1",
+      "status": "open",
+      "result": "abnormal",
+      "evidence": { "source_at": "2026-12-01T00:00:00Z", "plan_id": 71, "interval_minutes": 15, "min_samples": 3 },
+      "members": [{ "account_id": 12, "platform": "openai", "priority": "P1", "result": "abnormal" }]
+    }
+
+权限彼此独立，现有目录的完整 GET 路径如下：
+
+- dashboard.read：GET /api/v1/admin/dashboard/snapshot-v2；GET /api/v1/admin/dashboard/stats；GET /api/v1/admin/dashboard/realtime；GET /api/v1/admin/dashboard/trend；GET /api/v1/admin/dashboard/models；GET /api/v1/admin/dashboard/groups；GET /api/v1/admin/dashboard/api-keys-trend；GET /api/v1/admin/dashboard/users-trend；GET /api/v1/admin/dashboard/users-ranking；GET /api/v1/admin/dashboard/user-breakdown。目录还保留既有 POST /api/v1/admin/dashboard/users-usage 与 POST /api/v1/admin/dashboard/api-keys-usage；不属于 dispatch.read。
+- ops.read：GET /api/v1/admin/ops/concurrency；GET /api/v1/admin/ops/user-concurrency；GET /api/v1/admin/ops/account-availability；GET /api/v1/admin/ops/realtime-traffic；GET /api/v1/admin/ops/ingress-rejections；GET /api/v1/admin/ops/ingress-rejections/health；GET /api/v1/admin/ops/auth-cache-invalidation/health；GET /api/v1/admin/ops/dashboard/snapshot-v2；GET /api/v1/admin/ops/dashboard/overview；GET /api/v1/admin/ops/dashboard/throughput-trend；GET /api/v1/admin/ops/dashboard/latency-histogram；GET /api/v1/admin/ops/dashboard/error-trend；GET /api/v1/admin/ops/dashboard/error-distribution；GET /api/v1/admin/ops/dashboard/openai-token-stats。
+- ops.errors.read：GET /api/v1/admin/ops/errors；GET /api/v1/admin/ops/errors/:id；GET /api/v1/admin/ops/request-errors；GET /api/v1/admin/ops/request-errors/:id；GET /api/v1/admin/ops/request-errors/:id/upstream-errors；GET /api/v1/admin/ops/upstream-errors；GET /api/v1/admin/ops/upstream-errors/:id；GET /api/v1/admin/ops/requests。它们是敏感错误/请求数据，与 ops.read 分开。
+- 上述权限均不授权 /api/v1/plus/admin/dispatch/...；反过来 dispatch.read 也不授权上述目录。调度台不实现或接入 /api/v1/admin/ops/alert-events。
+
+dashboard 报表常用参数为 start_date、end_date，granularity=day|hour，并可按页面支持传 user_id、api_key_id、model、account_id、group_id、request_type、stream、billing_type 等；用户趋势额外接受 limit 与 metric=tokens|actual_cost。ops Dashboard 接受 time_range=5m|30m|1h|6h|24h（默认 1h）或 RFC3339 start_time/end_time（最长 30 天），可选 platform、group_id、mode=auto|raw|preagg；这些聚合端点无分页。平台/用户并发接口同样是实时聚合，非分页。
+
+并发口径：GET /api/v1/admin/ops/concurrency 支持可选 platform、正整数 group_id，返回平台/分组/账号聚合；GET /api/v1/admin/ops/user-concurrency 不接受平台或分组参数，返回全站活跃用户并发（user_id、user_email、username、current_in_use、max_capacity、waiting_in_queue、load_percentage；用户视图按 current_in_use/load_percentage 排序并展示完整列表）。这是现有全站接口含用户识别字段，不要把它当作 dispatch.read 的安全投影。现有接口不能计算“某平台用户并发 Top 10”：不得把平台总并发分配给用户或推导用户平台归属。GET /api/v1/admin/ops/realtime-traffic 的 window 接受 1min|1m|5min|5m|30min|30m|1h|60m|60min（默认 1min），可选 platform 与正整数 group_id。运维 Dashboard 趋势接口使用 time_range=5m|30m|1h|6h|24h（默认 1h）或 RFC3339 start_time / end_time（最长 30 天），可选 platform、group_id、mode=auto|raw|preagg。429、529 和排除两者后的上游错误计数分别返回，不合并口径。
+
 ## 密钥存储、轮换与撤销
 
 完整密钥由随机字节生成，数据库保存 SHA-256 摘要及用于展示和定位的前缀，不保存可供重显的完整密钥。客户端应把密钥放入密钥管理器或运行环境的秘密变量中。

@@ -14,6 +14,20 @@ func (h *Handler) incidents(c *gin.Context) {
 	if _, ok := actorOf(c); !ok {
 		return
 	}
+	if scopedDispatch(c) {
+		page, err := NewRepository(h.S.DB).incidentSnapshots(c.Request.Context(), qInt(c, "account_id"), qInt(c, "before"), c.Query("view") == "history", c.Query("platform"))
+		if err != nil {
+			fail(c, err)
+			return
+		}
+		items := projectIncidents(page.Items)
+		if c.Query("paged") == "1" {
+			ok(c, gin.H{"items": items, "has_more": page.HasMore}, nil)
+		} else {
+			ok(c, items, nil)
+		}
+		return
+	}
 	page, err := NewRepository(h.S.DB).incidentPage(c.Request.Context(), qInt(c, "account_id"), qInt(c, "before"), c.Query("view") == "history", c.Query("platform"))
 	if c.Query("paged") == "1" {
 		ok(c, page, err)

@@ -74,6 +74,11 @@ var definitions = []permissionDefinition{
 	{Permission{"promo.read", "读取优惠码及使用记录", "财务", "global"}, []string{"GET /promo-codes", "GET /promo-codes/:id", "GET /promo-codes/:id/usages"}},
 	{Permission{"promo.write", "创建与修改优惠码权益", "财务", "global"}, []string{"POST /promo-codes", "PUT /promo-codes/:id"}},
 	{Permission{"promo.delete", "删除优惠码", "财务", "global"}, []string{"DELETE /promo-codes/:id"}},
+	{Permission{"dispatch.read", "读取调度台总览、事项和账号看板（脱敏）", "监控", "global"}, []string{
+		"GET /api/v1/plus/admin/dispatch/overview",
+		"GET /api/v1/plus/admin/dispatch/incidents",
+		"GET /api/v1/plus/admin/dispatch/board",
+	}},
 	{Permission{"ops.read", "读取全站运维指标", "监控", "global"}, []string{"GET /ops/concurrency", "GET /ops/user-concurrency", "GET /ops/account-availability", "GET /ops/realtime-traffic", "GET /ops/ingress-rejections", "GET /ops/ingress-rejections/health", "GET /ops/auth-cache-invalidation/health", "GET /ops/dashboard/snapshot-v2", "GET /ops/dashboard/overview", "GET /ops/dashboard/throughput-trend", "GET /ops/dashboard/latency-histogram", "GET /ops/dashboard/error-trend", "GET /ops/dashboard/error-distribution", "GET /ops/dashboard/openai-token-stats"}},
 	{Permission{"ops.errors.read", "读取全站请求错误详情（敏感）", "监控", "global"}, []string{"GET /ops/errors", "GET /ops/errors/:id", "GET /ops/request-errors", "GET /ops/request-errors/:id", "GET /ops/request-errors/:id/upstream-errors", "GET /ops/upstream-errors", "GET /ops/upstream-errors/:id", "GET /ops/requests"}},
 	{Permission{"ops.errors.resolve", "标记请求错误处理状态", "监控", "global"}, []string{"PUT /ops/errors/:id/resolve", "PUT /ops/request-errors/:id/resolve", "PUT /ops/upstream-errors/:id/resolve"}},
@@ -95,18 +100,19 @@ func RouteAllowed(policy Policy, method, path string) bool {
 	if policy.FullAccess {
 		return strings.HasPrefix(path, "/api/v1/admin/") && !strings.HasPrefix(path, "/api/v1/admin/settings/admin-api-key")
 	}
-	target := method + " " + path
 	for _, definition := range definitions {
 		matched := false
 		for _, route := range definition.Routes {
-			// route 的方法前缀与资源路径固定，不做前缀通配或按 HTTP 方法推断读写。
-			for i, ch := range route {
-				if ch == ' ' {
-					matched = target == route[:i]+" /api/v1/admin"+route[i+1:]
-					break
-				}
+			verb, registered, ok := strings.Cut(route, " ")
+			if !ok || verb != method {
+				continue
 			}
-			if matched {
+			// 旧目录按 /api/v1/admin 相对登记；跨命名空间必须逐条登记完整路径。
+			if !strings.HasPrefix(registered, "/api/v1/") {
+				registered = "/api/v1/admin" + registered
+			}
+			if registered == path {
+				matched = true
 				break
 			}
 		}

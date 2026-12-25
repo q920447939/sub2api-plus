@@ -294,6 +294,10 @@ export default {
       "label": "Delete promotion codes",
       "category": "Finance"
     },
+    "dispatch_dread": {
+      "label": "Read redacted dispatch overview, incidents and account board",
+      "category": "Monitoring"
+    },
     "ops_dread": {
       "label": "Read site-wide operational metrics",
       "category": "Monitoring"

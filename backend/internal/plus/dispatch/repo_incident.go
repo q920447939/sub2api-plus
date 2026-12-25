@@ -313,6 +313,18 @@ type incidentPage struct {
 }
 
 func (r *Repository) incidentPage(ctx context.Context, account, before int64, history bool, platform string) (incidentPage, error) {
+	page, err := r.incidentSnapshots(ctx, account, before, history, platform)
+	if err != nil {
+		return incidentPage{}, err
+	}
+	if err := r.attachAcknowledgements(ctx, page.Items); err != nil {
+		return incidentPage{}, err
+	}
+	return page, nil
+}
+
+// Restricted readers never need to look up operators or join their profiles.
+func (r *Repository) incidentSnapshots(ctx context.Context, account, before int64, history bool, platform string) (incidentPage, error) {
 	q, args := filteredIncidentSQL(account, before, history, platform)
 	xs, err := readIncidents(ctx, r.db, q, args...)
 	if err != nil {
@@ -321,9 +333,6 @@ func (r *Repository) incidentPage(ctx context.Context, account, before int64, hi
 	more := history && len(xs) > incidentPageSize
 	if more {
 		xs = xs[:incidentPageSize]
-	}
-	if err = r.attachAcknowledgements(ctx, xs); err != nil {
-		return incidentPage{}, err
 	}
 	return incidentPage{Items: xs, HasMore: more}, nil
 }

@@ -178,6 +178,11 @@ func (h *Handler) saveConfig(c *gin.Context) {
 // ---------- 上游账号 ----------
 
 func (h *Handler) board(c *gin.Context) {
+	if scopedDispatch(c) {
+		v, err := h.S.scopedBoard(c.Request.Context(), gran(c))
+		ok(c, v, err)
+		return
+	}
 	v, err := h.S.Board(c.Request.Context(), gran(c))
 	ok(c, v, err)
 }
