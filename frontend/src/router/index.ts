@@ -21,6 +21,7 @@ import { plusDispatchRoutes } from '@/plus/dispatch/routes' // [plus]
 import { plusFeedbackRoutes } from '@/plus/feedback/routes' // [plus]
 import { plusEmailVerifyRoutes } from '@/plus/emailverify/routes' // [plus]
 import { plusOutreachRoutes } from '@/plus/outreach/routes' // [plus]
+import { plusEnhancedRoutes } from '@/plus/enhanced/routes' // [plus]
 
 /**
  * Route definitions with lazy loading
@@ -455,6 +456,7 @@ const routes: RouteRecordRaw[] = [
   ...plusFeedbackRoutes, // [plus] 反馈中心（用户端 /feedback/* + 管理端 /admin/feedback/*）
   ...plusEmailVerifyRoutes, // [plus] 邮箱验证（管理端 /admin/email-verify）
   ...plusOutreachRoutes, // [plus] 用户触达（管理端 /admin/outreach/*、领取 /outreach/claim、退订 /unsubscribe）
+  ...plusEnhancedRoutes, // [plus] 增强配置（管理端 /admin/enhanced-config/*）
 
   // ==================== Admin Routes ====================
   {

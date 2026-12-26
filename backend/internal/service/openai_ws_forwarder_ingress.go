@@ -1194,8 +1194,20 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				mappedModelBytes = []byte(mappedModel)
 			}
 		}
+		// [plus] 首帧过滤：剥掉上游占位/伪造的事件（每轮独立会话，暂存的元事件在下一拍队首出队走完整处理链）
+		firstFrameSess := s.plusNewFirstFrameSession(ctx, account)
+		var firstFrameExtras [][]byte
 		for {
-			upstreamMessage, readErr := lease.ReadMessageWithContextTimeout(ctx, s.openAIWSReadTimeout())
+			var upstreamMessage []byte
+			var readErr error
+			messageAlreadyFiltered := false
+			if len(firstFrameExtras) > 0 {
+				upstreamMessage = firstFrameExtras[0]
+				firstFrameExtras = firstFrameExtras[1:]
+				messageAlreadyFiltered = true
+			} else {
+				upstreamMessage, readErr = lease.ReadMessageWithContextTimeout(ctx, s.openAIWSReadTimeout())
+			}
 			if readErr != nil {
 				lease.MarkBroken()
 				return nil, wrapOpenAIWSIngressTurnError(
@@ -1203,6 +1215,24 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					fmt.Errorf("read upstream websocket event: %w", readErr),
 					wroteDownstream,
 				)
+			}
+			if !messageAlreadyFiltered && firstFrameSess != nil && strings.HasPrefix(strings.TrimSpace(gjson.GetBytes(upstreamMessage, "type").String()), "response.") { // [plus]
+				outs, ferr := plusFilterWSResponsesMessage(firstFrameSess, account, upstreamMessage) // [plus]
+				if ferr != nil {                                                                     // [plus]
+					lease.MarkBroken()                                                               // [plus]
+					return nil, wrapOpenAIWSIngressTurnError(                                        // [plus]
+						"read_upstream",                                                             // [plus]
+						fmt.Errorf("read upstream websocket event: %w", ferr),                       // [plus]
+						wroteDownstream,                                                             // [plus]
+					) // [plus]
+				} // [plus]
+				if len(outs) == 0 {
+					continue
+				}
+				upstreamMessage = outs[0]
+				if len(outs) > 1 {
+					firstFrameExtras = append(append([][]byte(nil), outs[1:]...), firstFrameExtras...)
+				}
 			}
 			if normalized, changed := normalizeCompletedImageGenerationStatus(upstreamMessage); changed {
 				upstreamMessage = normalized

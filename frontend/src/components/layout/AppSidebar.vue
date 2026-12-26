@@ -251,6 +251,7 @@ import { iqAdminNav } from '@/plus/iq/adminNav' // [plus]
 import { dispatchAdminNav } from '@/plus/dispatch/adminNav' // [plus]
 import { feedbackAdminNav, feedbackUserNav } from '@/plus/feedback/nav' // [plus]
 import { outreachAdminNav } from '@/plus/outreach/nav' // [plus]
+import { enhancedAdminNav } from '@/plus/enhanced/adminNav' // [plus]
 import NavBadge from '@/plus/feedback/components/NavBadge.vue' // [plus]
 
 interface NavItem {
@@ -936,6 +937,7 @@ const adminNavItems = computed((): NavItem[] => {
     iqAdminNav, // [plus]
     feedbackAdminNav, // [plus]
     outreachAdminNav, // [plus]
+    enhancedAdminNav, // [plus]
     { path: '/admin/audit-logs', label: t('nav.auditLogs'), icon: ShieldIcon, hideInSimpleMode: true }
   ]
 

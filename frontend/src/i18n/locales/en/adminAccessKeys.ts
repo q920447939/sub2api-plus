@@ -298,6 +298,14 @@ export default {
       "label": "Read redacted dispatch overview, incidents and account board",
       "category": "Monitoring"
     },
+    "firstframe_dread": {
+      "label": "Read first-frame filter settings and group/account switches",
+      "category": "Monitoring"
+    },
+    "firstframe_dwrite": {
+      "label": "Update first-frame filter settings (global/group/account switches)",
+      "category": "Monitoring"
+    },
     "ops_dread": {
       "label": "Read site-wide operational metrics",
       "category": "Monitoring"

@@ -219,6 +219,9 @@ func (st *anthropicCompatStream) failure() *anthropicCompatStreamFailure {
 // handler 换号重试。其余失败写出终止错误，并带上已观测到的 usage；未观测到任何
 // usage 时结果为 nil。
 func finishAnthropicCompatStreamFailure(c *gin.Context, writerSizeBeforeStream int, failure *anthropicCompatStreamFailure, result *ForwardResult, writeFailure func()) (*ForwardResult, error) {
+	if plusIsFirstFrameFailoverError(failure.err) && c.Writer.Size() == writerSizeBeforeStream { // [plus]
+		return nil, failure.err // [plus]
+	} // [plus]
 	var sseErr *sseStreamErrorEventError
 	if errors.As(failure.err, &sseErr) {
 		if result != nil && result.Usage.hasObservedTokens() {

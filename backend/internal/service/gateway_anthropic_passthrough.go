@@ -386,6 +386,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	startTime time.Time,
 	model string,
 ) (*streamingResult, error) {
+	s.plusWrapFirstFrameResponse(ctx, account, resp, c) // [plus]
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
@@ -673,6 +674,9 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 						flusher.Flush()
 					}
 				}
+				if isClientUncommitted() && plusIsFirstFrameFailoverError(ev.err) { // [plus]
+					return nil, ev.err // [plus]
+				} // [plus]
 				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("stream read error: %w", ev.err)
 			}
 
@@ -1189,6 +1193,7 @@ func (s *GatewayService) handleNonStreamingResponseAnthropicAPIKeyPassthrough(
 	c *gin.Context,
 	account *Account,
 ) (*ClaudeUsage, error) {
+	s.plusWrapFirstFrameResponse(ctx, account, resp, c) // [plus]
 	if s.rateLimitService != nil {
 		s.rateLimitService.UpdateSessionWindow(ctx, account, resp.Header)
 	}

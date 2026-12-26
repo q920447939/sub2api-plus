@@ -106,6 +106,9 @@ git push origin --delete plus/v0.2.15-plus.1      # 删远端（不会触发 CI�
 | `internal/service/gateway_upstream_response.go`、`openai_gateway_upstream_errors.go` | 线路级错误换号：两个 `handleErrorResponse` 在取出 `upstreamMsg` 之后各加一个 `if err := plusLaneLevelFailoverErr(...)` 块（标 `[plus] 线路级错误换号`）。上游说「这个账号接不了这个模型」（404 模型不可用、403 模型无权限）时换号重试，判定在 `plus/dispatch/runtime/verdict.go`。冲突时取上游版本，再在 `upstreamMsg` 之后补回这个块 |
 | `internal/service/ratelimit_service.go` | `HandleUpstreamError` 在 403 跳罚块之后、加一个 `plusNoChannelSkipsPenalty(...)` 块（标 `[plus]`）：上游 503「分组没有可用渠道」只写线路冷却，不按账号故障处理；非 OAuth 401 / 默认 402 / 通用 403 三处 `handleAuthError` 前各加一个 `plusDispatchOwnsAuthError(...)` 提前返回（调度台打开时交给闸门，不永久 SetError）；`HandleUpstreamModelNotFound` 写库成功后补一行 `plusNotifyLaneCooldown(...)`。冲突时取上游版本，再把这几个块补回 |
 | `internal/service/gateway_forward.go`、`gateway_forward_as_chat_completions.go`、`gateway_forward_as_responses.go`、`gateway_anthropic_passthrough.go`、`gemini_messages_compat_service.go`、`antigravity_gateway_retry.go`、`openai_account_runtime_block_fastpath.go`、`antigravity_quota_scope.go` | 错误侧效应传「请求模型」而不是映射后的名字（冷却键会再映射一次，传映射后的名字就对不上）：`handleErrorResponse` / `handleFailoverSideEffects` / `handleRetryExhaustedSideEffects` / `sseStreamErrorEventFailover` 改传 `originalModel`，没有模型参数的路径补 `plusRequestedModels(ctx)...`；`IsSchedulableForModelWithContext` 在按模型剔除前加一行 `plusDispatchShadowModelRateLimit(...)`（影子日志，不改执行）。都有 `[plus]` 标记。冲突时取上游版本，再补回这几行 |
+| `internal/service/gateway_upstream_response.go`、`gateway_anthropic_passthrough.go`、`gateway_forward_as_chat_completions.go`、`gateway_forward_as_responses.go`、`gateway_forward_compat_stream.go`、`openai_gateway_response_handling.go`、`openai_gateway_passthrough.go`、`openai_gateway_chat_completions_raw.go`、`openai_gateway_cc_pipeline.go`、`openai_gateway_chat_completions.go`、`openai_gateway_messages.go`、`openai_ws_http_bridge.go` | 首帧过滤：Anthropic（`GatewayService`）与 OpenAI（`OpenAIGatewayService`）各响应处理入口（`handleStreamingResponse`、`handleNonStreamingResponse`、`handleStreamingResponseAnthropicAPIKeyPassthrough`、`handleNonStreamingResponseAnthropicAPIKeyPassthrough`、`ForwardAsChatCompletions`、`ForwardAsResponses`、`handleStreamingResponseWithReasoning`、`handleStreamingResponsePassthrough`、`handleNonStreamingResponsePassthrough`、`streamRawChatCompletions`、`bufferRawChatCompletions`、`scanCCStream`、`readCCUpstreamJSONResponse`、`handleChatStreamingResponse`、`readOpenAICompatBufferedTerminal`、`handleAnthropicStreamingResponse`、WS HTTP bridge）各加一行 `plusWrapFirstFrameResponse(...)`（`// [plus]`），并在流/非流错误收尾处加 `plusIsFirstFrameFailoverError` 判断以透传仅占位空回复的换号错误；实现在 `plus_first_frame.go` → `plus/firstframe`。冲突时取上游版本，再补回这些行 |
+| `internal/service/openai_ws_v2_passthrough_adapter.go`、`openai_ws_forwarder_v2.go`、`openai_ws_forwarder_ingress.go` | 首帧过滤（WS）：passthrough 适配器在 `UpstreamConn` 处包一层 `plusWrapFirstFrameFrameConn(...)`；forwarder v2 与 ctx_pool ingress 默认主路径在事件解析前用 `plusNewFirstFrameSession` + `plusFilterWSResponsesMessage` 过滤 `response.*` 事件、暂存 `response.created` 等元事件，并在仅占位无真实输出时触发首字前回退/换号（`// [plus]`）。冲突时取上游版本，再补回这些行 |
+| `internal/pkg/adminaccess/catalog.go` | 登记 plus 路由权限 `firstframe.read` / `firstframe.write`（`// [plus]`）。冲突时取上游版本，再补回这些条目 |
 | `internal/payment/types.go` | BEpusdt 原生支付：`TypeBepusdt` 常量、`GetBasePaymentType` 分支、`CreatePaymentRequest.TimeoutSeconds` 字段（`// [plus]`） |
 | `internal/payment/provider/factory.go` | `CreateProvider` 新增 `case payment.TypeBepusdt: return NewBepusdt(...)`（`// [plus]`） |
 | `internal/service/payment_config_providers.go` | 注册 `TypeBepusdt` 的 `providerSensitiveConfigFields`、`providerPendingOrderProtectedConfigFields`、`validProviderKeys`，并在建/改实例时调用 `plusValidateBepusdtRefundConfig` 禁止开启自动退款（`// [plus]`） |
@@ -123,12 +126,12 @@ git push origin --delete plus/v0.2.15-plus.1      # 删远端（不会触发 CI�
 | 文件 | 改动 |
 |---|---|
 | `types/index.ts` | `CustomMenuItem` 加三个可选字段；新增 `KeyLaunchConfig` |
-| `components/layout/AppSidebar.vue` | 新增 `navItemForCustomMenu()`（`plus:` 菜单不论打开方式都直达 `/launch/:id`）；渠道状态：用户端 `/channel-status` 一项、管理端「渠道管理」下「渠道状态设置」一项（上游 `/monitor` 未改，靠关闭上游 `channel_monitor_enabled` 隐藏）；智商检测：用户端「模型画廊」`/model-gallery` 一项（跟随 `iqNavFlag()`）、管理端「智商检测」分组一项（`iqAdminNav`）；管理端「上游调度台」分组一项（`dispatchAdminNav`），均带 `[plus]` 标记；子菜单高亮和分组展开多认 `route.meta.plusNav`（上游调度台的分组详情、账号详情高亮所属菜单，两处判断各改一处并标 `[plus]`） |
+| `components/layout/AppSidebar.vue` | 新增 `navItemForCustomMenu()`（`plus:` 菜单不论打开方式都直达 `/launch/:id`）；渠道状态：用户端 `/channel-status` 一项、管理端「渠道管理」下「渠道状态设置」一项（上游 `/monitor` 未改，靠关闭上游 `channel_monitor_enabled` 隐藏）；智商检测：用户端「模型画廊」`/model-gallery` 一项（跟随 `iqNavFlag()`）、管理端「智商检测」分组一项（`iqAdminNav`）；管理端「上游调度台」分组一项（`dispatchAdminNav`）；管理端「增强配置」分组一项（`enhancedAdminNav`），均带 `[plus]` 标记；子菜单高亮和分组展开多认 `route.meta.plusNav`（上游调度台的分组详情、账号详情高亮所属菜单，两处判断各改一处并标 `[plus]`） |
 | `App.vue` | 挂载 `<CheckinPopup>` 和 `<PlusEmbedHost>`（plus 菜单嵌入时的常驻 iframe 层，切换菜单不重载），各一个 import + 一行模板 |
 | `utils/embedded-url.ts` | `buildEmbeddedUrl` 加第 6 个参数 `passParams` |
 | `views/admin/SettingsView.vue` | 插入 `<PlusMenuSettings>`；BEpusdt 支付配置：在 `allPaymentTypes`、`providerKeyOptions` 注册 `bepusdt`，`handleToggleField` 阻止开启自动退款（`// [plus]`） |
 | `views/user/CustomPageView.vue` | `plus:` URL 重定向到 `/launch/:id` |
-| `router/index.ts` | 新增 `/launch/:id`；展开 `plusChannelStatusRoutes`；展开 `plusIQRoutes`（`/model-gallery`、`/admin/model-iq/*`）；展开 `plusDispatchRoutes`（`/admin/dispatch/*`） |
+| `router/index.ts` | 新增 `/launch/:id`；展开 `plusChannelStatusRoutes`；展开 `plusIQRoutes`（`/model-gallery`、`/admin/model-iq/*`）；展开 `plusDispatchRoutes`（`/admin/dispatch/*`）；展开 `plusEnhancedRoutes`（`/admin/enhanced-config/*`，增强配置/首帧过滤） |
 | `views/admin/AccountsView.vue` | 账号名下面加 `<DispatchAccountBadge>`（上游调度台的「已暂停 / ×0.3」标签），一个 import + 一行模板 |
 | `types/payment.ts` | `PaymentType` 联合类型增加 `'bepusdt'`（`// [plus]`） |
 | `components/payment/providerConfig.ts` | 注册 `bepusdt` 到 `PROVIDER_SUPPORTED_TYPES`、`METHOD_ORDER`、`WEBHOOK_PATHS`、`PROVIDER_CALLBACK_PATHS`、`PROVIDER_CONFIG_FIELDS`（`// [plus]`） |
@@ -162,6 +165,9 @@ backend/internal/service/plus_dispatch_hook.go   选号钩子（6 个改名函�
 backend/internal/service/plus_runtime_hook.go    故障保护采集（2 个改名函数的原名实现）
 backend/internal/plus/efforttier/   按思考等级选上游档位（纯函数，不依赖 service）
 backend/internal/service/plus_effort_tier.go   选档的桥接（4 处 [plus] 调用都进这里）
+backend/internal/plus/firstframe/   首帧过滤配置、三级开关与流式/非流式占位过滤状态机
+backend/internal/service/plus_first_frame.go   首帧过滤与仅占位换号的网关响应体/WS 包装器
+frontend/src/plus/enhanced/         增强配置（首帧过滤三级开关管理页面）
 backend/internal/service/plus_lane_verdict.go  线路级错误换号的桥接（2 处 [plus] 调用都进这里）
 backend/internal/payment/provider/bepusdt.go        BEpusdt 原生协议客户端、EpusdtSign 与 Webhook 验签（纯 Go 标准库）
 backend/internal/payment/provider/bepusdt_test.go   BEpusdt provider 单元测试与 httptest 集成测试

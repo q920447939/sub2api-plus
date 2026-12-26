@@ -917,6 +917,8 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 	requestID string,
 ) (*apicompat.ResponsesResponse, OpenAIUsage, *apicompat.BufferedResponseAccumulator, openAICompatPriorModelAudit, string, []byte, error) {
 	acc := apicompat.NewBufferedResponseAccumulator()
+	// [plus] 首帧过滤：剥掉上游占位/伪造的首帧事件
+	s.plusWrapFirstFrameResponseForGin(c, account, resp)
 	acc.XAIServerSideSearch = account != nil && account.IsGrok()
 	outputSlots := &openAICompatOutputSlots{xaiServerSideSearch: acc.XAIServerSideSearch}
 	var usage OpenAIUsage
@@ -1105,6 +1107,8 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	startTime time.Time,
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
+	// [plus] 首帧过滤：剥掉上游占位/伪造的首帧事件
+	s.plusWrapFirstFrameResponseForGin(c, account, resp)
 	writeStreamHeaders := s.newStreamHeaderWriter(c, resp.Header)
 
 	state := apicompat.NewResponsesEventToAnthropicState()

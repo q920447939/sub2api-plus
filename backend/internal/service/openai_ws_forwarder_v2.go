@@ -520,6 +520,9 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	// Keep per-read timeouts unchanged for connected clients. Once a client
 	// disconnects, use the same timeout as a bounded total drain budget.
 	var pendingJSONDocuments [][]byte
+	var firstFrameExtras [][]byte
+	// [plus] 首帧过滤：剥掉上游占位/伪造的事件
+	firstFrameSess := s.plusNewFirstFrameSession(ctx, account)
 
 readLoop:
 	for {
@@ -527,7 +530,12 @@ readLoop:
 		var message []byte
 		var readErr error
 		readUsedDetachedContext := upstreamReadDetached
-		if len(pendingJSONDocuments) > 0 {
+		messageAlreadyFiltered := false
+		if len(firstFrameExtras) > 0 {
+			message = firstFrameExtras[0]
+			firstFrameExtras = firstFrameExtras[1:]
+			messageAlreadyFiltered = true
+		} else if len(pendingJSONDocuments) > 0 {
 			message = pendingJSONDocuments[0]
 			pendingJSONDocuments = pendingJSONDocuments[1:]
 		} else {
@@ -607,6 +615,24 @@ readLoop:
 			}
 			setOpsUpstreamError(c, 0, sanitizeUpstreamErrorMessage(readErr.Error()), "")
 			return nil, fmt.Errorf("openai ws read event: %w", readErr)
+		}
+		// [plus] 首帧过滤：剥掉上游占位/伪造的事件；若本轮仅占位无真实输出则在首字前回退/换号
+		if !messageAlreadyFiltered && firstFrameSess != nil && strings.HasPrefix(strings.TrimSpace(gjson.GetBytes(message, "type").String()), "response.") {
+			outs, ferr := plusFilterWSResponsesMessage(firstFrameSess, account, message) // [plus]
+			if ferr != nil {                                                             // [plus]
+				lease.MarkBroken()                                                       // [plus]
+				if !wroteDownstream {                                                    // [plus]
+					return nil, wrapOpenAIWSFallback(plusPlaceholderOnlyErrorCode, ferr) // [plus]
+				} // [plus]
+				return nil, fmt.Errorf("openai ws read event: %w", ferr) // [plus]
+			} // [plus]
+			if len(outs) == 0 {
+				continue
+			}
+			message = outs[0]
+			if len(outs) > 1 {
+				firstFrameExtras = append(append([][]byte(nil), outs[1:]...), firstFrameExtras...)
+			}
 		}
 		if normalized, changed := normalizeCompletedImageGenerationStatus(message); changed {
 			message = normalized

@@ -250,6 +250,7 @@ func (s *GatewayService) ForwardAsResponses(
 	}
 
 	// 13. Handle normal response (convert Anthropic → Responses)
+	s.plusWrapFirstFrameResponse(ctx, account, resp, c) // [plus]
 	var result *ForwardResult
 	var handleErr error
 	if clientStream {
@@ -621,6 +622,9 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 	streamStatus.readErr = scanner.Err()
 	if failure := streamStatus.failure(); failure != nil {
 		_ = resp.Body.Close()
+		if plusIsFirstFrameFailoverError(failure.err) { // [plus]
+			return nil, failure.err // [plus]
+		} // [plus]
 		statusCode, errCode := http.StatusBadGateway, "server_error"
 		if streamStatus.upstreamErrPayload != "" && MarkClaudeSafeguardError(c, "", http.StatusOK, []byte(streamStatus.upstreamErrPayload), &usage) {
 			statusCode, errCode = http.StatusBadRequest, "invalid_request_error"

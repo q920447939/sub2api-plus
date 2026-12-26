@@ -251,6 +251,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 
 	// 13. Handle normal response
 	// Read Anthropic SSE → convert to Responses events → convert to CC format
+	s.plusWrapFirstFrameResponse(ctx, account, resp, c) // [plus]
 	var result *ForwardResult
 	var handleErr error
 	if clientStream {
@@ -416,6 +417,9 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 	streamStatus.readErr = scanner.Err()
 	if failure := streamStatus.failure(); failure != nil {
 		_ = resp.Body.Close()
+		if plusIsFirstFrameFailoverError(failure.err) { // [plus]
+			return nil, failure.err // [plus]
+		} // [plus]
 		statusCode, errType := http.StatusBadGateway, "server_error"
 		if streamStatus.upstreamErrPayload != "" && MarkClaudeSafeguardError(c, "", http.StatusOK, []byte(streamStatus.upstreamErrPayload), &usage) {
 			statusCode, errType = http.StatusBadRequest, "invalid_request_error"

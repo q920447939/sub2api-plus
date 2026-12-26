@@ -12,6 +12,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/plus/dispatch"
 	"github.com/Wei-Shaw/sub2api/internal/plus/emailverify"
 	"github.com/Wei-Shaw/sub2api/internal/plus/feedback"
+	"github.com/Wei-Shaw/sub2api/internal/plus/firstframe"
 	"github.com/Wei-Shaw/sub2api/internal/plus/iq"
 	"github.com/Wei-Shaw/sub2api/internal/plus/opshub"
 	"github.com/Wei-Shaw/sub2api/internal/plus/outreach"
@@ -56,6 +57,7 @@ func RegisterRoutes(
 	registerFeedback(v1, plus, adminAuth, sub, pointsSvc != nil)
 	registerEmailVerify(v1, plus, adminAuth, sub, settings, userSvc, emailSvc, pointsSvc != nil)
 	registerOpsHub(v1, sub, ops, csSvc, dispSvc)
+	registerFirstFrame(v1, adminAuth, sub)
 }
 
 // registerEmailVerify wires 邮箱验证补齐模块。积分模块不可用时仍可使用，只是不发奖励。
@@ -203,4 +205,16 @@ func registerSlot(v1, userGroup *gin.RouterGroup, adminAuth gin.HandlerFunc, sub
 	h.RegisterAdminRoutes(admin)
 
 	slotmachine.NewWorker(svc).Start(context.Background())
+}
+
+// registerFirstFrame wires 首帧过滤（全局/分组/账号三级开关 + 上游占位事件剥离）。
+func registerFirstFrame(v1 *gin.RouterGroup, adminAuth gin.HandlerFunc, sub *service.SubscriptionService) {
+	db, err := service.PlusSQLDB(sub)
+	if err != nil {
+		log.Printf("[plus.firstframe] disabled: %v", err)
+		return
+	}
+	admin := v1.Group("/plus/admin")
+	admin.Use(adminAuth)
+	firstframe.Register(db, admin)
 }

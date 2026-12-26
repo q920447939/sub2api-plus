@@ -328,6 +328,7 @@ func (s *OpenAIGatewayService) scanCCStream(
 	startTime time.Time,
 	emit func(*apicompat.ChatCompletionsChunk),
 ) ccStreamScanState {
+	s.plusWrapFirstFrameResponseForGin(c, account, resp) // [plus]
 	var st ccStreamScanState
 
 	scanner := s.newUpstreamSSEScanner(resp.Body)
@@ -443,8 +444,13 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 	upstreamModel string,
 	writeError compatErrorWriter,
 ) (*apicompat.ChatCompletionsResponse, OpenAIUsage, error) {
+	// [plus] 首帧过滤：剥掉上游占位/伪造的首帧事件（必须在读取 body 之前包装）
+	s.plusWrapFirstFrameResponseForGin(c, account, resp) // [plus]
 	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
+		if plusIsFirstFrameFailoverError(err) { // [plus]
+			return nil, OpenAIUsage{}, err // [plus]
+		} // [plus]
 		if !errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
 			writeError(c, http.StatusBadGateway, "api_error", "Failed to read upstream response")
 		}

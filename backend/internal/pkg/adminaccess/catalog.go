@@ -79,6 +79,15 @@ var definitions = []permissionDefinition{
 		"GET /api/v1/plus/admin/dispatch/incidents",
 		"GET /api/v1/plus/admin/dispatch/board",
 	}},
+	// [plus] 增强配置 · 首帧过滤（plus 命名空间路由）
+	{Permission{"firstframe.read", "读取首帧过滤增强配置与分组/账号开关", "监控", "global"}, []string{
+		"GET /api/v1/plus/admin/first-frame/settings",
+	}},
+	{Permission{"firstframe.write", "修改首帧过滤增强配置（全局/分组/账号开关）", "监控", "global"}, []string{
+		"PUT /api/v1/plus/admin/first-frame/settings",
+		"PUT /api/v1/plus/admin/first-frame/groups/:id",
+		"PUT /api/v1/plus/admin/first-frame/accounts/:id",
+	}},
 	{Permission{"ops.read", "读取全站运维指标", "监控", "global"}, []string{"GET /ops/concurrency", "GET /ops/user-concurrency", "GET /ops/account-availability", "GET /ops/realtime-traffic", "GET /ops/ingress-rejections", "GET /ops/ingress-rejections/health", "GET /ops/auth-cache-invalidation/health", "GET /ops/dashboard/snapshot-v2", "GET /ops/dashboard/overview", "GET /ops/dashboard/throughput-trend", "GET /ops/dashboard/latency-histogram", "GET /ops/dashboard/error-trend", "GET /ops/dashboard/error-distribution", "GET /ops/dashboard/openai-token-stats"}},
 	{Permission{"ops.errors.read", "读取全站请求错误详情（敏感）", "监控", "global"}, []string{"GET /ops/errors", "GET /ops/errors/:id", "GET /ops/request-errors", "GET /ops/request-errors/:id", "GET /ops/request-errors/:id/upstream-errors", "GET /ops/upstream-errors", "GET /ops/upstream-errors/:id", "GET /ops/requests"}},
 	{Permission{"ops.errors.resolve", "标记请求错误处理状态", "监控", "global"}, []string{"PUT /ops/errors/:id/resolve", "PUT /ops/request-errors/:id/resolve", "PUT /ops/upstream-errors/:id/resolve"}},

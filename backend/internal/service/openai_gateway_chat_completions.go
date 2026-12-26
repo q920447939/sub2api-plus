@@ -960,6 +960,8 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	writeStreamHeaders := s.newStreamHeaderWriter(c, resp.Header)
 
 	state := apicompat.NewResponsesEventToChatState()
+	// [plus] 首帧过滤：剥掉上游占位/伪造的首帧事件
+	s.plusWrapFirstFrameResponseForGin(c, account, resp)
 	state.Model = originalModel
 	state.XAIServerSideSearch = account != nil && account.IsGrok()
 	// 网关作为计费链路的一环，不能把下游 usage 输出绑定到客户端是否显式请求。

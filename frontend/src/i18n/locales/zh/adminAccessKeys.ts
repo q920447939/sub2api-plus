@@ -298,6 +298,14 @@ export default {
       "label": "读取调度台总览、事项和账号看板（脱敏）",
       "category": "监控"
     },
+    "firstframe_dread": {
+      "label": "读取首帧过滤增强配置与分组/账号开关",
+      "category": "监控"
+    },
+    "firstframe_dwrite": {
+      "label": "修改首帧过滤增强配置（全局/分组/账号开关）",
+      "category": "监控"
+    },
     "ops_dread": {
       "label": "读取全站运维指标",
       "category": "监控"
