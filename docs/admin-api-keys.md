@@ -121,6 +121,17 @@
 - ops.errors.read：GET /api/v1/admin/ops/errors；GET /api/v1/admin/ops/errors/:id；GET /api/v1/admin/ops/request-errors；GET /api/v1/admin/ops/request-errors/:id；GET /api/v1/admin/ops/request-errors/:id/upstream-errors；GET /api/v1/admin/ops/upstream-errors；GET /api/v1/admin/ops/upstream-errors/:id；GET /api/v1/admin/ops/requests。它们是敏感错误/请求数据，与 ops.read 分开。
 - 上述权限均不授权 /api/v1/plus/admin/dispatch/...；反过来 dispatch.read 也不授权上述目录。调度台不实现或接入 /api/v1/admin/ops/alert-events。
 
+### 升级与密钥核对（`403` 排查）
+
+若只读客户端访问 `/api/v1/plus/admin/dispatch/{overview,incidents,board}` 返回 `403 FORBIDDEN`，通常由以下两项之一引起：
+
+1. **服务端版本过旧**：`dispatch.read` 权限与受限调度台投影接口从提交 `4ce0c2c097`（`plus/v0.2.32-plus.1` 之后）起提供；`plus/v0.2.32-plus.1` 及更早版本尚未注册 `dispatch.read`，需升级服务端后再授权。
+2. **受限密钥缺少权限项**：升级前创建的 `adm_sc_` 密钥不会自动继承新增的 `dispatch.read`。需在「系统设置 → 安全 → 管理员访问密钥」中编辑或轮换该密钥，并在全站权限中核对：
+   - 必须勾选：`dispatch.read`、`dashboard.read`、`ops.read`
+   - 按需勾选：`ops.errors.read`（仅在外部监控配置显式声明需要请求错误明细时勾选）
+   - 保持未勾选：`system.read`（与 `full_access: false` 一起用于维持最小只读边界）
+   - 外部监控配置同步使用同一 `adm_sc_` 环境变量引用及对应权限列表。
+
 dashboard 报表常用参数为 start_date、end_date，granularity=day|hour，并可按页面支持传 user_id、api_key_id、model、account_id、group_id、request_type、stream、billing_type 等；用户趋势额外接受 limit 与 metric=tokens|actual_cost。ops Dashboard 接受 time_range=5m|30m|1h|6h|24h（默认 1h）或 RFC3339 start_time/end_time（最长 30 天），可选 platform、group_id、mode=auto|raw|preagg；这些聚合端点无分页。平台/用户并发接口同样是实时聚合，非分页。
 
 并发口径：GET /api/v1/admin/ops/concurrency 支持可选 platform、正整数 group_id，返回平台/分组/账号聚合；GET /api/v1/admin/ops/user-concurrency 不接受平台或分组参数，返回全站活跃用户并发（user_id、user_email、username、current_in_use、max_capacity、waiting_in_queue、load_percentage；用户视图按 current_in_use/load_percentage 排序并展示完整列表）。这是现有全站接口含用户识别字段，不要把它当作 dispatch.read 的安全投影。现有接口不能计算“某平台用户并发 Top 10”：不得把平台总并发分配给用户或推导用户平台归属。GET /api/v1/admin/ops/realtime-traffic 的 window 接受 1min|1m|5min|5m|30min|30m|1h|60m|60min（默认 1min），可选 platform 与正整数 group_id。运维 Dashboard 趋势接口使用 time_range=5m|30m|1h|6h|24h（默认 1h）或 RFC3339 start_time / end_time（最长 30 天），可选 platform、group_id、mode=auto|raw|preagg。429、529 和排除两者后的上游错误计数分别返回，不合并口径。

@@ -20,7 +20,7 @@ func (h *Handler) incidents(c *gin.Context) {
 			fail(c, err)
 			return
 		}
-		items := projectIncidents(page.Items)
+		items := projectIncidentsWithCatalog(page.Items, h.S.cachedMonitorCatalog())
 		if c.Query("paged") == "1" {
 			ok(c, gin.H{"items": items, "has_more": page.HasMore}, nil)
 		} else {

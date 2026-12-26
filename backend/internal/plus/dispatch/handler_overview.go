@@ -4,6 +4,8 @@ import "github.com/gin-gonic/gin"
 
 func windowParam(c *gin.Context) int {
 	switch c.Query("window") {
+	case "300":
+		return 300
 	case "3600":
 		return 3600
 	case "86400":

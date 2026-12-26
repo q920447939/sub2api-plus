@@ -51,6 +51,7 @@ type monitorIncident struct {
 
 type monitorMember struct {
 	AccountID  int64           `json:"account_id"`
+	Name       string          `json:"name,omitempty"`
 	Platform   string          `json:"platform"`
 	Priority   string          `json:"priority"`
 	Result     string          `json:"result"`
@@ -62,6 +63,7 @@ type monitorEvidence struct {
 	SourceAt      time.Time `json:"source_at,omitzero"`
 	Model         string    `json:"model,omitempty"`
 	GroupID       int64     `json:"group_id,omitempty"`
+	GroupName     string    `json:"group_name,omitempty"`
 	PlanID        int64     `json:"plan_id,omitempty"`
 	Interval      int       `json:"interval_minutes,omitempty"`
 	Count         int       `json:"count,omitempty"`
@@ -71,6 +73,7 @@ type monitorEvidence struct {
 	ReadingStatus string    `json:"reading_status,omitempty"`
 	Basis         string    `json:"basis,omitempty"`
 	LaneReason    string    `json:"lane_reason,omitempty"`
+	Elsewhere     bool      `json:"supported_elsewhere,omitempty"`
 	OK            int64     `json:"ok_15m,omitempty"`
 	Fail          int64     `json:"fail_15m,omitempty"`
 	DayOK         int64     `json:"ok_24h,omitempty"`
@@ -79,20 +82,45 @@ type monitorEvidence struct {
 	Latest        time.Time `json:"latest_sample,omitzero"`
 }
 
-func projectEvidence(e IncidentEvidence) monitorEvidence {
-	return monitorEvidence{SourceAt: e.SourceAt, Model: safeModel(e.Model), GroupID: e.GroupID, PlanID: e.PlanID, Interval: e.Interval, Count: e.Count, Blocked: e.Blocked, Balance: e.Balance, HoursLeft: e.HoursLeft, ReadingStatus: safeReadingStatus(e.ReadingStatus), Basis: safeBasis(e.Basis), LaneReason: safeLaneReason(e.LaneReason), OK: e.OK, Fail: e.Fail, DayOK: e.DayOK, DayFail: e.DayFail, Samples: e.Samples, Latest: e.Latest}
+func projectEvidence(e IncidentEvidence, cat *Catalog) monitorEvidence {
+	var groupName string
+	if cat != nil && e.GroupID > 0 {
+		groupName = cat.GroupName(e.GroupID)
+	}
+	return monitorEvidence{
+		SourceAt: e.SourceAt, Model: safeModel(e.Model), GroupID: e.GroupID, GroupName: groupName,
+		PlanID: e.PlanID, Interval: e.Interval, Count: e.Count, Blocked: e.Blocked,
+		Balance: e.Balance, HoursLeft: e.HoursLeft, ReadingStatus: safeReadingStatus(e.ReadingStatus),
+		Basis: safeBasis(e.Basis), LaneReason: safeLaneReason(e.LaneReason), Elsewhere: e.Elsewhere,
+		OK: e.OK, Fail: e.Fail, DayOK: e.DayOK, DayFail: e.DayFail, Samples: e.Samples, Latest: e.Latest,
+	}
 }
 
 func safeModel(model string) string {
-	if len(model) == 0 || len(model) > 96 {
+	if !isCanonicalModelID(model) {
 		return ""
 	}
+	return model
+}
+
+// isCanonicalModelID allows standard LLM model identifiers (e.g. gpt-5.4,
+// claude-opus-4, gemini-2.5-pro, o3) while rejecting arbitrary free-text
+// canary/prompt strings that lack digits and model separators.
+func isCanonicalModelID(model string) bool {
+	if len(model) == 0 || len(model) > 96 {
+		return false
+	}
+	hasSepOrDigit := false
 	for _, r := range model {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.' || r == ':') {
-			return ""
+		if r >= '0' && r <= '9' || r == '-' || r == '.' || r == ':' {
+			hasSepOrDigit = true
+			continue
+		}
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '_') {
+			return false
 		}
 	}
-	return model
+	return hasSepOrDigit
 }
 
 func safeReadingStatus(v string) string {
@@ -118,6 +146,10 @@ func safeLaneReason(v string) string {
 }
 
 func projectIncidents(xs []Incident) []monitorIncident {
+	return projectIncidentsWithCatalog(xs, nil)
+}
+
+func projectIncidentsWithCatalog(xs []Incident, cat *Catalog) []monitorIncident {
 	out := make([]monitorIncident, 0, len(xs))
 	for _, x := range xs {
 		// Stable across reads and shared by FAIL/STALE for the same target;
@@ -128,11 +160,19 @@ func projectIncidents(xs []Incident) []monitorIncident {
 			Platform: monitorPlatform(x.Platform), Priority: x.Priority, Status: x.Status, Result: x.Result,
 			FirstAt: x.FirstAt, LastBadAt: x.LastBadAt, ObservedAt: x.ObservedAt, RecordedAt: x.RecordedAt,
 			VerifyAt: x.VerifyAt, SnoozeUntil: x.SnoozeUntil, AcknowledgedAt: x.AcknowledgedAt, ClosedAt: x.ClosedAt,
-			CauseID: x.CauseID, RecurrenceOf: x.RecurrenceOf, Evidence: projectEvidence(x.Evidence),
+			CauseID: x.CauseID, RecurrenceOf: x.RecurrenceOf, Evidence: projectEvidence(x.Evidence, cat),
 			Members: make([]monitorMember, 0, len(x.Members)),
 		}
 		for _, m := range x.Members {
-			item.Members = append(item.Members, monitorMember{AccountID: m.AccountID, Platform: monitorPlatform(m.Platform), Priority: m.Priority, Result: m.Result, ReleasedAt: m.ReleasedAt, Evidence: projectEvidence(m.Evidence)})
+			var accName string
+			if cat != nil {
+				accName = cat.AccountName(m.AccountID)
+			}
+			item.Members = append(item.Members, monitorMember{
+				AccountID: m.AccountID, Name: accName, Platform: monitorPlatform(m.Platform),
+				Priority: m.Priority, Result: m.Result, ReleasedAt: m.ReleasedAt,
+				Evidence: projectEvidence(m.Evidence, cat),
+			})
 		}
 		out = append(out, item)
 	}

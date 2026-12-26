@@ -76,12 +76,34 @@ func (g *CatGroup) Active() bool {
 
 // Catalog 账号 / 分组目录快照
 type Catalog struct {
-	Accounts    map[int64]*CatAccount
-	Groups      map[int64]*CatGroup
-	GroupIDs    []int64 // 按 id 排序
-	complete    bool
-	detComplete bool
-	byCred      map[string][]int64
+	Accounts         map[int64]*CatAccount
+	Groups           map[int64]*CatGroup
+	ArchivedAccounts map[int64]string
+	ArchivedGroups   map[int64]string
+	GroupIDs         []int64 // 按 id 排序
+	complete         bool
+	detComplete      bool
+	byCred           map[string][]int64
+}
+
+func (c *Catalog) AccountName(id int64) string {
+	if c == nil {
+		return ""
+	}
+	if a := c.Accounts[id]; a != nil && a.Name != "" {
+		return a.Name
+	}
+	return c.ArchivedAccounts[id]
+}
+
+func (c *Catalog) GroupName(id int64) string {
+	if c == nil {
+		return ""
+	}
+	if g := c.Groups[id]; g != nil && g.Name != "" {
+		return g.Name
+	}
+	return c.ArchivedGroups[id]
 }
 
 // Aliases 和这个账号凭证相同的所有账号（含自己），按 id 升序

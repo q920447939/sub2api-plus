@@ -490,8 +490,14 @@ type NameMap struct {
 
 func (st *state) names() NameMap {
 	n := NameMap{Accounts: map[int64]string{}, Groups: map[int64]string{}}
+	for id, name := range st.cat.ArchivedAccounts {
+		n.Accounts[id] = name
+	}
 	for id, a := range st.cat.Accounts {
 		n.Accounts[id] = a.Name
+	}
+	for id, name := range st.cat.ArchivedGroups {
+		n.Groups[id] = name
 	}
 	for id, g := range st.cat.Groups {
 		n.Groups[id] = g.Name

@@ -283,7 +283,7 @@ type Overview struct {
 
 func normalizeWindowSec(windowSec int) int {
 	switch windowSec {
-	case 3600, 86400:
+	case 300, 3600, 86400:
 		return windowSec
 	default:
 		return 900

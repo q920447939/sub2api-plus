@@ -227,8 +227,15 @@ func TestScopedDispatchHistoryEmptyPageAndExclusiveCursor(t *testing.T) {
 
 func TestScopedDispatchOverviewAndBoard(t *testing.T) {
 	r, _, mock := monitorRouter(t)
-	mock.ExpectQuery("SELECT a.id, a.platform, a.status, a.schedulable, a.created_at, ARRAY.*FROM accounts a").WillReturnRows(sqlmock.NewRows([]string{"id", "platform", "status", "schedulable", "created_at", "groups"}).AddRow(12, "openai", "active", true, time.Now().Add(-24*time.Hour), "{3}").AddRow(13, "openai", "disabled", false, time.Now(), "{}"))
-	mock.ExpectQuery("SELECT id, platform, COALESCE.* FROM groups").WillReturnRows(sqlmock.NewRows([]string{"id", "platform", "status"}).AddRow(3, "openai", "active"))
+	mock.ExpectQuery("SELECT a.id, COALESCE\\(a.name, ''\\), a.platform, .* a.schedulable, a.created_at, ARRAY.*FROM accounts a").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform", "status", "schedulable", "created_at", "groups"}).
+			AddRow(12, "OpenAI-主力渠道01", "openai", "active", true, time.Now().Add(-24*time.Hour), "{3}").
+			AddRow(13, "sk-PRIVATE-accidentally-pasted-secret-key", "openai", "disabled", false, time.Now(), "{}").
+			AddRow(99, "已归档账号@icloud.com", "openai", "deleted", false, time.Now(), "{}"))
+	mock.ExpectQuery("SELECT id, COALESCE\\(name, ''\\), platform, COALESCE.* FROM groups").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform", "status"}).
+			AddRow(3, "Codex-VIP分组", "openai", "active").
+			AddRow(23, "BPS测试-归档分组", "openai", "deleted"))
 	mock.ExpectQuery("SELECT account_id, group_id, model, weight, hard, locked_until, pct, source, record_id, created_at, expires_at, NULL::jsonb").WillReturnRows(sqlmock.NewRows([]string{"account_id", "group_id", "model", "weight", "hard", "locked_until", "pct", "source", "record_id", "created_at", "expires_at", "detail"}))
 	mock.ExpectQuery("SELECT bucket, group_id, account_id, model, requests, .* FROM plus_dispatch_traffic_hourly").WillReturnRows(sqlmock.NewRows(make([]string, 26)).AddRow(time.Now().UTC(), 3, 12, "PRIVATE", 20, 0, 0, 0, 4, 0, 0, 0, 0, 1200, 4, 0, 0, 0, 1, 1, 3, 1, 0, 0, 0, 0))
 	active := func() {
@@ -240,14 +247,23 @@ func TestScopedDispatchOverviewAndBoard(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &ov))
 	require.Equal(t, 86400, ov.WindowSec)
 	require.Equal(t, []int64{12}, ov.ServingAccountIDs)
+	require.Equal(t, "OpenAI-主力渠道01", ov.Names.Accounts[12])
+	require.Equal(t, "账号 #13", ov.Names.Accounts[13])
+	require.Equal(t, "已归档账号@icloud.com", ov.Names.Accounts[99])
+	require.Equal(t, "Codex-VIP分组", ov.Names.Groups[3])
+	require.Equal(t, "BPS测试-归档分组", ov.Names.Groups[23])
 	require.Len(t, ov.Groups, 1)
 	require.Equal(t, int64(3), ov.Groups[0].ID)
+	require.Equal(t, "Codex-VIP分组", ov.Groups[0].Name)
 	require.Equal(t, 1, ov.Groups[0].Accounts)
 	require.Equal(t, 1, ov.Groups[0].Serving)
 	require.Equal(t, int64(22), ov.Groups[0].ClientTotal)
+	require.NotEmpty(t, ov.Groups[0].Verdict)
+	require.NotEmpty(t, ov.Groups[0].Summary)
 	require.Equal(t, int64(2), ov.Platforms[0].Fail)
 	require.Equal(t, 1200.0, *ov.Groups[0].TTFTMs)
 	require.Len(t, ov.Incidents, 3)
+	require.Equal(t, "OpenAI-主力渠道01", ov.Incidents[0].Members[0].Name)
 	require.NotContains(t, string(data), "concurrency")
 	for _, test := range []struct {
 		query string
@@ -259,7 +275,9 @@ func TestScopedDispatchOverviewAndBoard(t *testing.T) {
 		require.NoError(t, json.Unmarshal(data, &board))
 		require.Len(t, board.Accounts, 2)
 		a := board.Accounts[0]
+		require.Equal(t, "OpenAI-主力渠道01", a.Name)
 		require.Equal(t, []int64{3}, a.Groups)
+		require.Equal(t, []string{"Codex-VIP分组"}, a.GroupNames)
 		require.True(t, a.Needs)
 		require.Len(t, a.Incidents, 3)
 		require.Equal(t, detectFail, a.Incidents[0].Type)
@@ -267,14 +285,18 @@ func TestScopedDispatchOverviewAndBoard(t *testing.T) {
 		require.Len(t, a.Bars, test.bars)
 		require.Equal(t, int64(24), a.Cols.N24)
 		require.Equal(t, 1.2, *a.Cols.TTFT)
+		require.Equal(t, "账号 #13", board.Accounts[1].Name)
 		require.False(t, board.Accounts[1].Serving)
+		require.Equal(t, "Codex-VIP分组", board.Groups[0].Name)
 	}
-	for _, win := range []int{900, 3600} {
+	for _, win := range []int{300, 900, 3600} {
 		active()
 		mock.ExpectQuery("WITH cur AS .*FROM usage_logs").WillReturnRows(sqlmock.NewRows(make([]string, 14)).AddRow(3, 12, "PRIVATE", 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
 		mock.ExpectQuery("SELECT o.group_id, .*FROM ops_error_logs").WillReturnRows(sqlmock.NewRows(make([]string, 13)))
 		q := "?window=3600"
-		if win == 900 {
+		if win == 300 {
+			q = "?window=300"
+		} else if win == 900 {
 			q = "?window=unsupported"
 		}
 		data = monitorRequest(t, r, "GET", monitorRoot+"overview"+q, 200)
@@ -296,4 +318,171 @@ func TestUnrestrictedDispatchUnchanged(t *testing.T) {
 	require.Equal(t, 200, w.Code)
 	require.Contains(t, w.Body.String(), "acc10")
 	require.Contains(t, w.Body.String(), `"names"`)
+}
+
+func TestSafeDirectoryNamePreservesRemarksAndRejectsSecrets(t *testing.T) {
+	cases := []struct {
+		name     string
+		raw      string
+		fallback string
+		want     string
+	}{
+		{name: "email remark", raw: "user@example.com", fallback: "账号 #1", want: "user@example.com"},
+		{name: "non-scheme double slash", raw: "Codex // 主力", fallback: "分组 #2", want: "Codex // 主力"},
+		{name: "combined email and double slash", raw: " team@org // 备 ", fallback: "账号 #3", want: "team@org // 备"},
+		{name: "empty", raw: "   ", fallback: "账号 #4", want: "账号 #4"},
+		{name: "too long", raw: strings.Repeat("a", 97), fallback: "账号 #5", want: "账号 #5"},
+		{name: "control char", raw: "bad\nname", fallback: "账号 #6", want: "账号 #6"},
+		{name: "url scheme", raw: "https://api.example.com/v1", fallback: "账号 #7", want: "账号 #7"},
+		{name: "url scheme with userinfo", raw: "http://user@example.com", fallback: "账号 #8", want: "账号 #8"},
+		{name: "sk key", raw: "sk-proj-1234567890abcdef", fallback: "账号 #9", want: "账号 #9"},
+		{name: "adm_sc key", raw: "adm_sc_123456789012345678901234_abcdef", fallback: "账号 #10", want: "账号 #10"},
+		{name: "api_key assignment", raw: "api_key=abcdef123456", fallback: "账号 #11", want: "账号 #11"},
+		{name: "jwt token", raw: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig", fallback: "账号 #12", want: "账号 #12"},
+		{name: "raw secret blob", raw: "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789", fallback: "账号 #13", want: "账号 #13"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, safeDirectoryName(tc.raw, tc.fallback))
+		})
+	}
+}
+
+func TestScopedDispatchOverviewAndBoardPreservesEmailAndDoubleSlashNames(t *testing.T) {
+	r, _, mock := monitorRouter(t)
+	mock.ExpectQuery("SELECT a.id, COALESCE\\(a.name, ''\\), a.platform, .* a.schedulable, a.created_at, ARRAY.*FROM accounts a").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform", "status", "schedulable", "created_at", "groups"}).
+			AddRow(21, "user@example.com", "openai", "active", true, time.Now().Add(-24*time.Hour), "{5}").
+			AddRow(22, "team@org // 备", "openai", "active", true, time.Now().Add(-24*time.Hour), "{5}").
+			AddRow(23, "https://PRIVATE.example.com/v1", "openai", "disabled", false, time.Now(), "{}"))
+	mock.ExpectQuery("SELECT id, COALESCE\\(name, ''\\), platform, COALESCE.* FROM groups").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform", "status"}).
+			AddRow(5, "Codex // 主力", "openai", "active"))
+	mock.ExpectQuery("SELECT account_id, group_id, model, weight, hard, locked_until, pct, source, record_id, created_at, expires_at, NULL::jsonb").
+		WillReturnRows(sqlmock.NewRows([]string{"account_id", "group_id", "model", "weight", "hard", "locked_until", "pct", "source", "record_id", "created_at", "expires_at", "detail"}))
+	mock.ExpectQuery("SELECT bucket, group_id, account_id, model, requests, .* FROM plus_dispatch_traffic_hourly").
+		WillReturnRows(sqlmock.NewRows(make([]string, 26)))
+	mock.ExpectQuery("SELECT i.snapshot FROM plus_dispatch_incident").
+		WillReturnRows(sqlmock.NewRows([]string{"snapshot"}))
+
+	data := monitorRequest(t, r, "GET", monitorRoot+"overview?window=86400", 200)
+	var ov monitorOverview
+	require.NoError(t, json.Unmarshal(data, &ov))
+	require.Equal(t, "user@example.com", ov.Names.Accounts[21])
+	require.Equal(t, "team@org // 备", ov.Names.Accounts[22])
+	require.Equal(t, "账号 #23", ov.Names.Accounts[23])
+	require.Equal(t, "Codex // 主力", ov.Names.Groups[5])
+	require.Len(t, ov.Groups, 1)
+	require.Equal(t, "Codex // 主力", ov.Groups[0].Name)
+}
+
+func TestScopedDispatchIncidentsUseCachedCatalogWithoutExtraSQL(t *testing.T) {
+	setup := func(t *testing.T) (*gin.Engine, *Service, sqlmock.Sqlmock) {
+		t.Helper()
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, mock.ExpectationsWereMet()); db.Close() })
+		keys := &monitorKeys{policy: adminaccess.Policy{GlobalPermissions: []string{"dispatch.read"}}}
+		settings := service.NewSettingService(nil, nil)
+		settings.SetScopedAdminKeyRepository(keys)
+		users := service.NewUserService(monitorUsers{}, nil, nil, nil)
+		svc := &Service{DB: db, Config: obsConfig{DefaultConfig()}, Snap: &Snapshotter{}}
+		router := gin.New()
+		admin := router.Group("/api/v1/plus/admin", gin.HandlerFunc(middleware.NewAdminAuthMiddleware(nil, users, settings, nil)))
+		(&Handler{S: svc}).Register(admin)
+		return router, svc, mock
+	}
+
+	historyRows := func(t *testing.T) *sqlmock.Rows {
+		t.Helper()
+		rows := sqlmock.NewRows([]string{"snapshot"})
+		at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+		ev := IncidentEvidence{SourceAt: at, GroupID: 5, Model: "gpt-5.4"}
+		inc := Incident{
+			IncidentKey: IncidentKey{Type: laneDead, Scope: "group_model", Key: "5:gpt-5.4"},
+			ID:          91,
+			Version:     2,
+			Status:      resolvedStatus,
+			Priority:    "P1",
+			Result:      abnormal,
+			Platform:    "openai",
+			FirstAt:     at,
+			LastBadAt:   at,
+			ObservedAt:  at,
+			ClosedAt:    &at,
+			Evidence:    ev,
+			Members: []IncidentMember{
+				{AccountID: 21, Platform: "openai", Priority: "P1", Result: abnormal, Evidence: ev},
+				{AccountID: 22, Platform: "openai", Priority: "P1", Result: abnormal, Evidence: ev},
+				{AccountID: 23, Platform: "openai", Priority: "P1", Result: abnormal, Evidence: ev},
+			},
+		}
+		raw, err := json.Marshal(inc)
+		require.NoError(t, err)
+		rows.AddRow(raw)
+		return rows
+	}
+
+	t.Run("from Snapshotter CachedCatalog with sanitization", func(t *testing.T) {
+		r, svc, mock := setup(t)
+		cat := &Catalog{
+			Accounts: map[int64]*CatAccount{
+				21: {ID: 21, Name: "user@example.com", Platform: "openai"},
+				22: {ID: 22, Name: "team@org // 备", Platform: "openai"},
+				23: {ID: 23, Name: "sk-PRIVATE-raw-secret", Platform: "openai"},
+			},
+			Groups: map[int64]*CatGroup{
+				5: {ID: 5, Name: "Codex // 主力", Platform: "openai"},
+			},
+		}
+		svc.Snap.lastCat.Store(cat)
+
+		// Only the incident history query is executed; zero extra catalog SQL queries.
+		mock.ExpectQuery("SELECT i.snapshot FROM plus_dispatch_incident .*ORDER BY i.id DESC LIMIT 51").
+			WillReturnRows(historyRows(t))
+
+		data := monitorRequest(t, r, "GET", monitorRoot+"incidents?view=history&paged=1", 200)
+		var page struct {
+			Items []monitorIncident `json:"items"`
+			More  bool              `json:"has_more"`
+		}
+		require.NoError(t, json.Unmarshal(data, &page))
+		require.Len(t, page.Items, 1)
+		require.Equal(t, "Codex // 主力", page.Items[0].Evidence.GroupName)
+		require.Equal(t, "user@example.com", page.Items[0].Members[0].Name)
+		require.Equal(t, "team@org // 备", page.Items[0].Members[1].Name)
+		require.Equal(t, "账号 #23", page.Items[0].Members[2].Name)
+	})
+
+	t.Run("from diagTTLs monitor|state cache", func(t *testing.T) {
+		r, svc, mock := setup(t)
+		svc.diagTTLs = map[string]any{
+			"monitor|state": diagCacheEntry{
+				expiresAt: time.Now().Add(10 * time.Second),
+				val: &state{
+					cat: &Catalog{
+						Accounts: map[int64]*CatAccount{
+							21: {ID: 21, Name: "diag-user@example.com", Platform: "openai"},
+						},
+						Groups: map[int64]*CatGroup{
+							5: {ID: 5, Name: "Diag // 分组", Platform: "openai"},
+						},
+					},
+				},
+			},
+		}
+
+		mock.ExpectQuery("SELECT i.snapshot FROM plus_dispatch_incident .*ORDER BY i.id DESC LIMIT 51").
+			WillReturnRows(historyRows(t))
+
+		data := monitorRequest(t, r, "GET", monitorRoot+"incidents?view=history&paged=1", 200)
+		var page struct {
+			Items []monitorIncident `json:"items"`
+			More  bool              `json:"has_more"`
+		}
+		require.NoError(t, json.Unmarshal(data, &page))
+		require.Len(t, page.Items, 1)
+		require.Equal(t, "Diag // 分组", page.Items[0].Evidence.GroupName)
+		require.Equal(t, "diag-user@example.com", page.Items[0].Members[0].Name)
+	})
 }
