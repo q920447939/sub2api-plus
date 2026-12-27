@@ -21,7 +21,7 @@ import (
 	"github.com/lib/pq"
 )
 
-// Service 首帧过滤模块服务：配置读写 + AND 三级门禁判定 + 存量迁移/孤儿清理 + 管理端按平台/分组查询与批量设置。
+// Service 首帧过滤模块服务：配置读写 + 分组×账号隔离 AND 门禁判定 + 存量迁移/孤儿清理 + 管理端查询与批量设置。
 type Service struct {
 	db           *sql.DB
 	cfg          *ConfigStore
@@ -37,9 +37,9 @@ func NewService(db *sql.DB) *Service {
 // Store 返回配置存储。
 func (s *Service) Store() *ConfigStore { return s.cfg }
 
-// Config 读取当前全局配置与版本（首次读取时自动执行一次存量 accounts.extra 迁移与清理）。
+// Config 读取当前全局配置与版本（首次读取时自动执行存量 accounts.extra 及全局 accounts -> group_accounts 迁移）。
 func (s *Service) Config(ctx context.Context) (Config, int64, error) {
-	s.ensureLegacyExtraMigrated(ctx)
+	s.ensureMigrations(ctx)
 	cfg, ver, err := s.cfg.Get(ctx)
 	if err != nil {
 		return DefaultConfig(), 0, err
@@ -47,42 +47,67 @@ func (s *Service) Config(ctx context.Context) (Config, int64, error) {
 	return cloneConfig(cfg), ver, nil
 }
 
-// RuntimeConfig 网关热路径读取配置（出错回退默认全关；首次读取后走 atomic 快路径零锁开销）。
+// RuntimeConfig 网关热路径读取配置（出错回退默认全关；首次迁移完成后走 atomic 快路径零锁开销）。
 func (s *Service) RuntimeConfig(ctx context.Context) Config {
-	s.ensureLegacyExtraMigrated(ctx)
+	s.ensureMigrations(ctx)
 	return s.cfg.Cfg(ctx)
 }
 
-// cloneConfig 深拷贝 Groups / Accounts：plusconfig 缓存里返回的是浅拷贝，任何改动都必须
-// 在新 map 上做，避免与热路径读取并发读写同一个 map（致命错误）。
+// cloneConfig 深拷贝所有 map，避免与 plusconfig 内存缓存共享引用引起并发读写 panic。
 func cloneConfig(cfg Config) Config {
 	next := Config{
-		Enabled:             cfg.Enabled,
-		Groups:              make(map[string]bool, len(cfg.Groups)),
-		Accounts:            make(map[string]bool, len(cfg.Accounts)),
-		LegacyExtraMigrated: cfg.LegacyExtraMigrated,
+		Enabled:                cfg.Enabled,
+		Groups:                 make(map[string]bool, len(cfg.Groups)),
+		GroupAccounts:          make(map[string]map[string]bool, len(cfg.GroupAccounts)),
+		UngroupedAccounts:      make(map[string]bool, len(cfg.UngroupedAccounts)),
+		LegacyExtraMigrated:    cfg.LegacyExtraMigrated,
+		ScopedAccountsMigrated: cfg.ScopedAccountsMigrated,
 	}
 	for k, v := range cfg.Groups {
 		if v {
 			next.Groups[k] = true
 		}
 	}
-	for k, v := range cfg.Accounts {
+	for gk, inner := range cfg.GroupAccounts {
+		if len(inner) == 0 {
+			continue
+		}
+		cp := make(map[string]bool, len(inner))
+		for ak, v := range inner {
+			if v {
+				cp[ak] = true
+			}
+		}
+		if len(cp) > 0 {
+			next.GroupAccounts[gk] = cp
+		}
+	}
+	for k, v := range cfg.UngroupedAccounts {
 		if v {
-			next.Accounts[k] = true
+			next.UngroupedAccounts[k] = true
+		}
+	}
+	if len(cfg.Accounts) > 0 {
+		next.Accounts = make(map[string]bool, len(cfg.Accounts))
+		for k, v := range cfg.Accounts {
+			if v {
+				next.Accounts[k] = true
+			}
 		}
 	}
 	return next
 }
 
-// Effective 纯判定：总开关关全关；总开关开时需 账号开启 ∧（无分组 或 分组开启）。
+// Effective 纯判定：总开关关全关；总开关开时按 (groupID, accountID) 独立校验。
 func (s *Service) Effective(cfg Config, groupID, accountID, parentAccountID int64) bool {
 	return Effective(cfg, groupID, accountID, parentAccountID)
 }
 
-// ensureLegacyExtraMigrated 将旧版写入 accounts.extra["first_frame_filter"] 的显式开启主账号
-// 一次性迁移进 plus_settings.accounts，并清除 accounts.extra 上的残留键，彻底消除上游编辑覆盖/复制继承/影子漏同步隐患。
-func (s *Service) ensureLegacyExtraMigrated(ctx context.Context) {
+// ensureMigrations 一次性执行两步平滑升级：
+//  1. 旧版 accounts.extra["first_frame_filter"] = true 的主账号收集并清理 extra 列；
+//  2. 旧版全局 cfg.Accounts 中的开启账号，仅收敛绑定到“当前已开启的所属分组” cfg.GroupAccounts[gid][aid]（若账号无任何有效分组则归入 UngroupedAccounts），
+//     并清空 cfg.Accounts，消除多分组共用账号的跨组串扰。
+func (s *Service) ensureMigrations(ctx context.Context) {
 	if s == nil || s.db == nil || s.migratedFast.Load() {
 		return
 	}
@@ -99,46 +124,46 @@ func (s *Service) ensureLegacyExtraMigrated(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	if cfg.LegacyExtraMigrated {
+	if cfg.LegacyExtraMigrated && cfg.ScopedAccountsMigrated && len(cfg.Accounts) == 0 {
 		s.migratedFast.Store(true)
 		return
 	}
 
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, COALESCE(platform, ''), deleted_at IS NULL AND parent_account_id IS NULL,
-			COALESCE((extra -> $1) = 'true'::jsonb, FALSE)
-		FROM accounts
-		WHERE extra ? $1`, AccountExtraKey)
-	if err != nil {
-		return
-	}
-	var migrateIDs []int64
-	hasLegacyRows := false
-	for rows.Next() {
-		hasLegacyRows = true
-		var (
-			id              int64
-			platform        string
-			isActivePrimary bool
-			enabled         bool
-		)
-		if scanErr := rows.Scan(&id, &platform, &isActivePrimary, &enabled); scanErr != nil {
+	var extraEnabledIDs []int64
+	hasLegacyExtraRows := false
+	if !cfg.LegacyExtraMigrated {
+		rows, qErr := s.db.QueryContext(ctx, `
+			SELECT id, COALESCE(platform, ''), deleted_at IS NULL AND parent_account_id IS NULL,
+				COALESCE((extra -> $1) = 'true'::jsonb, FALSE)
+			FROM accounts
+			WHERE extra ? $1`, AccountExtraKey)
+		if qErr != nil {
+			return
+		}
+		for rows.Next() {
+			hasLegacyExtraRows = true
+			var (
+				id              int64
+				platform        string
+				isActivePrimary bool
+				enabled         bool
+			)
+			if scanErr := rows.Scan(&id, &platform, &isActivePrimary, &enabled); scanErr != nil {
+				_ = rows.Close()
+				return
+			}
+			if isActivePrimary && enabled && isAccountApplicable(platform) {
+				extraEnabledIDs = append(extraEnabledIDs, id)
+			}
+		}
+		if rErr := rows.Err(); rErr != nil {
 			_ = rows.Close()
 			return
 		}
-		if isActivePrimary && enabled && isAccountApplicable(platform) {
-			migrateIDs = append(migrateIDs, id)
-		}
-	}
-	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return
 	}
-	_ = rows.Close()
 
-	// 若库中既无存量 extra 键、plus_settings 也尚未初始化（ver == 0），无需强行插入空配置行，直接置内存完成位即可；
-	// 若已有配置行或确实存在需要迁移的旧 extra 键，则持久化 LegacyExtraMigrated=true。
-	if !hasLegacyRows && ver == 0 {
+	if !hasLegacyExtraRows && len(cfg.Accounts) == 0 && ver == 0 {
 		s.migratedFast.Store(true)
 		return
 	}
@@ -149,16 +174,33 @@ func (s *Service) ensureLegacyExtraMigrated(ctx context.Context) {
 		if gErr != nil {
 			return
 		}
-		if curCfg.LegacyExtraMigrated {
+		if curCfg.LegacyExtraMigrated && curCfg.ScopedAccountsMigrated && len(curCfg.Accounts) == 0 {
 			saved = true
 			break
 		}
 		next := cloneConfig(curCfg)
-		for _, id := range migrateIDs {
-			next.Accounts[strconv.FormatInt(id, 10)] = true
+		legacyGlobalSet := make(map[int64]struct{}, len(next.Accounts)+len(extraEnabledIDs))
+		for _, id := range enabledIDsFromMap(next.Accounts) {
+			legacyGlobalSet[id] = struct{}{}
 		}
+		for _, id := range extraEnabledIDs {
+			legacyGlobalSet[id] = struct{}{}
+		}
+
+		if len(legacyGlobalSet) > 0 {
+			legacyIDs := make([]int64, 0, len(legacyGlobalSet))
+			for id := range legacyGlobalSet {
+				legacyIDs = append(legacyIDs, id)
+			}
+			if err := s.migrateGlobalAccountsToScoped(ctx, &next, legacyIDs); err != nil {
+				return
+			}
+		}
+		next.Accounts = nil
 		next.LegacyExtraMigrated = true
+		next.ScopedAccountsMigrated = true
 		_ = s.pruneConfigInPlace(ctx, &next)
+
 		if _, sErr := s.cfg.Save(ctx, next, curVer); sErr != nil {
 			if errors.Is(sErr, plusconfig.ErrVersionMismatch) && attempt < 2 {
 				continue
@@ -172,10 +214,57 @@ func (s *Service) ensureLegacyExtraMigrated(ctx context.Context) {
 		return
 	}
 
-	if hasLegacyRows {
+	if hasLegacyExtraRows {
 		s.cleanupLegacyAccountExtraColumn(ctx)
 	}
 	s.migratedFast.Store(true)
+}
+
+// migrateGlobalAccountsToScoped 将旧全局开启的账号收敛到其所属且当前已开启的分组（未绑定任何有效分组的账号迁入 UngroupedAccounts）。
+func (s *Service) migrateGlobalAccountsToScoped(ctx context.Context, cfg *Config, accountIDs []int64) error {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT a.id, COALESCE(g.id, 0), COALESCE(g.platform, '')
+		FROM accounts a
+		LEFT JOIN account_groups ag ON ag.account_id = a.id
+		LEFT JOIN groups g ON g.id = ag.group_id AND g.deleted_at IS NULL
+		WHERE a.id = ANY($1) AND a.deleted_at IS NULL AND a.parent_account_id IS NULL`, pq.Array(accountIDs))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	hasAnyActiveGroup := make(map[int64]bool, len(accountIDs))
+	for rows.Next() {
+		var aid, gid int64
+		var gPlatform string
+		if err := rows.Scan(&aid, &gid, &gPlatform); err != nil {
+			return err
+		}
+		if gid <= 0 {
+			if _, seen := hasAnyActiveGroup[aid]; !seen {
+				hasAnyActiveGroup[aid] = false
+			}
+			continue
+		}
+		hasAnyActiveGroup[aid] = true
+		// 仅挂载到当前已开启的适用分组下，未开启的其他共用分组保持默认关闭，彻底消除跨组污染。
+		if isGroupApplicable(gPlatform) && GroupEnabled(*cfg, gid) {
+			gKey := strconv.FormatInt(gid, 10)
+			if cfg.GroupAccounts[gKey] == nil {
+				cfg.GroupAccounts[gKey] = map[string]bool{}
+			}
+			cfg.GroupAccounts[gKey][strconv.FormatInt(aid, 10)] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for aid, grouped := range hasAnyActiveGroup {
+		if !grouped {
+			cfg.UngroupedAccounts[strconv.FormatInt(aid, 10)] = true
+		}
+	}
+	return nil
 }
 
 func (s *Service) cleanupLegacyAccountExtraColumn(ctx context.Context) {
@@ -202,19 +291,19 @@ func (s *Service) cleanupLegacyAccountExtraColumn(ctx context.Context) {
 	}
 }
 
-// SaveGlobal 保存全局总开关（若显式携带 groups/accounts 则校验存在性与平台适用性，未携带则保留现值；保存前自动清理已删除/切走平台的孤儿 ID）。
+// SaveGlobal 保存全局总开关（若显式携带 groups / group_accounts / ungrouped_accounts 则校验存在性、绑定关系与平台适用性）。
 func (s *Service) SaveGlobal(ctx context.Context, req SaveGlobalRequest) (int64, error) {
-	s.ensureLegacyExtraMigrated(ctx)
+	s.ensureMigrations(ctx)
 	cfg, _, err := s.cfg.Get(ctx)
 	if err != nil {
 		return 0, err
 	}
-	next := Config{
-		Enabled:             req.Enabled,
-		Groups:              map[string]bool{},
-		Accounts:            map[string]bool{},
-		LegacyExtraMigrated: true,
-	}
+	next := cloneConfig(cfg)
+	next.Enabled = req.Enabled
+	next.Accounts = nil
+	next.LegacyExtraMigrated = true
+	next.ScopedAccountsMigrated = true
+
 	if req.Groups != nil {
 		normGroups, err := normalizeEnabledMap(req.Groups, errInvalidGroupKey)
 		if err != nil {
@@ -226,31 +315,36 @@ func (s *Service) SaveGlobal(ctx context.Context, req SaveGlobalRequest) (int64,
 			}
 		}
 		next.Groups = normGroups
-	} else {
-		for k, v := range cfg.Groups {
-			if v {
-				next.Groups[k] = true
-			}
-		}
 	}
 
-	if req.Accounts != nil {
-		normAccounts, err := normalizeEnabledMap(req.Accounts, errInvalidAccountKey)
+	if req.GroupAccounts != nil {
+		normGA, err := normalizeScopedEnabledMap(req.GroupAccounts)
 		if err != nil {
 			return 0, err
 		}
-		if ids := enabledIDsFromMap(normAccounts); len(ids) > 0 {
-			if err := s.validateApplicableAccountsExist(ctx, ids); err != nil {
+		for gk, inner := range normGA {
+			gid, _ := strconv.ParseInt(gk, 10, 64)
+			aids := enabledIDsFromMap(inner)
+			if len(aids) > 0 {
+				if err := s.validateScopedAccountsExist(ctx, gid, aids); err != nil {
+					return 0, err
+				}
+			}
+		}
+		next.GroupAccounts = normGA
+	}
+
+	if req.UngroupedAccounts != nil {
+		normUngrouped, err := normalizeEnabledMap(req.UngroupedAccounts, errInvalidAccountKey)
+		if err != nil {
+			return 0, err
+		}
+		if aids := enabledIDsFromMap(normUngrouped); len(aids) > 0 {
+			if err := s.validateUngroupedAccountsExist(ctx, aids); err != nil {
 				return 0, err
 			}
 		}
-		next.Accounts = normAccounts
-	} else {
-		for k, v := range cfg.Accounts {
-			if v {
-				next.Accounts[k] = true
-			}
-		}
+		next.UngroupedAccounts = normUngrouped
 	}
 
 	if err := s.pruneConfigInPlace(ctx, &next); err != nil {
@@ -267,9 +361,9 @@ func (s *Service) SetGroupOverride(ctx context.Context, groupID int64, value *bo
 	return s.SetGroupsOverrideBatch(ctx, []int64{groupID}, value)
 }
 
-// SetGroupsOverrideBatch 批量设置分组开关（原子更新 plus_settings 并顺带清理孤儿 ID，乐观锁冲突自动重试）。
+// SetGroupsOverrideBatch 批量设置分组开关（原子更新 plus_settings 并清理孤儿 ID）。
 func (s *Service) SetGroupsOverrideBatch(ctx context.Context, groupIDs []int64, value *bool) error {
-	s.ensureLegacyExtraMigrated(ctx)
+	s.ensureMigrations(ctx)
 	ids, err := normalizePositiveIDs(groupIDs, errInvalidGroupID)
 	if err != nil {
 		return err
@@ -285,7 +379,9 @@ func (s *Service) SetGroupsOverrideBatch(ctx context.Context, groupIDs []int64, 
 			return err
 		}
 		next := cloneConfig(cfg)
+		next.Accounts = nil
 		next.LegacyExtraMigrated = true
+		next.ScopedAccountsMigrated = true
 		for _, id := range ids {
 			key := strconv.FormatInt(id, 10)
 			if enable {
@@ -308,41 +404,80 @@ func (s *Service) SetGroupsOverrideBatch(ctx context.Context, groupIDs []int64, 
 	return nil
 }
 
-// SetAccountOverride 设置单个账号开关（value != nil && *value 为开启；false 或 nil 均为关闭）。
-func (s *Service) SetAccountOverride(ctx context.Context, accountID int64, value *bool) error {
+// SetAccountOverride 在指定分组作用域（"<group_id>" 或 "ungrouped"）下设置单个账号开关。
+func (s *Service) SetAccountOverride(ctx context.Context, scopeGroup string, accountID int64, value *bool) error {
 	if accountID <= 0 {
 		return errInvalidAccountID
 	}
-	return s.SetAccountsOverrideBatch(ctx, []int64{accountID}, value)
+	return s.SetAccountsOverrideBatch(ctx, scopeGroup, []int64{accountID}, value)
 }
 
-// SetAccountsOverrideBatch 批量设置账号开关（统一存 plus_settings.accounts，影子子账号在网关热路径按 parent_account_id 实时跟随母账号）。
-func (s *Service) SetAccountsOverrideBatch(ctx context.Context, accountIDs []int64, value *bool) error {
-	s.ensureLegacyExtraMigrated(ctx)
+// SetAccountsOverrideBatch 在指定分组作用域（"<group_id>" 或 "ungrouped"）下批量设置账号开关，不同分组之间彻底隔离互不影响。
+func (s *Service) SetAccountsOverrideBatch(ctx context.Context, scopeGroup string, accountIDs []int64, value *bool) error {
+	s.ensureMigrations(ctx)
+	scopeGroup = strings.TrimSpace(scopeGroup)
+	if scopeGroup == "" {
+		return errGroupScopeRequired
+	}
 	ids, err := normalizePositiveIDs(accountIDs, errInvalidAccountID)
 	if err != nil {
 		return err
 	}
-	if err := s.validateApplicableAccountsExist(ctx, ids); err != nil {
-		return err
-	}
-	enable := value != nil && *value
 
+	var scopeGroupID int64
+	if scopeGroup == UngroupedScopeKey {
+		if err := s.validateUngroupedAccountsExist(ctx, ids); err != nil {
+			return err
+		}
+	} else {
+		gid, err := strconv.ParseInt(scopeGroup, 10, 64)
+		if err != nil || gid <= 0 {
+			return errInvalidGroupID
+		}
+		scopeGroupID = gid
+		if err := s.validateScopedAccountsExist(ctx, scopeGroupID, ids); err != nil {
+			return err
+		}
+	}
+
+	enable := value != nil && *value
 	for attempt := 0; attempt < 3; attempt++ {
 		cfg, ver, err := s.cfg.Get(ctx)
 		if err != nil {
 			return err
 		}
 		next := cloneConfig(cfg)
+		next.Accounts = nil
 		next.LegacyExtraMigrated = true
-		for _, id := range ids {
-			key := strconv.FormatInt(id, 10)
-			if enable {
-				next.Accounts[key] = true
-			} else {
-				delete(next.Accounts, key)
+		next.ScopedAccountsMigrated = true
+
+		if scopeGroupID == 0 {
+			for _, id := range ids {
+				key := strconv.FormatInt(id, 10)
+				if enable {
+					next.UngroupedAccounts[key] = true
+				} else {
+					delete(next.UngroupedAccounts, key)
+				}
+			}
+		} else {
+			gKey := strconv.FormatInt(scopeGroupID, 10)
+			if enable && next.GroupAccounts[gKey] == nil {
+				next.GroupAccounts[gKey] = make(map[string]bool, len(ids))
+			}
+			for _, id := range ids {
+				aKey := strconv.FormatInt(id, 10)
+				if enable {
+					next.GroupAccounts[gKey][aKey] = true
+				} else if next.GroupAccounts[gKey] != nil {
+					delete(next.GroupAccounts[gKey], aKey)
+				}
+			}
+			if len(next.GroupAccounts[gKey]) == 0 {
+				delete(next.GroupAccounts, gKey)
 			}
 		}
+
 		if err := s.pruneConfigInPlace(ctx, &next); err != nil {
 			return err
 		}
@@ -389,40 +524,90 @@ func (s *Service) validateApplicableGroupsExist(ctx context.Context, ids []int64
 	return nil
 }
 
-func (s *Service) validateApplicableAccountsExist(ctx context.Context, ids []int64) error {
+// validateScopedAccountsExist 校验分组存在且适用、账号存在且适用，并且全部属于该分组。
+func (s *Service) validateScopedAccountsExist(ctx context.Context, groupID int64, accountIDs []int64) error {
+	if err := s.validateApplicableGroupsExist(ctx, []int64{groupID}); err != nil {
+		return err
+	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, COALESCE(platform, '')
-		FROM accounts
-		WHERE id = ANY($1) AND parent_account_id IS NULL AND deleted_at IS NULL`, pq.Array(ids))
+		SELECT a.id, COALESCE(a.platform, ''),
+			EXISTS (SELECT 1 FROM account_groups ag WHERE ag.group_id = $2 AND ag.account_id = a.id)
+		FROM accounts a
+		WHERE a.id = ANY($1) AND a.parent_account_id IS NULL AND a.deleted_at IS NULL`,
+		pq.Array(accountIDs), groupID)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	found := make(map[int64]string, len(ids))
+
+	foundCount := 0
 	for rows.Next() {
 		var id int64
 		var platform string
-		if err := rows.Scan(&id, &platform); err != nil {
+		var inGroup bool
+		if err := rows.Scan(&id, &platform, &inGroup); err != nil {
 			return err
 		}
-		found[id] = platform
+		foundCount++
+		if !isAccountApplicable(platform) {
+			return errPlatformNotApplicable
+		}
+		if !inGroup {
+			return errAccountNotInGroup
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if len(found) != len(ids) {
+	if foundCount != len(accountIDs) {
 		return errAccountNotFound
-	}
-	for _, id := range ids {
-		if !isAccountApplicable(found[id]) {
-			return errPlatformNotApplicable
-		}
 	}
 	return nil
 }
 
-// pruneConfigInPlace 移除已软删除、变成影子子账号、或已修改为不适用平台的孤儿分组/账号 ID，
-// 防止删除分组/账号或跨平台改组后残留脏配置甚至切回平台时“幽灵恢复”。
+// validateUngroupedAccountsExist 校验未分组账号存在、适用且当前确实未绑定任何有效分组。
+func (s *Service) validateUngroupedAccountsExist(ctx context.Context, accountIDs []int64) error {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT a.id, COALESCE(a.platform, ''),
+			EXISTS (
+				SELECT 1 FROM account_groups ag
+				JOIN groups g ON g.id = ag.group_id AND g.deleted_at IS NULL
+				WHERE ag.account_id = a.id
+			)
+		FROM accounts a
+		WHERE a.id = ANY($1) AND a.parent_account_id IS NULL AND a.deleted_at IS NULL`,
+		pq.Array(accountIDs))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	foundCount := 0
+	for rows.Next() {
+		var id int64
+		var platform string
+		var hasGroup bool
+		if err := rows.Scan(&id, &platform, &hasGroup); err != nil {
+			return err
+		}
+		foundCount++
+		if !isAccountApplicable(platform) {
+			return errPlatformNotApplicable
+		}
+		if hasGroup {
+			return errAccountHasGroups
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if foundCount != len(accountIDs) {
+		return errAccountNotFound
+	}
+	return nil
+}
+
+// pruneConfigInPlace 移除已软删除、解绑分组、变成影子子账号、或已切换为不适用平台的孤儿记录。
 func (s *Service) pruneConfigInPlace(ctx context.Context, cfg *Config) error {
 	if s == nil || s.db == nil || cfg == nil {
 		return nil
@@ -455,15 +640,71 @@ func (s *Service) pruneConfigInPlace(ctx context.Context, cfg *Config) error {
 		cfg.Groups = validGroups
 	}
 
-	if aIDs := enabledIDsFromMap(cfg.Accounts); len(aIDs) > 0 {
+	if len(cfg.GroupAccounts) > 0 {
+		gaGroupIDs := make([]int64, 0, len(cfg.GroupAccounts))
+		for gk, inner := range cfg.GroupAccounts {
+			if len(inner) == 0 {
+				continue
+			}
+			if gid, err := strconv.ParseInt(strings.TrimSpace(gk), 10, 64); err == nil && gid > 0 {
+				gaGroupIDs = append(gaGroupIDs, gid)
+			}
+		}
+		validGA := make(map[string]map[string]bool, len(gaGroupIDs))
+		if len(gaGroupIDs) > 0 {
+			rows, err := s.db.QueryContext(ctx, `
+				SELECT ag.group_id, ag.account_id, COALESCE(g.platform, ''), COALESCE(a.platform, '')
+				FROM account_groups ag
+				JOIN groups g ON g.id = ag.group_id AND g.deleted_at IS NULL
+				JOIN accounts a ON a.id = ag.account_id AND a.deleted_at IS NULL AND a.parent_account_id IS NULL
+				WHERE ag.group_id = ANY($1)`, pq.Array(gaGroupIDs))
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var gid, aid int64
+				var gp, ap string
+				if err := rows.Scan(&gid, &aid, &gp, &ap); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				if !isGroupApplicable(gp) || !isAccountApplicable(ap) {
+					continue
+				}
+				gKey := strconv.FormatInt(gid, 10)
+				aKey := strconv.FormatInt(aid, 10)
+				if cfg.GroupAccounts[gKey] != nil && cfg.GroupAccounts[gKey][aKey] {
+					if validGA[gKey] == nil {
+						validGA[gKey] = map[string]bool{}
+					}
+					validGA[gKey][aKey] = true
+				}
+			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			_ = rows.Close()
+		}
+		cfg.GroupAccounts = validGA
+	}
+
+	if uIDs := enabledIDsFromMap(cfg.UngroupedAccounts); len(uIDs) > 0 {
 		rows, err := s.db.QueryContext(ctx, `
-			SELECT id, COALESCE(platform, '')
-			FROM accounts
-			WHERE id = ANY($1) AND deleted_at IS NULL AND parent_account_id IS NULL`, pq.Array(aIDs))
+			SELECT a.id, COALESCE(a.platform, '')
+			FROM accounts a
+			WHERE a.id = ANY($1)
+			  AND a.deleted_at IS NULL
+			  AND a.parent_account_id IS NULL
+			  AND NOT EXISTS (
+				SELECT 1 FROM account_groups ag
+				JOIN groups g ON g.id = ag.group_id AND g.deleted_at IS NULL
+				WHERE ag.account_id = a.id
+			  )`, pq.Array(uIDs))
 		if err != nil {
 			return err
 		}
-		validAccounts := make(map[string]bool, len(aIDs))
+		validUngrouped := make(map[string]bool, len(uIDs))
 		for rows.Next() {
 			var id int64
 			var platform string
@@ -472,7 +713,7 @@ func (s *Service) pruneConfigInPlace(ctx context.Context, cfg *Config) error {
 				return err
 			}
 			if isAccountApplicable(platform) {
-				validAccounts[strconv.FormatInt(id, 10)] = true
+				validUngrouped[strconv.FormatInt(id, 10)] = true
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -480,51 +721,37 @@ func (s *Service) pruneConfigInPlace(ctx context.Context, cfg *Config) error {
 			return err
 		}
 		_ = rows.Close()
-		cfg.Accounts = validAccounts
+		cfg.UngroupedAccounts = validUngrouped
 	}
 	return nil
 }
 
-// maybePrunePersistedStaleIDs 在管理端读取发现存量配置含有已删除/平台已变更的孤儿 ID 时做一次静默 CAS 回收。
-func (s *Service) maybePrunePersistedStaleIDs(ctx context.Context, cfg Config, ver int64, validGroupIDs, validAccountIDs map[string]bool) (Config, int64) {
-	if s == nil || s.db == nil || ver <= 0 {
-		return cfg, ver
+func configMapsEqual(a, b Config) bool {
+	if len(a.Groups) != len(b.Groups) || len(a.UngroupedAccounts) != len(b.UngroupedAccounts) || len(a.GroupAccounts) != len(b.GroupAccounts) {
+		return false
 	}
-	dirty := false
-	for k, v := range cfg.Groups {
-		if !v || !validGroupIDs[k] {
-			dirty = true
-			break
+	for k, v := range a.Groups {
+		if b.Groups[k] != v {
+			return false
 		}
 	}
-	if !dirty {
-		for k, v := range cfg.Accounts {
-			if !v || !validAccountIDs[k] {
-				dirty = true
-				break
+	for k, v := range a.UngroupedAccounts {
+		if b.UngroupedAccounts[k] != v {
+			return false
+		}
+	}
+	for gk, innerA := range a.GroupAccounts {
+		innerB := b.GroupAccounts[gk]
+		if len(innerA) != len(innerB) {
+			return false
+		}
+		for ak, v := range innerA {
+			if innerB[ak] != v {
+				return false
 			}
 		}
 	}
-	if !dirty {
-		return cfg, ver
-	}
-	next := cloneConfig(cfg)
-	next.Groups = make(map[string]bool, len(validGroupIDs))
-	for k := range cfg.Groups {
-		if validGroupIDs[k] {
-			next.Groups[k] = true
-		}
-	}
-	next.Accounts = make(map[string]bool, len(validAccountIDs))
-	for k := range cfg.Accounts {
-		if validAccountIDs[k] {
-			next.Accounts[k] = true
-		}
-	}
-	if newVer, err := s.cfg.Save(ctx, next, ver); err == nil {
-		return next, newVer
-	}
-	return next, ver
+	return true
 }
 
 func normalizePositiveIDs(raw []int64, invalidErr error) ([]int64, error) {
@@ -564,7 +791,6 @@ func enabledIDsFromMap(m map[string]bool) []int64 {
 	return out
 }
 
-// enqueueAccountChanged 仅用于一次性清理旧版 accounts.extra["first_frame_filter"] 后通知刷新调度快照。
 func (s *Service) enqueueAccountChanged(ctx context.Context, accountID int64) error {
 	h := sha256.New()
 	_, _ = h.Write([]byte(service.SchedulerOutboxEventAccountChanged))
@@ -581,7 +807,7 @@ func (s *Service) enqueueAccountChanged(ctx context.Context, accountID int64) er
 	return err
 }
 
-// PlatformSummary 平台统计摘要（按 domain.Platforms 固定展示优先级返回全量平台 + composite，由 Applicable 标识是否支持首帧过滤）。
+// PlatformSummary 平台统计摘要（按 domain.Platforms 固定展示优先级返回全量平台 + composite）。
 type PlatformSummary struct {
 	Platform            string `json:"platform"`
 	DisplayName         string `json:"display_name"`
@@ -593,7 +819,7 @@ type PlatformSummary struct {
 	GroupEnabledCount   int    `json:"group_enabled_count"`
 	AccountCount        int    `json:"account_count"`
 	ActiveAccountCount  int    `json:"active_account_count"`
-	AccountEnabledCount int    `json:"account_enabled_count"`
+	AccountEnabledCount int    `json:"account_enabled_count"` // 至少在一个分组（或未分组）下开启了首帧过滤的去重账号数
 }
 
 // SettingsOverview 管理端总开关与适用平台概览。
@@ -603,11 +829,11 @@ type SettingsOverview struct {
 	Platforms []PlatformSummary `json:"platforms"`
 }
 
-// GroupQuery 分组 Tab 查询条件（platform 必填）。
+// GroupQuery 分组 Tab 查询条件。
 type GroupQuery struct {
 	Platform string
 	Status   string // "" | "active" | "inactive"
-	Override string // "" | "on" | "off"（兼容 "overridden" -> "on", "inherit" -> "off"）
+	Override string // "" | "on" | "off"
 	Search   string
 	Page     int
 	PageSize int
@@ -620,12 +846,12 @@ type GroupRow struct {
 	Platform            string `json:"platform"`
 	Applicable          bool   `json:"applicable"`
 	Status              string `json:"status"`
-	AccountCount        int    `json:"account_count"`         // 适用分组下仅统计适用平台主账号数（消除 composite / 混绑下非适用平台干扰）
-	EnabledAccountCount int    `json:"enabled_account_count"` // 组内已开启过滤的适用主账号数
-	Enabled             bool   `json:"enabled"`               // 本分组过滤开关（默认 false）
-	Effective           bool   `json:"effective"`             // 当前是否已有可触发过滤的账号（总开关 && 本分组开 && 组内已开启账号 > 0）
-	EffectiveMode       string `json:"effective_mode"`        // on | partial | pending_account | off
-	EffectiveSource     string `json:"effective_source"`      // global_off | group_off | need_account_on | partial_accounts | both_on | not_applicable
+	AccountCount        int    `json:"account_count"`
+	EnabledAccountCount int    `json:"enabled_account_count"` // 仅统计“在当前分组下”开启了首帧过滤的适用账号数
+	Enabled             bool   `json:"enabled"`
+	Effective           bool   `json:"effective"`
+	EffectiveMode       string `json:"effective_mode"`   // on | partial | pending_account | off
+	EffectiveSource     string `json:"effective_source"` // global_off | group_off | need_account_on | partial_accounts | both_on | not_applicable
 }
 
 // GroupListView 分组 Tab 分页返回。
@@ -640,28 +866,29 @@ type GroupListView struct {
 	PageSize   int        `json:"page_size"`
 }
 
-// AccountGroupBrief 账号所属的有效（未软删除）分组摘要。
+// AccountGroupBrief 账号所属的有效（未软删除）分组摘要及该账号在各分组下的独立状态。
 type AccountGroupBrief struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	Platform  string `json:"platform"`
-	Status    string `json:"status"`
-	Enabled   bool   `json:"enabled"`   // 该分组开关是否已开启
-	Effective bool   `json:"effective"` // 该账号走此分组流量时是否最终执行过滤（总开关 && 分组开 && 账号开）
+	ID             int64  `json:"id"`
+	Name           string `json:"name"`
+	Platform       string `json:"platform"`
+	Status         string `json:"status"`
+	Enabled        bool   `json:"enabled"`         // 该分组自身的分组开关是否已开启
+	AccountEnabled bool   `json:"account_enabled"` // 此账号在该分组下是否已开启
+	Effective      bool   `json:"effective"`       // 此账号走该分组流量时是否最终执行过滤（总开关 && 分组开 && 该组下账号开）
 }
 
-// AccountQuery 账号 Tab 查询条件（platform 必填）。
+// AccountQuery 账号 Tab 查询条件（platform 必填；group 为空时自动选中当前平台首个分组或 ungrouped）。
 type AccountQuery struct {
 	Platform string
-	Group    string // ""(全部) | "ungrouped"(未分组) | "<group_id>"
-	Status   string // "" | "active"(正常可调度) | "unschedulable"(未启用调度) | "throttled"(限流/临时不可调度) | "error" | "inactive"(停用/已过期)
-	Override string // "" | "on" | "off"（兼容 "overridden" -> "on", "inherit" -> "off"）
+	Group    string // ""(自动选默认分组) | "ungrouped"(未分组) | "<group_id>"
+	Status   string
+	Override string // "" | "on" | "off"（按当前所选分组作用域过滤开关状态）
 	Search   string
 	Page     int
 	PageSize int
 }
 
-// AccountRow 账号开关行。
+// AccountRow 账号在当前所选分组作用域下的开关行。
 type AccountRow struct {
 	ID              int64               `json:"id"`
 	Name            string              `json:"name"`
@@ -670,49 +897,51 @@ type AccountRow struct {
 	Type            string              `json:"type"`
 	Status          string              `json:"status"`
 	Schedulable     bool                `json:"schedulable"`
-	RuntimeStatus   string              `json:"runtime_status"` // active | unschedulable | temp_unschedulable | rate_limited | error | expired | inactive
+	RuntimeStatus   string              `json:"runtime_status"`
 	Groups          []AccountGroupBrief `json:"groups"`
-	Enabled         bool                `json:"enabled"`          // 本账号过滤开关（默认 false）
-	Effective       bool                `json:"effective"`        // 最终是否过滤
-	EffectiveMode   string              `json:"effective_mode"`   // on | partial | off
-	EffectiveSource string              `json:"effective_source"` // global_off | account_off | need_group_on | partial_groups | both_on | ungrouped_account_on | not_applicable
+	Enabled         bool                `json:"enabled"`          // 当前所选分组（或未分组）作用域下，此账号开关是否开启
+	Effective       bool                `json:"effective"`        // 当前所选分组（或未分组）流量命中此账号时，最终是否过滤
+	EffectiveMode   string              `json:"effective_mode"`   // on | off
+	EffectiveSource string              `json:"effective_source"` // global_off | account_off | need_group_on | both_on | ungrouped_account_on | not_applicable
 }
 
-// PlatformGroupOption 账号 Tab 所属分组筛选器候选项。
+// PlatformGroupOption 账号 Tab 所属分组必选下拉框候选项。
 type PlatformGroupOption struct {
 	ID           int64  `json:"id"`
 	Name         string `json:"name"`
 	Platform     string `json:"platform"`
 	Status       string `json:"status"`
+	Enabled      bool   `json:"enabled"` // 该分组开关是否已开启
 	AccountCount int    `json:"account_count"`
 }
 
 // AccountListView 账号 Tab 分页返回。
 type AccountListView struct {
-	Config         Config                `json:"config"`
-	Version        int64                 `json:"version"`
-	Platform       string                `json:"platform"`
-	Applicable     bool                  `json:"applicable"`
-	PlatformGroups []PlatformGroupOption `json:"platform_groups"`
-	Items          []AccountRow          `json:"items"`
-	Total          int                   `json:"total"`
-	Page           int                   `json:"page"`
-	PageSize       int                   `json:"page_size"`
+	Config                Config                `json:"config"`
+	Version               int64                 `json:"version"`
+	Platform              string                `json:"platform"`
+	Applicable            bool                  `json:"applicable"`
+	SelectedGroup         string                `json:"selected_group"`          // 实际生效的分组作用域："<group_id>" 或 "ungrouped"
+	SelectedGroupName     string                `json:"selected_group_name"`     // 当前所选分组名称
+	SelectedGroupEnabled  bool                  `json:"selected_group_enabled"`  // 当前所选分组的分组级开关是否已开启（ungrouped 恒为 true）
+	UngroupedAccountCount int                   `json:"ungrouped_account_count"` // 当前平台未绑定任何有效分组的账号数
+	PlatformGroups        []PlatformGroupOption `json:"platform_groups"`
+	Items                 []AccountRow          `json:"items"`
+	Total                 int                   `json:"total"`
+	Page                  int                   `json:"page"`
+	PageSize              int                   `json:"page_size"`
 }
 
-// isGroupApplicable 判断分组是否支持首帧过滤（Anthropic、OpenAI 网关族平台及可路由至它们的 composite 组合分组）。
 func isGroupApplicable(platform string) bool {
 	p := strings.TrimSpace(platform)
 	return isAccountApplicable(p) || p == domain.PlatformComposite
 }
 
-// isAccountApplicable 判断账号平台是否支持首帧过滤（Anthropic /v1/messages 网关与 OpenAI 多协议网关）。
 func isAccountApplicable(platform string) bool {
 	p := strings.TrimSpace(platform)
 	return domain.UsesOpenAIGateway(p) || p == domain.PlatformAnthropic
 }
 
-// applicableAccountPlatforms 动态收集当前支持首帧过滤的全量具体账号平台。
 func applicableAccountPlatforms() []string {
 	specs := domain.Platforms()
 	out := make([]string, 0, len(specs))
@@ -724,12 +953,23 @@ func applicableAccountPlatforms() []string {
 	return out
 }
 
-// Overview 读取全局总开关配置与全量平台列表统计（同时静默清理已软删除或已切换至不适用平台的孤儿 ID）。
+// Overview 读取全局总开关配置与全量平台列表统计（同时静默清理孤儿与解绑记录）。
 func (s *Service) Overview(ctx context.Context) (SettingsOverview, error) {
 	cfg, ver, err := s.Config(ctx)
 	if err != nil {
 		return SettingsOverview{}, err
 	}
+
+	cleaned := cloneConfig(cfg)
+	if err := s.pruneConfigInPlace(ctx, &cleaned); err != nil {
+		return SettingsOverview{}, err
+	}
+	if ver > 0 && !configMapsEqual(cfg, cleaned) {
+		if newVer, sErr := s.cfg.Save(ctx, cleaned, ver); sErr == nil {
+			ver = newVer
+		}
+	}
+	cfg = cleaned
 
 	allSpecs := domain.Platforms()
 	platforms := make([]PlatformSummary, 0, len(allSpecs)+1)
@@ -753,7 +993,6 @@ func (s *Service) Overview(ctx context.Context) (SettingsOverview, error) {
 		SupportsAccounts: false,
 	})
 
-	validEnabledGroups := make(map[string]bool, len(cfg.Groups))
 	gRows, err := s.db.QueryContext(ctx, `
 		SELECT id, COALESCE(platform, ''), COALESCE(status, 'active')
 		FROM groups
@@ -778,15 +1017,27 @@ func (s *Service) Overview(ctx context.Context) (SettingsOverview, error) {
 		}
 		if platforms[i].Applicable && GroupEnabled(cfg, id) {
 			platforms[i].GroupEnabledCount++
-			validEnabledGroups[strconv.FormatInt(id, 10)] = true
 		}
 	}
 	if err := gRows.Err(); err != nil {
 		return SettingsOverview{}, err
 	}
 
-	validEnabledAccounts := make(map[string]bool, len(cfg.Accounts))
-	enabledAccountIDs := enabledIDsFromMap(cfg.Accounts)
+	// 收集在任一分组（或未分组）下开启了首帧过滤的去重账号 ID 集合，用于统计各平台已开启账号数。
+	distinctEnabledAccountSet := make(map[int64]struct{})
+	for _, inner := range cfg.GroupAccounts {
+		for _, aid := range enabledIDsFromMap(inner) {
+			distinctEnabledAccountSet[aid] = struct{}{}
+		}
+	}
+	for _, aid := range enabledIDsFromMap(cfg.UngroupedAccounts) {
+		distinctEnabledAccountSet[aid] = struct{}{}
+	}
+	distinctEnabledAccountIDs := make([]int64, 0, len(distinctEnabledAccountSet))
+	for aid := range distinctEnabledAccountSet {
+		distinctEnabledAccountIDs = append(distinctEnabledAccountIDs, aid)
+	}
+
 	aRows, err := s.db.QueryContext(ctx, `
 		SELECT COALESCE(platform, ''),
 			COUNT(*),
@@ -794,7 +1045,7 @@ func (s *Service) Overview(ctx context.Context) (SettingsOverview, error) {
 			COUNT(*) FILTER (WHERE id = ANY($1))
 		FROM accounts
 		WHERE deleted_at IS NULL AND parent_account_id IS NULL
-		GROUP BY 1`, pq.Array(enabledAccountIDs))
+		GROUP BY 1`, pq.Array(distinctEnabledAccountIDs))
 	if err != nil {
 		return SettingsOverview{}, err
 	}
@@ -819,32 +1070,6 @@ func (s *Service) Overview(ctx context.Context) (SettingsOverview, error) {
 		return SettingsOverview{}, err
 	}
 
-	if len(enabledAccountIDs) > 0 {
-		vRows, err := s.db.QueryContext(ctx, `
-			SELECT id, COALESCE(platform, '')
-			FROM accounts
-			WHERE id = ANY($1) AND deleted_at IS NULL AND parent_account_id IS NULL`, pq.Array(enabledAccountIDs))
-		if err != nil {
-			return SettingsOverview{}, err
-		}
-		defer vRows.Close()
-		for vRows.Next() {
-			var id int64
-			var p string
-			if err := vRows.Scan(&id, &p); err != nil {
-				return SettingsOverview{}, err
-			}
-			if isAccountApplicable(p) {
-				validEnabledAccounts[strconv.FormatInt(id, 10)] = true
-			}
-		}
-		if err := vRows.Err(); err != nil {
-			return SettingsOverview{}, err
-		}
-	}
-
-	cfg, ver = s.maybePrunePersistedStaleIDs(ctx, cfg, ver, validEnabledGroups, validEnabledAccounts)
-
 	return SettingsOverview{
 		Config:    cfg,
 		Version:   ver,
@@ -852,7 +1077,7 @@ func (s *Service) Overview(ctx context.Context) (SettingsOverview, error) {
 	}, nil
 }
 
-// ListGroups 按平台分页查询分组开关列表（允许查询暂不适用平台以便只读展示，写操作仍在 SetGroupsOverrideBatch 拦截）。
+// ListGroups 按平台分页查询分组开关列表（组内已开启账号数严格按 cfg.GroupAccounts[g.id] 隔离统计）。
 func (s *Service) ListGroups(ctx context.Context, q GroupQuery) (GroupListView, error) {
 	platform := strings.TrimSpace(q.Platform)
 	if platform == "" {
@@ -904,33 +1129,24 @@ func (s *Service) ListGroups(ctx context.Context, q GroupQuery) (GroupListView, 
 		return GroupListView{}, err
 	}
 
-	onAccountIDs := enabledIDsFromMap(cfg.Accounts)
-	var accountCountSQL string
+	var accountSubSQL string
 	if applicable {
 		appPlatformsPH := addArg(pq.Array(applicableAccountPlatforms()))
-		onAccountsPH := addArg(pq.Array(onAccountIDs))
-		accountCountSQL = fmt.Sprintf(`
+		accountSubSQL = fmt.Sprintf(`
 			COALESCE((
-				SELECT COUNT(*)
+				SELECT array_agg(a.id)
 				FROM account_groups ag
 				JOIN accounts a ON a.id = ag.account_id AND a.deleted_at IS NULL AND a.parent_account_id IS NULL
 				WHERE ag.group_id = g.id AND a.platform = ANY(%s)
-			), 0) AS account_count,
-			COALESCE((
-				SELECT COUNT(*)
-				FROM account_groups ag
-				JOIN accounts a ON a.id = ag.account_id AND a.deleted_at IS NULL AND a.parent_account_id IS NULL
-				WHERE ag.group_id = g.id AND a.platform = ANY(%s) AND a.id = ANY(%s)
-			), 0) AS enabled_account_count`, appPlatformsPH, appPlatformsPH, onAccountsPH)
+			), '{}'::bigint[])`, appPlatformsPH)
 	} else {
-		accountCountSQL = `
+		accountSubSQL = `
 			COALESCE((
-				SELECT COUNT(*)
+				SELECT array_agg(a.id)
 				FROM account_groups ag
 				JOIN accounts a ON a.id = ag.account_id AND a.deleted_at IS NULL AND a.parent_account_id IS NULL
 				WHERE ag.group_id = g.id
-			), 0) AS account_count,
-			0 AS enabled_account_count`
+			), '{}'::bigint[])`
 	}
 
 	limitPH := addArg(pageSize)
@@ -938,11 +1154,11 @@ func (s *Service) ListGroups(ctx context.Context, q GroupQuery) (GroupListView, 
 
 	sqlQuery := fmt.Sprintf(`
 		SELECT g.id, g.name, COALESCE(g.platform, ''), COALESCE(g.status, 'active'),
-			%s
+			%s AS account_ids
 		FROM groups g
 		%s
 		ORDER BY CASE WHEN g.status = 'active' THEN 0 ELSE 1 END, g.name ASC, g.id ASC
-		LIMIT %s OFFSET %s`, accountCountSQL, where, limitPH, offsetPH)
+		LIMIT %s OFFSET %s`, accountSubSQL, where, limitPH, offsetPH)
 
 	rows, err := s.db.QueryContext(ctx, sqlQuery, args...)
 	if err != nil {
@@ -953,9 +1169,11 @@ func (s *Service) ListGroups(ctx context.Context, q GroupQuery) (GroupListView, 
 	items := make([]GroupRow, 0, pageSize)
 	for rows.Next() {
 		var r GroupRow
-		if err := rows.Scan(&r.ID, &r.Name, &r.Platform, &r.Status, &r.AccountCount, &r.EnabledAccountCount); err != nil {
+		var accountIDs pq.Int64Array
+		if err := rows.Scan(&r.ID, &r.Name, &r.Platform, &r.Status, &accountIDs); err != nil {
 			return GroupListView{}, err
 		}
+		r.AccountCount = len(accountIDs)
 		r.Applicable = applicable
 		if !applicable {
 			r.Enabled = false
@@ -965,6 +1183,11 @@ func (s *Service) ListGroups(ctx context.Context, q GroupQuery) (GroupListView, 
 			r.EffectiveSource = "not_applicable"
 			items = append(items, r)
 			continue
+		}
+		for _, aid := range accountIDs {
+			if GroupAccountEnabled(cfg, r.ID, aid, 0) {
+				r.EnabledAccountCount++
+			}
 		}
 		r.Enabled = GroupEnabled(cfg, r.ID)
 		r.Effective, r.EffectiveMode, r.EffectiveSource = evaluateGroupEffective(cfg, r.Enabled, r.AccountCount, r.EnabledAccountCount)
@@ -999,8 +1222,6 @@ func emptyGroupListView(cfg Config, ver int64, platform string, applicable bool,
 	}
 }
 
-// evaluateGroupEffective 计算分组在 AND 门禁规则下的生效态：
-// 必须总开关开启 && 本分组开启 && 组内至少有 1 个适用账号也已开启，该分组才会实际产生首帧过滤。
 func evaluateGroupEffective(cfg Config, groupEnabled bool, accountCount, enabledAccountCount int) (bool, string, string) {
 	if !cfg.Enabled {
 		return false, "off", "global_off"
@@ -1017,7 +1238,7 @@ func evaluateGroupEffective(cfg Config, groupEnabled bool, accountCount, enabled
 	return true, "on", "both_on"
 }
 
-// ListAccounts 按平台与分组分页查询账号开关列表（允许查询暂不适用平台以便只读展示，写操作仍在 SetAccountsOverrideBatch 拦截）。
+// ListAccounts 按「平台 + 必选分组（或未分组）」分页查询账号在该分组下的独立开关列表。
 func (s *Service) ListAccounts(ctx context.Context, q AccountQuery) (AccountListView, error) {
 	platform := strings.TrimSpace(q.Platform)
 	if platform == "" {
@@ -1033,25 +1254,43 @@ func (s *Service) ListAccounts(ctx context.Context, q AccountQuery) (AccountList
 	}
 	page, pageSize := normalizePagination(q.Page, q.PageSize)
 
-	platformGroups, err := s.listPlatformGroupOptions(ctx, platform)
+	platformGroups, ungroupedCount, err := s.listPlatformGroupOptions(ctx, cfg, platform)
 	if err != nil {
 		return AccountListView{}, err
 	}
 
-	onAccountIDs := enabledIDsFromMap(cfg.Accounts)
+	// 解析当前必选分组作用域：未传或所传分组不属于当前平台候选项时，自动回落到首个分组（无分组时回落 ungrouped）。
+	selectedGroup, scopeGroupID, selectedGroupName, selectedGroupEnabled, err := resolveAccountGroupScope(
+		cfg, applicable, q.Group, platformGroups,
+	)
+	if err != nil {
+		return AccountListView{}, err
+	}
+
+	var scopedEnabledAccountIDs []int64
+	if scopeGroupID == 0 {
+		scopedEnabledAccountIDs = enabledIDsFromMap(cfg.UngroupedAccounts)
+	} else {
+		scopedEnabledAccountIDs = enabledIDsFromMap(cfg.GroupAccounts[strconv.FormatInt(scopeGroupID, 10)])
+	}
+
 	switch strings.TrimSpace(q.Override) {
 	case "on", "overridden":
-		if !applicable || len(onAccountIDs) == 0 {
+		if !applicable || len(scopedEnabledAccountIDs) == 0 {
 			return AccountListView{
-				Config:         cfg,
-				Version:        ver,
-				Platform:       platform,
-				Applicable:     applicable,
-				PlatformGroups: platformGroups,
-				Items:          []AccountRow{},
-				Total:          0,
-				Page:           page,
-				PageSize:       pageSize,
+				Config:                cfg,
+				Version:               ver,
+				Platform:              platform,
+				Applicable:            applicable,
+				SelectedGroup:         selectedGroup,
+				SelectedGroupName:     selectedGroupName,
+				SelectedGroupEnabled:  selectedGroupEnabled,
+				UngroupedAccountCount: ungroupedCount,
+				PlatformGroups:        platformGroups,
+				Items:                 []AccountRow{},
+				Total:                 0,
+				Page:                  page,
+				PageSize:              pageSize,
 			}, nil
 		}
 	}
@@ -1067,24 +1306,17 @@ func (s *Service) ListAccounts(ctx context.Context, q AccountQuery) (AccountList
 		return "$" + strconv.Itoa(len(args))
 	}
 
-	var filterGroupID int64
-	groupParam := strings.TrimSpace(q.Group)
-	if groupParam == "ungrouped" {
+	if scopeGroupID == 0 {
 		conds = append(conds, `NOT EXISTS (
 			SELECT 1 FROM account_groups ag
 			JOIN groups g ON g.id = ag.group_id AND g.deleted_at IS NULL
 			WHERE ag.account_id = a.id
 		)`)
-	} else if groupParam != "" {
-		gid, err := strconv.ParseInt(groupParam, 10, 64)
-		if err != nil || gid <= 0 {
-			return AccountListView{}, errInvalidGroupID
-		}
-		filterGroupID = gid
+	} else {
 		conds = append(conds, `EXISTS (
 			SELECT 1 FROM account_groups ag
 			JOIN groups g ON g.id = ag.group_id AND g.deleted_at IS NULL
-			WHERE ag.account_id = a.id AND ag.group_id = `+addArg(gid)+`
+			WHERE ag.account_id = a.id AND ag.group_id = `+addArg(scopeGroupID)+`
 		)`)
 	}
 
@@ -1116,10 +1348,10 @@ func (s *Service) ListAccounts(ctx context.Context, q AccountQuery) (AccountList
 
 	switch strings.TrimSpace(q.Override) {
 	case "on", "overridden":
-		conds = append(conds, `a.id = ANY(`+addArg(pq.Array(onAccountIDs))+`)`)
+		conds = append(conds, `a.id = ANY(`+addArg(pq.Array(scopedEnabledAccountIDs))+`)`)
 	case "off", "inherit":
-		if applicable && len(onAccountIDs) > 0 {
-			conds = append(conds, `NOT (a.id = ANY(`+addArg(pq.Array(onAccountIDs))+`))`)
+		if applicable && len(scopedEnabledAccountIDs) > 0 {
+			conds = append(conds, `NOT (a.id = ANY(`+addArg(pq.Array(scopedEnabledAccountIDs))+`))`)
 		}
 	}
 
@@ -1136,7 +1368,6 @@ func (s *Service) ListAccounts(ctx context.Context, q AccountQuery) (AccountList
 	limitPH := addArg(pageSize)
 	offsetPH := addArg((page - 1) * pageSize)
 
-	// 严格 JOIN groups g AND g.deleted_at IS NULL，彻底剔除已软删除幽灵分组 ID。
 	sqlQuery := fmt.Sprintf(`
 		SELECT a.id, a.name, COALESCE(a.platform, ''), COALESCE(a.type, ''), COALESCE(a.status, 'active'),
 			a.schedulable, a.expires_at, a.auto_pause_on_expired,
@@ -1203,14 +1434,17 @@ func (s *Service) ListAccounts(ctx context.Context, q AccountQuery) (AccountList
 			items = append(items, r)
 			continue
 		}
-		r.Enabled = AccountEnabled(cfg, r.ID, 0)
 		for i := range r.Groups {
 			if isGroupApplicable(r.Groups[i].Platform) {
 				r.Groups[i].Enabled = GroupEnabled(cfg, r.Groups[i].ID)
-				r.Groups[i].Effective = cfg.Enabled && r.Enabled && r.Groups[i].Enabled
+				r.Groups[i].AccountEnabled = GroupAccountEnabled(cfg, r.Groups[i].ID, r.ID, 0)
+				r.Groups[i].Effective = cfg.Enabled && r.Groups[i].Enabled && r.Groups[i].AccountEnabled
 			}
 		}
-		r.Effective, r.EffectiveMode, r.EffectiveSource = evaluateAccountEffective(cfg, r.Enabled, r.Groups, filterGroupID)
+		r.Enabled = GroupAccountEnabled(cfg, scopeGroupID, r.ID, 0)
+		r.Effective, r.EffectiveMode, r.EffectiveSource = evaluateScopedAccountEffective(
+			cfg, r.Enabled, scopeGroupID, selectedGroupEnabled,
+		)
 		items = append(items, r)
 	}
 	if err := rows.Err(); err != nil {
@@ -1218,20 +1452,53 @@ func (s *Service) ListAccounts(ctx context.Context, q AccountQuery) (AccountList
 	}
 
 	return AccountListView{
-		Config:         cfg,
-		Version:        ver,
-		Platform:       platform,
-		Applicable:     applicable,
-		PlatformGroups: platformGroups,
-		Items:          items,
-		Total:          total,
-		Page:           page,
-		PageSize:       pageSize,
+		Config:                cfg,
+		Version:               ver,
+		Platform:              platform,
+		Applicable:            applicable,
+		SelectedGroup:         selectedGroup,
+		SelectedGroupName:     selectedGroupName,
+		SelectedGroupEnabled:  selectedGroupEnabled,
+		UngroupedAccountCount: ungroupedCount,
+		PlatformGroups:        platformGroups,
+		Items:                 items,
+		Total:                 total,
+		Page:                  page,
+		PageSize:              pageSize,
 	}, nil
 }
 
-// listPlatformGroupOptions 返回当前平台账号可挂载的分组列表（含该平台分组及关联了该平台账号的 composite 组合分组）。
-func (s *Service) listPlatformGroupOptions(ctx context.Context, platform string) ([]PlatformGroupOption, error) {
+func resolveAccountGroupScope(
+	cfg Config,
+	applicable bool,
+	rawGroup string,
+	platformGroups []PlatformGroupOption,
+) (selected string, scopeGroupID int64, groupName string, groupEnabled bool, err error) {
+	g := strings.TrimSpace(rawGroup)
+	if g == UngroupedScopeKey {
+		return UngroupedScopeKey, 0, "未分组账号", true, nil
+	}
+	if g != "" {
+		gid, parseErr := strconv.ParseInt(g, 10, 64)
+		if parseErr != nil || gid <= 0 {
+			return "", 0, "", false, errInvalidGroupID
+		}
+		for _, opt := range platformGroups {
+			if opt.ID == gid {
+				return strconv.FormatInt(gid, 10), gid, opt.Name, opt.Enabled, nil
+			}
+		}
+		// 若显式传入了一个合法正整数分组 ID（例如刚新建或无账号的空组合分组），按该 ID 作用域查询
+		return strconv.FormatInt(gid, 10), gid, "", applicable && GroupEnabled(cfg, gid), nil
+	}
+	if len(platformGroups) > 0 {
+		first := platformGroups[0]
+		return strconv.FormatInt(first.ID, 10), first.ID, first.Name, first.Enabled, nil
+	}
+	return UngroupedScopeKey, 0, "未分组账号", true, nil
+}
+
+func (s *Service) listPlatformGroupOptions(ctx context.Context, cfg Config, platform string) ([]PlatformGroupOption, int, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT g.id, g.name, COALESCE(g.platform, ''), COALESCE(g.status, 'active'),
 			COUNT(a.id) AS account_count
@@ -1248,18 +1515,40 @@ func (s *Service) listPlatformGroupOptions(ctx context.Context, platform string)
 		ORDER BY CASE WHEN g.status = 'active' THEN 0 ELSE 1 END, g.name ASC, g.id ASC`,
 		platform, domain.PlatformComposite)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	out := []PlatformGroupOption{}
 	for rows.Next() {
 		var item PlatformGroupOption
 		if err := rows.Scan(&item.ID, &item.Name, &item.Platform, &item.Status, &item.AccountCount); err != nil {
-			return nil, err
+			return nil, 0, err
+		}
+		if isGroupApplicable(item.Platform) {
+			item.Enabled = GroupEnabled(cfg, item.ID)
 		}
 		out = append(out, item)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+
+	var ungroupedCount int
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM accounts a
+		WHERE a.deleted_at IS NULL
+		  AND a.parent_account_id IS NULL
+		  AND a.platform = $1
+		  AND NOT EXISTS (
+			SELECT 1 FROM account_groups ag
+			JOIN groups g ON g.id = ag.group_id AND g.deleted_at IS NULL
+			WHERE ag.account_id = a.id
+		  )`, platform).Scan(&ungroupedCount); err != nil {
+		return nil, 0, err
+	}
+
+	return out, ungroupedCount, nil
 }
 
 func nullTimePtr(nt sql.NullTime) *time.Time {
@@ -1301,45 +1590,21 @@ func resolveAccountRuntimeStatus(
 	}
 }
 
-// evaluateAccountEffective 计算账号在当前视图（指定分组或跨分组）下的 AND 生效结果、模式与来源。
-func evaluateAccountEffective(cfg Config, accountEnabled bool, groups []AccountGroupBrief, filterGroupID int64) (bool, string, string) {
+// evaluateScopedAccountEffective 计算账号在“当前所选分组作用域”下的唯一生效态（彻底告别跨分组混算）。
+func evaluateScopedAccountEffective(cfg Config, scopedAccountEnabled bool, scopeGroupID int64, scopeGroupEnabled bool) (bool, string, string) {
 	if !cfg.Enabled {
 		return false, "off", "global_off"
 	}
-	if !accountEnabled {
+	if !scopedAccountEnabled {
 		return false, "off", "account_off"
 	}
-	if filterGroupID > 0 {
-		for _, g := range groups {
-			if g.ID == filterGroupID {
-				if isGroupApplicable(g.Platform) && GroupEnabled(cfg, g.ID) {
-					return true, "on", "both_on"
-				}
-				return false, "off", "need_group_on"
-			}
-		}
-		if GroupEnabled(cfg, filterGroupID) {
-			return true, "on", "both_on"
-		}
-		return false, "off", "need_group_on"
-	}
-	if len(groups) == 0 {
+	if scopeGroupID == 0 {
 		return true, "on", "ungrouped_account_on"
 	}
-	onCount := 0
-	for _, g := range groups {
-		if isGroupApplicable(g.Platform) && GroupEnabled(cfg, g.ID) {
-			onCount++
-		}
-	}
-	switch {
-	case onCount == 0:
+	if !scopeGroupEnabled {
 		return false, "off", "need_group_on"
-	case onCount == len(groups):
-		return true, "on", "both_on"
-	default:
-		return true, "partial", "partial_groups"
 	}
+	return true, "on", "both_on"
 }
 
 func normalizePagination(page, pageSize int) (int, int) {
@@ -1357,6 +1622,9 @@ func normalizePagination(page, pageSize int) (int, int) {
 var (
 	errInvalidGroupID        = errors.New("无效的分组")
 	errInvalidAccountID      = errors.New("无效的账号")
+	errGroupScopeRequired    = errors.New("请先选择所属分组")
+	errAccountNotInGroup     = errors.New("该账号不属于所选分组")
+	errAccountHasGroups      = errors.New("该账号已绑定分组，请在对应分组下配置")
 	errGroupNotFound         = errors.New("分组不存在")
 	errAccountNotFound       = errors.New("账号不存在")
 	errPlatformRequired      = errors.New("请先选择要查询的平台")

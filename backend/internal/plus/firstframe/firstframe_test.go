@@ -18,18 +18,21 @@ import (
 
 func TestEffectivePrecedence(t *testing.T) {
 	off := Config{
-		Enabled:  false,
-		Groups:   map[string]bool{"1": true},
-		Accounts: map[string]bool{"10": true},
+		Enabled:           false,
+		Groups:            map[string]bool{"2": true},
+		GroupAccounts:     map[string]map[string]bool{"2": {"10": true}},
+		UngroupedAccounts: map[string]bool{"10": true},
 	}
-	if Effective(off, 1, 10, 0) {
+	if Effective(off, 2, 10, 0) || Effective(off, 0, 10, 0) {
 		t.Fatal("全局总开关关闭时必须一律关闭")
 	}
 
+	// 分组 2 与分组 5 均开启，但账号 10 仅在分组 2 下开启、在共用分组 5 下未开启（彻底跨组隔离）
 	on := Config{
-		Enabled:  true,
-		Groups:   map[string]bool{"2": true},
-		Accounts: map[string]bool{"10": true},
+		Enabled:           true,
+		Groups:            map[string]bool{"2": true, "5": true},
+		GroupAccounts:     map[string]map[string]bool{"2": {"10": true}, "1": {"10": true}},
+		UngroupedAccounts: map[string]bool{"30": true},
 	}
 	cases := []struct {
 		name      string
@@ -39,13 +42,14 @@ func TestEffectivePrecedence(t *testing.T) {
 		want      bool
 	}{
 		{"新建/未配置分组与账号默认均关闭", 3, 20, 0, false},
-		{"总开关开 + 分组已开 + 新加入/未开启账号 → 默认关闭", 2, 20, 0, false},
-		{"总开关开 + 未开启分组 + 已开启账号 → 关闭（AND 门禁）", 1, 10, 0, false},
-		{"总开关开 + 分组已开 + 账号已开 → 开启过滤", 2, 10, 0, true},
-		{"无分组请求 + 未开启账号 → 默认关闭", 0, 20, 0, false},
-		{"无分组请求 + 已开启账号 → 开启过滤", 0, 10, 0, true},
-		{"Spark 影子子账号实时跟随已开启母账号", 2, 999, 10, true},
-		{"Spark 影子子账号实时跟随未开启母账号", 2, 999, 20, false},
+		{"分组 2 已开 + 组内未开启的新账号 20 → 默认关闭", 2, 20, 0, false},
+		{"分组 1 未开 + 分组 1 内账号 10 已开 → 关闭（AND 门禁）", 1, 10, 0, false},
+		{"分组 2 已开 + 分组 2 内账号 10 已开 → 开启过滤", 2, 10, 0, true},
+		{"多分组共用隔离：分组 5 虽已开启，但共用账号 10 未在分组 5 下开启 → 必须关闭", 5, 10, 0, false},
+		{"分组内已开启账号 10 在无分组请求下未开启 UngroupedAccounts → 关闭", 0, 10, 0, false},
+		{"无分组请求 + UngroupedAccounts 已开启账号 30 → 开启过滤", 0, 30, 0, true},
+		{"Spark 影子子账号在分组 2 下实时跟随母账号 10 → 开启", 2, 999, 10, true},
+		{"Spark 影子子账号在共用分组 5 下实时跟随母账号 10（未在组 5 开启）→ 关闭", 5, 999, 10, false},
 	}
 	for _, tc := range cases {
 		if got := Effective(on, tc.groupID, tc.accountID, tc.parentID); got != tc.want {
@@ -53,19 +57,25 @@ func TestEffectivePrecedence(t *testing.T) {
 		}
 	}
 
-	// Validate 应自动剔除 false 冗余项并校验正整数 ID
+	// Validate 应自动剔除 false 冗余项与空子表，并校验正整数 ID
 	cfg := Config{
-		Enabled:  true,
-		Groups:   map[string]bool{" 10 ": true, "11": false},
-		Accounts: map[string]bool{" 20 ": true, "21": false},
+		Enabled: true,
+		Groups:  map[string]bool{" 10 ": true, "11": false},
+		GroupAccounts: map[string]map[string]bool{
+			" 10 ": {" 20 ": true, "21": false},
+			"12":   {"22": false},
+		},
+		UngroupedAccounts: map[string]bool{" 30 ": true, "31": false},
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate unexpected err: %v", err)
 	}
-	if len(cfg.Groups) != 1 || !cfg.Groups["10"] || len(cfg.Accounts) != 1 || !cfg.Accounts["20"] {
-		t.Fatalf("Validate 应仅保留 true 且规整空白: groups=%+v accounts=%+v", cfg.Groups, cfg.Accounts)
+	if len(cfg.Groups) != 1 || !cfg.Groups["10"] ||
+		len(cfg.GroupAccounts) != 1 || len(cfg.GroupAccounts["10"]) != 1 || !cfg.GroupAccounts["10"]["20"] ||
+		len(cfg.UngroupedAccounts) != 1 || !cfg.UngroupedAccounts["30"] {
+		t.Fatalf("Validate 应仅保留非空 true 条目: %+v", cfg)
 	}
-	bad := Config{Accounts: map[string]bool{"0": true}}
+	bad := Config{GroupAccounts: map[string]map[string]bool{"10": {"0": true}}}
 	if err := bad.Validate(); err == nil {
 		t.Fatal("非法账号 ID 0 应校验报错")
 	}
@@ -231,21 +241,24 @@ func TestServiceFilterRuntimeGuards(t *testing.T) {
 	mock.ExpectQuery(`SELECT version, data FROM plus_settings WHERE key = \$1`).
 		WithArgs("first_frame").
 		WillReturnRows(sqlmock.NewRows([]string{"version", "data"}).
-			AddRow(int64(2), []byte(`{"enabled":true,"groups":{"10":true,"11":true,"12":true},"accounts":{"100":true,"101":true},"legacy_extra_migrated":true}`)))
+			AddRow(int64(2), []byte(`{"enabled":true,"groups":{"10":true,"11":true,"12":true,"13":true},"group_accounts":{"10":{"100":true,"101":true},"11":{"100":true},"12":{"100":true}},"legacy_extra_migrated":true,"scoped_accounts_migrated":true}`)))
 
 	svc := NewService(db)
 	filter := &serviceFilter{svc: svc}
 	ctx := context.Background()
 
-	// 1. 适用分组（OpenAI / Composite）+ 适用账号（均已开启）→ true
+	// 1. 适用分组（OpenAI / Composite）+ 该分组下已开启账号 → true；共用账号在另一已开启分组 13 下未开启 → false
 	if !filter.Enabled(ctx, &service.Group{ID: 10, Platform: domain.PlatformOpenAI}, &service.Account{ID: 100, Platform: domain.PlatformOpenAI}) {
-		t.Fatal("总开关、分组、账号均开启且平台适用时应返回 true")
+		t.Fatal("总开关、分组 10、组 10 下账号 100 均开启时应返回 true")
 	}
 	if !filter.Enabled(ctx, &service.Group{ID: 11, Platform: domain.PlatformComposite}, &service.Account{ID: 100, Platform: domain.PlatformAnthropic}) {
-		t.Fatal("Composite 分组与 Anthropic 账号均开启时应返回 true")
+		t.Fatal("Composite 分组 11 与组 11 下账号 100 均开启时应返回 true")
+	}
+	if filter.Enabled(ctx, &service.Group{ID: 13, Platform: domain.PlatformOpenAI}, &service.Account{ID: 100, Platform: domain.PlatformOpenAI}) {
+		t.Fatal("共用账号 100 在分组 13 下未开启，必须返回 false（跨分组隔离）")
 	}
 
-	// 2. 分组平台被管理员调整为不适用平台（如 gemini），即便 plus_settings 尚未清理 ID，热路径也必须立即拦截返回 false
+	// 2. 分组平台被管理员调整为不适用平台（如 gemini），热路径必须立即拦截返回 false
 	if filter.Enabled(ctx, &service.Group{ID: 10, Platform: domain.PlatformGemini}, &service.Account{ID: 100, Platform: domain.PlatformOpenAI}) {
 		t.Fatal("分组平台变为不适用平台后热路径必须立即返回 false")
 	}
@@ -263,14 +276,13 @@ func TestServiceFilterRuntimeGuards(t *testing.T) {
 		t.Fatal("分组缺少平台标识时必须返回 false，不得退化为无分组放行")
 	}
 
-	// 5. Spark 影子子账号自动跟随母账号 ID 判定（先配母账号再建影子亦无需写库即刻一致）
+	// 5. Spark 影子子账号按所属分组与母账号 ID 判定
 	parentID := int64(100)
 	if !filter.Enabled(ctx, &service.Group{ID: 10, Platform: domain.PlatformOpenAI}, &service.Account{ID: 888, Platform: domain.PlatformOpenAI, ParentAccountID: &parentID}) {
-		t.Fatal("Spark 影子子账号应跟随已开启母账号生效")
+		t.Fatal("Spark 影子子账号在分组 10 下应跟随母账号 100 生效")
 	}
-	offParentID := int64(999)
-	if filter.Enabled(ctx, &service.Group{ID: 10, Platform: domain.PlatformOpenAI}, &service.Account{ID: 889, Platform: domain.PlatformOpenAI, ParentAccountID: &offParentID}) {
-		t.Fatal("未开启母账号下的 Spark 影子子账号必须默认关闭")
+	if filter.Enabled(ctx, &service.Group{ID: 13, Platform: domain.PlatformOpenAI}, &service.Account{ID: 888, Platform: domain.PlatformOpenAI, ParentAccountID: &parentID}) {
+		t.Fatal("Spark 影子子账号在分组 13 下母账号 100 未开启，必须关闭")
 	}
 
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -285,67 +297,63 @@ func TestLegacyAccountExtraMigrationAndOrphanPruning(t *testing.T) {
 	}
 	defer db.Close()
 
-	// 初始配置：分组 1（有效 openai）、分组 2（已删或已改为 gemini）均曾开启，尚未标记 legacy_extra_migrated
+	// 初始存量配置：
+	// - 分组 59（已开启 openai）、分组 2（已改为 gemini 不适用）
+	// - 全局 accounts 中含账号 1213（同时绑定已开启分组 59 与未开启分组 60）与账号 1500（无分组账号）
 	mock.ExpectQuery(`SELECT version, data FROM plus_settings WHERE key = \$1`).
 		WithArgs("first_frame").
 		WillReturnRows(sqlmock.NewRows([]string{"version", "data"}).
-			AddRow(int64(1), []byte(`{"enabled":true,"groups":{"1":true,"2":true}}`)))
+			AddRow(int64(7), []byte(`{"enabled":true,"groups":{"59":true,"2":true},"accounts":{"1213":true,"1500":true},"legacy_extra_migrated":true}`)))
 
-	// 扫描旧版 accounts.extra["first_frame_filter"]：
-	// - 账号 10：正常 openai 主账号，true → 迁入 accounts
-	// - 账号 11：正常 openai 主账号，false → 默认关闭不写入
-	// - 账号 12：已删除或影子号，true → 不迁入
-	// - 账号 13：gemini 不适用平台，true → 不迁入
-	mock.ExpectQuery(`SELECT id, COALESCE\(platform, ''\), deleted_at IS NULL AND parent_account_id IS NULL`).
-		WithArgs(AccountExtraKey).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "platform", "is_active_primary", "enabled"}).
-			AddRow(int64(10), "openai", true, true).
-			AddRow(int64(11), "openai", true, false).
-			AddRow(int64(12), "openai", false, true).
-			AddRow(int64(13), "gemini", true, true))
+	// migrateGlobalAccountsToScoped：
+	// - 账号 1213 同时属于分组 59（已开启）和分组 60（未开启）→ 仅迁入 group_accounts["59"]["1213"]，绝不污染分组 60！
+	// - 账号 1500 未绑定任何分组 → 迁入 ungrouped_accounts["1500"]
+	mock.ExpectQuery(`SELECT a\.id, COALESCE\(g\.id, 0\), COALESCE\(g\.platform, ''\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "group_id", "group_platform"}).
+			AddRow(int64(1213), int64(59), "openai").
+			AddRow(int64(1213), int64(60), "openai").
+			AddRow(int64(1500), int64(0), ""))
 
-	// pruneConfigInPlace 校验分组 1、2：分组 1 仍为 openai，分组 2 已改为 gemini（不适用）→ 自动剔除分组 2
+	// pruneConfigInPlace 校验分组 59（openai）与分组 2（gemini -> 剔除）
 	mock.ExpectQuery(`SELECT id, COALESCE\(platform, ''\) FROM groups WHERE id = ANY\(\$1\) AND deleted_at IS NULL`).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "platform"}).
-			AddRow(int64(1), "openai").
+			AddRow(int64(59), "openai").
 			AddRow(int64(2), "gemini"))
 
-	// pruneConfigInPlace 校验迁入的账号 10：正常存活
-	mock.ExpectQuery(`SELECT id, COALESCE\(platform, ''\) FROM accounts WHERE id = ANY\(\$1\) AND deleted_at IS NULL AND parent_account_id IS NULL`).
+	// pruneConfigInPlace 校验 group_accounts 绑定关系 (59, 1213) 存活且适用
+	mock.ExpectQuery(`SELECT ag\.group_id, ag\.account_id, COALESCE\(g\.platform, ''\), COALESCE\(a\.platform, ''\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"group_id", "account_id", "group_platform", "account_platform"}).
+			AddRow(int64(59), int64(1213), "openai", "openai"))
+
+	// pruneConfigInPlace 校验 ungrouped_accounts 1500 存活且确无分组
+	mock.ExpectQuery(`SELECT a\.id, COALESCE\(a\.platform, ''\) FROM accounts a WHERE a\.id = ANY\(\$1\)`).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "platform"}).
-			AddRow(int64(10), "openai"))
+			AddRow(int64(1500), "openai"))
 
-	// 保存迁移与孤儿清洗后的配置（ver: 1 -> 2）
+	// 保存迁移结果（ver: 7 -> 8）
 	mock.ExpectQuery(`UPDATE plus_settings SET version = version \+ 1, data = \$2, updated_at = NOW\(\) WHERE key = \$1 AND version = \$3 RETURNING version`).
-		WithArgs("first_frame", sqlmock.AnyArg(), int64(1)).
-		WillReturnRows(sqlmock.NewRows([]string{"version"}).AddRow(int64(2)))
+		WithArgs("first_frame", sqlmock.AnyArg(), int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"version"}).AddRow(int64(8)))
 
-	// 清除 accounts.extra 上的残留 first_frame_filter 键并通知 scheduler_outbox
-	mock.ExpectQuery(`UPDATE accounts SET extra = COALESCE\(extra, '\{\}'::jsonb\) - \$1`).
-		WithArgs(AccountExtraKey).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)).AddRow(int64(11)))
-	mock.ExpectExec(`INSERT INTO scheduler_outbox`).WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectExec(`INSERT INTO scheduler_outbox`).WillReturnResult(sqlmock.NewResult(2, 1))
-
-	// Save 后缓存失效，Config() 再次读取最新持久化的配置
+	// Save 后重新读取
 	mock.ExpectQuery(`SELECT version, data FROM plus_settings WHERE key = \$1`).
 		WithArgs("first_frame").
 		WillReturnRows(sqlmock.NewRows([]string{"version", "data"}).
-			AddRow(int64(2), []byte(`{"enabled":true,"groups":{"1":true},"accounts":{"10":true},"legacy_extra_migrated":true}`)))
+			AddRow(int64(8), []byte(`{"enabled":true,"groups":{"59":true},"group_accounts":{"59":{"1213":true}},"ungrouped_accounts":{"1500":true},"legacy_extra_migrated":true,"scoped_accounts_migrated":true}`)))
 
 	svc := NewService(db)
 	cfg, ver, err := svc.Config(context.Background())
 	if err != nil {
 		t.Fatalf("svc.Config err: %v", err)
 	}
-	if ver != 2 || !cfg.LegacyExtraMigrated {
-		t.Fatalf("期望迁移后 version=2 且 LegacyExtraMigrated=true，实际 ver=%d cfg=%+v", ver, cfg)
+	if ver != 8 || !cfg.ScopedAccountsMigrated || len(cfg.Accounts) != 0 {
+		t.Fatalf("期望迁移至 ScopedAccountsMigrated 且清空旧 Accounts，实际 ver=%d cfg=%+v", ver, cfg)
 	}
-	if !cfg.Groups["1"] || cfg.Groups["2"] {
-		t.Fatalf("已切换为 gemini 的分组 2 孤儿开关应被自动清除，实际 groups=%+v", cfg.Groups)
+	if !GroupAccountEnabled(cfg, 59, 1213, 0) || GroupAccountEnabled(cfg, 60, 1213, 0) {
+		t.Fatalf("共用账号 1213 应仅在已开启分组 59 下开启，在未开启分组 60 下必须关闭: %+v", cfg.GroupAccounts)
 	}
-	if !cfg.Accounts["10"] || len(cfg.Accounts) != 1 {
-		t.Fatalf("应仅迁入有效开启主账号 10，实际 accounts=%+v", cfg.Accounts)
+	if !GroupAccountEnabled(cfg, 0, 1500, 0) {
+		t.Fatalf("未分组账号 1500 应迁入 UngroupedAccounts: %+v", cfg.UngroupedAccounts)
 	}
 
 	_ = sql.ErrNoRows
@@ -786,9 +794,12 @@ func TestResolveAccountRuntimeStatusAndScopedEffective(t *testing.T) {
 		t.Fatalf("错误状态应优先为 error，实际 %q", got)
 	}
 
-	// AND 语义下：
-	// 1) 分组已开，但组内 0 个账号开启 → pending_account / need_account_on
-	cfg := Config{Enabled: true, Groups: map[string]bool{"2": true}, Accounts: map[string]bool{"10": true}}
+	// AND + 分组×账号隔离语义下：
+	cfg := Config{
+		Enabled:       true,
+		Groups:        map[string]bool{"2": true},
+		GroupAccounts: map[string]map[string]bool{"2": {"10": true}},
+	}
 	if gEff, gMode, gSrc := evaluateGroupEffective(cfg, true, 2, 0); gEff || gMode != "pending_account" || gSrc != "need_account_on" {
 		t.Fatalf("分组已开但组内无开启账号期望 (false, pending_account, need_account_on)，实际 (%v, %q, %q)", gEff, gMode, gSrc)
 	}
@@ -799,26 +810,18 @@ func TestResolveAccountRuntimeStatusAndScopedEffective(t *testing.T) {
 		t.Fatalf("分组与全部组内账号均开启期望 (true, on, both_on)，实际 (%v, %q, %q)", gEff, gMode, gSrc)
 	}
 
-	// 2) 账号已开启，同时绑定分组 1（未开）和分组 2（已开）：全部分组视角下应返回 partial；指定分组 1 为 off(need_group_on)；指定分组 2 为 on(both_on)。
-	groups := []AccountGroupBrief{
-		{ID: 1, Name: "G1", Platform: "openai", Enabled: false, Effective: false},
-		{ID: 2, Name: "G2", Platform: "openai", Enabled: true, Effective: true},
+	// 单分组作用域下账号生效评估：
+	if eff, mode, src := evaluateScopedAccountEffective(cfg, false, 2, true); eff || mode != "off" || src != "account_off" {
+		t.Fatalf("本组下账号未开启期望 (false, off, account_off)，实际 (%v, %q, %q)", eff, mode, src)
 	}
-	eff, mode, src := evaluateAccountEffective(cfg, true, groups, 0)
-	if !eff || mode != "partial" || src != "partial_groups" {
-		t.Fatalf("账号已开启且跨分组混合开启期望 (true, partial, partial_groups)，实际 (%v, %q, %q)", eff, mode, src)
+	if eff, mode, src := evaluateScopedAccountEffective(cfg, true, 1, false); eff || mode != "off" || src != "need_group_on" {
+		t.Fatalf("本组下账号已开但本分组未开期望 (false, off, need_group_on)，实际 (%v, %q, %q)", eff, mode, src)
 	}
-	effG1, modeG1, srcG1 := evaluateAccountEffective(cfg, true, groups, 1)
-	if effG1 || modeG1 != "off" || srcG1 != "need_group_on" {
-		t.Fatalf("按未开启分组 1 筛选时期望 (false, off, need_group_on)，实际 (%v, %q, %q)", effG1, modeG1, srcG1)
+	if eff, mode, src := evaluateScopedAccountEffective(cfg, true, 2, true); !eff || mode != "on" || src != "both_on" {
+		t.Fatalf("本组与本组下账号均开启期望 (true, on, both_on)，实际 (%v, %q, %q)", eff, mode, src)
 	}
-	effG2, modeG2, srcG2 := evaluateAccountEffective(cfg, true, groups, 2)
-	if !effG2 || modeG2 != "on" || srcG2 != "both_on" {
-		t.Fatalf("按已开启分组 2 筛选时期望 (true, on, both_on)，实际 (%v, %q, %q)", effG2, modeG2, srcG2)
-	}
-	// 账号默认关闭时，即使在已开启分组 2 下也必为 off(account_off)
-	if effOff, modeOff, srcOff := evaluateAccountEffective(cfg, false, groups, 2); effOff || modeOff != "off" || srcOff != "account_off" {
-		t.Fatalf("未开启账号在已开启分组下期望 (false, off, account_off)，实际 (%v, %q, %q)", effOff, modeOff, srcOff)
+	if eff, mode, src := evaluateScopedAccountEffective(cfg, true, 0, true); !eff || mode != "on" || src != "ungrouped_account_on" {
+		t.Fatalf("未分组作用域下账号开启期望 (true, on, ungrouped_account_on)，实际 (%v, %q, %q)", eff, mode, src)
 	}
 }
 

@@ -9,7 +9,8 @@ const A = '/plus/admin/first-frame'
 export interface FirstFrameConfig {
   enabled: boolean
   groups?: Record<string, boolean>
-  accounts?: Record<string, boolean>
+  group_accounts?: Record<string, Record<string, boolean>>
+  ungrouped_accounts?: Record<string, boolean>
 }
 
 export interface FirstFramePlatformSummary {
@@ -39,7 +40,6 @@ export type FirstFrameEffectiveSource =
   | 'need_account_on'
   | 'need_group_on'
   | 'partial_accounts'
-  | 'partial_groups'
   | 'both_on'
   | 'ungrouped_account_on'
   | 'not_applicable'
@@ -75,6 +75,7 @@ export interface FirstFrameAccountGroupBrief {
   platform: string
   status: string
   enabled: boolean
+  account_enabled: boolean
   effective: boolean
 }
 
@@ -83,6 +84,7 @@ export interface FirstFramePlatformGroupOption {
   name: string
   platform: string
   status: string
+  enabled: boolean
   account_count: number
 }
 
@@ -107,7 +109,7 @@ export interface FirstFrameAccountRow {
   groups: FirstFrameAccountGroupBrief[]
   enabled: boolean
   effective: boolean
-  effective_mode: 'on' | 'partial' | 'off'
+  effective_mode: 'on' | 'off'
   effective_source: FirstFrameEffectiveSource
 }
 
@@ -116,6 +118,10 @@ export interface FirstFrameAccountListView {
   version: number
   platform: string
   applicable?: boolean
+  selected_group: string
+  selected_group_name: string
+  selected_group_enabled: boolean
+  ungrouped_account_count: number
   platform_groups: FirstFramePlatformGroupOption[]
   items: FirstFrameAccountRow[]
   total: number
@@ -128,7 +134,8 @@ export const firstFrameApi = {
   saveGlobal: async (req: {
     enabled: boolean
     groups?: Record<string, boolean>
-    accounts?: Record<string, boolean>
+    group_accounts?: Record<string, Record<string, boolean>>
+    ungrouped_accounts?: Record<string, boolean>
     version: number
   }) => (await apiClient.put<{ version: number }>(`${A}/settings`, req)).data,
   listGroups: async (params: {
@@ -152,8 +159,15 @@ export const firstFrameApi = {
     page?: number
     page_size?: number
   }) => (await apiClient.get<FirstFrameAccountListView>(`${A}/accounts`, { params })).data,
-  setAccount: async (id: number, value: boolean) =>
-    (await apiClient.put<{ id: number; value: boolean }>(`${A}/accounts/${id}`, { value })).data,
-  setAccountsBatch: async (ids: number[], value: boolean) =>
-    (await apiClient.put<{ updated: number; value: boolean }>(`${A}/accounts/batch`, { ids, value })).data
+  setAccount: async (groupId: string, id: number, value: boolean) =>
+    (await apiClient.put<{ id: number; group_id: string; value: boolean }>(`${A}/accounts/${id}`, {
+      group_id: groupId,
+      value
+    })).data,
+  setAccountsBatch: async (groupId: string, ids: number[], value: boolean) =>
+    (await apiClient.put<{ updated: number; group_id: string; value: boolean }>(`${A}/accounts/batch`, {
+      group_id: groupId,
+      ids,
+      value
+    })).data
 }

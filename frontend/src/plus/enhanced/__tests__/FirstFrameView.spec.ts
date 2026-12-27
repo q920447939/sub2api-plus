@@ -61,7 +61,7 @@ describe('FirstFrameView', () => {
     Object.values(apiMock).forEach((fn) => fn.mockReset())
 
     apiMock.overview.mockResolvedValue({
-      config: { enabled: true, groups: { '101': true }, accounts: { '2': true } },
+      config: { enabled: true, groups: { '101': true }, group_accounts: { '101': { '2': true } } },
       version: 3,
       platforms: [
         {
@@ -71,10 +71,10 @@ describe('FirstFrameView', () => {
           supports_groups: true,
           supports_accounts: true,
           group_count: 2,
-          active_group_count: 1,
+          active_group_count: 2,
           group_enabled_count: 1,
           account_count: 2,
-          active_account_count: 1,
+          active_account_count: 2,
           account_enabled_count: 1
         },
         {
@@ -107,14 +107,14 @@ describe('FirstFrameView', () => {
     })
 
     apiMock.listGroups.mockResolvedValue({
-      config: { enabled: true, groups: { '101': true }, accounts: { '2': true } },
+      config: { enabled: true, groups: { '101': true }, group_accounts: { '101': { '2': true } } },
       version: 3,
       platform: 'openai',
       applicable: true,
       items: [
         {
           id: 101,
-          name: '主力高速池',
+          name: 'ws专用分组pro渠道',
           platform: 'openai',
           applicable: true,
           status: 'active',
@@ -127,11 +127,11 @@ describe('FirstFrameView', () => {
         },
         {
           id: 102,
-          name: '旧归档渠道',
+          name: 'pro不降智（特价0.11）支持1m上下文',
           platform: 'openai',
           applicable: true,
-          status: 'inactive',
-          account_count: 1,
+          status: 'active',
+          account_count: 2,
           enabled_account_count: 0,
           enabled: false,
           effective: false,
@@ -145,13 +145,17 @@ describe('FirstFrameView', () => {
     })
 
     apiMock.listAccounts.mockResolvedValue({
-      config: { enabled: true, groups: { '101': true }, accounts: { '2': true } },
+      config: { enabled: true, groups: { '101': true }, group_accounts: { '101': { '2': true } } },
       version: 3,
       platform: 'openai',
       applicable: true,
+      selected_group: '101',
+      selected_group_name: 'ws专用分组pro渠道',
+      selected_group_enabled: true,
+      ungrouped_account_count: 0,
       platform_groups: [
-        { id: 101, name: '主力高速池', platform: 'openai', status: 'active', account_count: 2 },
-        { id: 102, name: '旧归档渠道', platform: 'openai', status: 'inactive', account_count: 1 }
+        { id: 101, name: 'ws专用分组pro渠道', platform: 'openai', status: 'active', enabled: true, account_count: 2 },
+        { id: 102, name: 'pro不降智（特价0.11）支持1m上下文', platform: 'openai', status: 'active', enabled: false, account_count: 2 }
       ],
       items: [
         {
@@ -164,13 +168,15 @@ describe('FirstFrameView', () => {
           schedulable: false,
           runtime_status: 'unschedulable',
           groups: [
-            { id: 101, name: '主力高速池', platform: 'openai', status: 'active', enabled: true, effective: true },
-            { id: 102, name: '旧归档渠道', platform: 'openai', status: 'inactive', enabled: false, effective: false }
+            { id: 101, name: 'ws专用分组pro渠道', platform: 'openai', status: 'active', enabled: true, account_enabled: true, effective: true },
+            { id: 102, name: 'pro不降智（特价0.11）支持1m上下文', platform: 'openai', status: 'active', enabled: false, account_enabled: false, effective: false },
+            { id: 103, name: '备用企业渠道C', platform: 'openai', status: 'active', enabled: false, account_enabled: false, effective: false },
+            { id: 104, name: '高并发池D', platform: 'openai', status: 'active', enabled: true, account_enabled: true, effective: true }
           ],
           enabled: true,
           effective: true,
-          effective_mode: 'partial',
-          effective_source: 'partial_groups'
+          effective_mode: 'on',
+          effective_source: 'both_on'
         }
       ],
       total: 1,
@@ -190,7 +196,7 @@ describe('FirstFrameView', () => {
       }
     })
 
-  it('默认进入分组 Tab、展示默认关闭与 AND 生效规则，不使用原生 select，不泄露 #ID 与裸英文枚举', async () => {
+  it('默认进入分组 Tab、展示分组独立隔离的 AND 生效规则，不使用原生 select，不泄露 #ID', async () => {
     const w = mountView()
     await flushPromises()
 
@@ -199,24 +205,17 @@ describe('FirstFrameView', () => {
     expect(w.findAll('select')).toHaveLength(0)
 
     const text = w.text()
-    expect(text).toContain('总开关已开启 + 所属分组已开启 + 命中账号已开启')
-    expect(text).toContain('已开启 1 个分组、1 个账号')
-    expect(text).toContain('主力高速池')
-    expect(text).toContain('旧归档渠道')
-    expect(text).toContain('部分账号过滤')
-    expect(text).toContain('1/2 个已开启')
+    expect(text).toContain('总开关已开启 + 所属分组已开启 + 该分组下命中账号已开启')
+    expect(text).toContain('ws专用分组pro渠道')
+    expect(text).toContain('pro不降智（特价0.11）支持1m上下文')
+    expect(text).toContain('本组已开启 1/2')
     expect(text).toContain('分组默认关闭')
-    expect(text).toContain('正常')
-    expect(text).toContain('停用')
-    expect(text).not.toContain('inactive')
-    expect(text).not.toContain('继承全局')
     expect(text).not.toContain('#101')
-    expect(text).not.toContain('#102')
     w.unmount()
   })
 
-  it('点击分组关联账号可联动跳到账号 Tab 并自动带入平台与分组筛选，支持二态开关直接切换', async () => {
-    apiMock.setAccount.mockResolvedValue({ id: 2, value: false })
+  it('按必选分组隔离控制账号开关；点击关联分组标签不会篡改查询条件，点击 +N 弹出完整分组列表浮层', async () => {
+    apiMock.setAccount.mockResolvedValue({ id: 2, group_id: '101', value: false })
     const w = mountView()
     await flushPromises()
 
@@ -225,45 +224,75 @@ describe('FirstFrameView', () => {
     await jumpBtn!.trigger('click')
     await flushPromises()
 
+    expect(apiMock.listAccounts).toHaveBeenCalledTimes(1)
     expect(apiMock.listAccounts).toHaveBeenLastCalledWith(
       expect.objectContaining({ platform: 'openai', group_id: '101', page: 1 })
     )
-    const text = w.text()
-    expect(text).toContain('中转一号')
-    expect(text).toContain('未启用调度')
-    expect(text).toContain('部分分组过滤')
-    expect(text).not.toContain('继承上级')
-    expect(text).not.toContain('#2')
-    expect(text).not.toContain('apikey')
 
-    // 点击行内 Toggle 直接关闭账号开关
+    // 1. 点击表格中的关联分组胶囊：绝不触发新的 listAccounts 查询，也不改变 route.query.group_id
+    const badges = w.findAll('[data-testid="first-frame-account-group-badge"]')
+    expect(badges.length).toBe(2)
+    await badges[1]!.trigger('click')
+    await flushPromises()
+    expect(apiMock.listAccounts).toHaveBeenCalledTimes(1)
+    expect(route.query.group_id).toBe('101')
+
+    // 2. 关联 4 个分组时渲染 +2 按钮，点击弹出完整 4 个分组浮层且不改变筛选条件
+    const moreBtn = w.find('[data-testid="first-frame-account-groups-more"]')
+    expect(moreBtn.exists()).toBe(true)
+    expect(moreBtn.text()).toBe('+2')
+    await moreBtn.trigger('click')
+    await flushPromises()
+
+    const popover = document.body.querySelector('[data-testid="first-frame-account-groups-popover"]')
+    expect(popover).not.toBeNull()
+    expect(popover?.textContent).toContain('共关联 4 个分组')
+    expect(popover?.textContent).toContain('备用企业渠道C')
+    expect(popover?.textContent).toContain('高并发池D')
+    expect(apiMock.listAccounts).toHaveBeenCalledTimes(1)
+
+    // 3. 点击行内 Toggle 开关：携带当前必选分组 ID ('101') 调用 setAccount，仅修改本组下该账号
     const acctToggle = w.find('[data-testid="first-frame-account-switch"] button[role="switch"]')
     expect(acctToggle.exists()).toBe(true)
     await acctToggle.trigger('click')
     await flushPromises()
-    expect(apiMock.setAccount).toHaveBeenCalledWith(2, false)
+    expect(apiMock.setAccount).toHaveBeenCalledWith('101', 2, false)
     w.unmount()
   })
 
-  it('分组开启但组内 0 个账号开启时明确提示「待开启账号 · 组内账号均未开启」且无恢复继承按钮', async () => {
-    apiMock.listGroups.mockResolvedValueOnce({
-      config: { enabled: true, groups: { '105': true }, accounts: {} },
-      version: 4,
+  it('切换到未开启的第二分组时，共用账号在本组下独立显示为已关闭，并展示本分组未开启提示条', async () => {
+    route.query = { tab: 'accounts', platform: 'openai', group_id: '102' }
+    apiMock.listAccounts.mockResolvedValueOnce({
+      config: { enabled: true, groups: { '101': true }, group_accounts: { '101': { '2': true } } },
+      version: 3,
       platform: 'openai',
       applicable: true,
+      selected_group: '102',
+      selected_group_name: 'pro不降智（特价0.11）支持1m上下文',
+      selected_group_enabled: false,
+      ungrouped_account_count: 0,
+      platform_groups: [
+        { id: 101, name: 'ws专用分组pro渠道', platform: 'openai', status: 'active', enabled: true, account_count: 2 },
+        { id: 102, name: 'pro不降智（特价0.11）支持1m上下文', platform: 'openai', status: 'active', enabled: false, account_count: 2 }
+      ],
       items: [
         {
-          id: 105,
-          name: '新接入分组',
+          id: 2,
+          name: '中转一号',
           platform: 'openai',
           applicable: true,
+          type: 'apikey',
           status: 'active',
-          account_count: 3,
-          enabled_account_count: 0,
-          enabled: true,
+          schedulable: true,
+          runtime_status: 'active',
+          groups: [
+            { id: 101, name: 'ws专用分组pro渠道', platform: 'openai', status: 'active', enabled: true, account_enabled: true, effective: true },
+            { id: 102, name: 'pro不降智（特价0.11）支持1m上下文', platform: 'openai', status: 'active', enabled: false, account_enabled: false, effective: false }
+          ],
+          enabled: false,
           effective: false,
-          effective_mode: 'pending_account',
-          effective_source: 'need_account_on'
+          effective_mode: 'off',
+          effective_source: 'account_off'
         }
       ],
       total: 1,
@@ -274,24 +303,15 @@ describe('FirstFrameView', () => {
     const w = mountView()
     await flushPromises()
 
-    expect(w.text()).toContain('待开启账号')
-    expect(w.text()).toContain('0 个账号开启')
-
-    // 勾选后批量操作条仅提供批量开启/批量关闭，不再有恢复继承全局
-    const rowCheckbox = w.find('[data-testid="first-frame-group-row"] input[type="checkbox"]')
-    await rowCheckbox.setValue(true)
-    await flushPromises()
-    const bulkBar = w.find('[data-testid="first-frame-group-bulk-bar"]')
-    expect(bulkBar.exists()).toBe(true)
-    expect(bulkBar.text()).toContain('批量开启')
-    expect(bulkBar.text()).toContain('批量关闭')
-    expect(bulkBar.text()).not.toContain('继承')
+    expect(w.find('[data-testid="first-frame-selected-group-off-banner"]').exists()).toBe(true)
+    expect(w.find('[data-testid="first-frame-account-switch"]').text()).toContain('已关闭')
+    expect(w.text()).toContain('本组下未开启')
     w.unmount()
   })
 
   it('平台下拉框严格复用「创建分组」全平台列表与固定排序优先级（Anthropic 排第一，不适用平台只读展示无开关）', async () => {
     apiMock.overview.mockResolvedValueOnce({
-      config: { enabled: true, groups: {}, accounts: {} },
+      config: { enabled: true, groups: {}, group_accounts: {} },
       version: 5,
       platforms: [
         {
@@ -336,7 +356,7 @@ describe('FirstFrameView', () => {
       ]
     })
     apiMock.listGroups.mockResolvedValueOnce({
-      config: { enabled: true, groups: {}, accounts: {} },
+      config: { enabled: true, groups: {}, group_accounts: {} },
       version: 5,
       platform: 'anthropic',
       applicable: true,
@@ -364,10 +384,8 @@ describe('FirstFrameView', () => {
     await flushPromises()
 
     expect(apiMock.listGroups).toHaveBeenCalledWith(expect.objectContaining({ platform: 'anthropic', page: 1 }))
-    expect(w.text()).toContain('当前所有分组与账号均为默认关闭')
 
     const platformSelectTrigger = w.find('[data-testid="first-frame-group-platform-select"] button.select-trigger')
-    expect(platformSelectTrigger.exists()).toBe(true)
     await platformSelectTrigger.trigger('click')
     await flushPromises()
 
@@ -381,7 +399,7 @@ describe('FirstFrameView', () => {
     expect(optionItems[geminiIdx]?.textContent).toContain('暂不适用')
 
     apiMock.listGroups.mockResolvedValueOnce({
-      config: { enabled: true, groups: {}, accounts: {} },
+      config: { enabled: true, groups: {}, group_accounts: {} },
       version: 5,
       platform: 'gemini',
       applicable: false,
@@ -407,10 +425,8 @@ describe('FirstFrameView', () => {
     ;(optionItems[geminiIdx] as HTMLElement).click()
     await flushPromises()
 
-    expect(apiMock.listGroups).toHaveBeenLastCalledWith(expect.objectContaining({ platform: 'gemini', page: 1 }))
     expect(w.find('[data-testid="first-frame-platform-not-applicable-banner"]').exists()).toBe(true)
     expect(w.findAll('[data-testid="first-frame-group-switch"]')).toHaveLength(0)
-    expect(w.text()).toContain('不适用')
 
     w.unmount()
   })

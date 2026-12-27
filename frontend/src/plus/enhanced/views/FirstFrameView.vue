@@ -1,4 +1,4 @@
-<!-- [plus] 增强配置 · 首帧过滤：清除上游占位/伪造的首帧事件（总开关 ∧ 分组 ∧ 账号 三级默认关闭门禁，分 Tab 按平台与分组精准管理） -->
+<!-- [plus] 增强配置 · 首帧过滤：清除上游占位/伪造的首帧事件（总开关 ∧ 分组 ∧ 本组下账号 三级默认关闭且跨分组彻底隔离） -->
 <template>
   <AppLayout>
     <div class="space-y-4" data-testid="first-frame-settings">
@@ -13,7 +13,7 @@
       </div>
 
       <template v-else-if="overview">
-        <!-- 1. 顶部全局总开关卡片（仅做总闸门，打开总开关不会默认强开任何分组或账号） -->
+        <!-- 1. 顶部全局总开关卡片（仅做总闸门，分组与分组下账号均默认关闭且各分组独立隔离） -->
         <div class="card divide-y divide-gray-100 dark:divide-dark-700">
           <div class="flex flex-wrap items-center gap-4 px-5 py-4">
             <div class="min-w-0 flex-1">
@@ -24,7 +24,7 @@
                 </span>
               </div>
               <p class="mt-1 text-xs leading-relaxed text-gray-500 dark:text-dark-300">
-                开启后作为全局总闸门（不会自动开启任何未配置的分组或账号）；仅当请求命中的分组与账号均显式开启时，网关才自动剥离上游抢首字的占位首帧并在仅返回占位时自动换号重试。
+                开启后作为全局总闸门（不会自动开启任何未配置的分组或账号）；每个分组内的账号开关彼此独立隔离，在 A 分组开启共用账号绝不影响 B 分组。
               </p>
             </div>
             <div class="flex items-center gap-3">
@@ -47,10 +47,10 @@
           >
             <span>
               <template v-if="overview.config.enabled">
-                生效规则：<b class="text-gray-900 dark:text-white">总开关已开启 + 所属分组已开启 + 命中账号已开启</b>（分组与账号默认均关闭，新建分组/账号亦默认关闭）
+                生效规则：<b class="text-gray-900 dark:text-white">总开关已开启 + 所属分组已开启 + 该分组下命中账号已开启</b>（分组与账号默认均关闭，多分组共用账号按分组独立控制）
               </template>
               <template v-else>
-                当前总开关已关闭，所有分组与账号均不执行首帧过滤；分组与账号默认均为关闭，你可提前按需开启目标分组与账号，打开总开关后仅对同时开启的「分组 + 账号」生效。
+                当前总开关已关闭，所有分组与账号均不执行首帧过滤；分组与各组内账号默认均为关闭，你可提前按需开启目标分组及组内账号，打开总开关后生效。
               </template>
             </span>
             <span v-if="totalEnabledSummary" class="text-gray-400 dark:text-dark-400">
@@ -120,7 +120,6 @@
 
         <!-- 3A. 分组配置 Tab -->
         <template v-if="activeTab === 'groups'">
-          <!-- 筛选区：平台（必选） + 状态 + 开关状态 + 分组名称防抖搜索 -->
           <div class="card p-4">
             <div class="flex flex-wrap items-center gap-3">
               <div class="w-full sm:w-56" data-testid="first-frame-group-platform-select">
@@ -273,9 +272,9 @@
                     <th>分组名称</th>
                     <th>平台</th>
                     <th>状态</th>
-                    <th>关联适用账号</th>
+                    <th>本组关联账号</th>
                     <th>当前生效</th>
-                    <th class="w-36">过滤开关</th>
+                    <th class="w-36">分组开关</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -328,7 +327,7 @@
                           v-if="g.platform !== 'composite' && g.account_count > 0"
                           type="button"
                           class="inline-flex items-center gap-1 font-medium text-primary-600 hover:underline dark:text-primary-400"
-                          title="点击查看并配置该分组下的账号开关"
+                          title="点击进入该分组配置组内账号开关"
                           @click="jumpToGroupAccounts(g)"
                         >
                           <span>{{ g.account_count }} 个账号</span>
@@ -342,22 +341,22 @@
                             v-if="g.enabled_account_count > 0 && g.platform !== 'composite'"
                             type="button"
                             class="badge badge-success cursor-pointer hover:opacity-85"
-                            title="点击筛选查看该分组下已开启首帧过滤的账号"
+                            title="点击查看本分组下已开启首帧过滤的账号"
                             @click="jumpToGroupAccounts(g, 'on')"
                           >
-                            {{ g.enabled_account_count }}/{{ g.account_count }} 个已开启
+                            本组已开启 {{ g.enabled_account_count }}/{{ g.account_count }}
                           </button>
                           <span
                             v-else-if="g.enabled_account_count > 0"
                             class="badge badge-success"
                           >
-                            {{ g.enabled_account_count }}/{{ g.account_count }} 个已开启
+                            本组已开启 {{ g.enabled_account_count }}/{{ g.account_count }}
                           </span>
                           <button
                             v-else-if="g.enabled && g.account_count > 0 && g.platform !== 'composite'"
                             type="button"
                             class="badge badge-warning cursor-pointer hover:opacity-85"
-                            title="分组已开启，但组内账号默认均为关闭，点击前往开启账号"
+                            title="分组开关已开启，但本组内尚未开启任何账号，点击前往开启"
                             @click="jumpToGroupAccounts(g)"
                           >
                             0 个账号开启
@@ -422,9 +421,8 @@
           </div>
         </template>
 
-        <!-- 3B. 账号配置 Tab -->
+        <!-- 3B. 账号配置 Tab（平台必选 + 所属分组必选，直接管理当前分组下各账号的独立开关） -->
         <template v-else>
-          <!-- 筛选区：平台（必选） + 所属分组 + 状态 + 开关状态 + 账号名称防抖搜索 -->
           <div class="card p-4">
             <div class="flex flex-wrap items-center gap-3">
               <div class="w-full sm:w-56" data-testid="first-frame-account-platform-select">
@@ -468,14 +466,48 @@
                 </Select>
               </div>
 
-              <div class="w-full sm:w-56" data-testid="first-frame-account-group-filter">
+              <div class="w-full sm:w-72" data-testid="first-frame-account-group-filter">
                 <Select
                   :model-value="accountQuery.groupId"
                   :options="accountGroupFilterOptions"
                   search-placeholder="搜索分组名称…"
-                  aria-label="按所属分组筛选账号"
-                  @update:model-value="onAccountFilterChange('groupId', $event)"
-                />
+                  aria-label="选择要配置账号开关的分组"
+                  @update:model-value="onAccountGroupScopeChange"
+                >
+                  <template #selected="{ option }">
+                    <span v-if="option" class="inline-flex min-w-0 items-center gap-2">
+                      <i
+                        v-if="!option.isUngrouped && isCurrentAccountPlatformApplicable"
+                        class="h-2 w-2 flex-shrink-0 rounded-full"
+                        :class="option.groupEnabled ? 'bg-emerald-500' : 'bg-gray-300 dark:bg-dark-400'"
+                        :title="option.groupEnabled ? '该分组开关已开启' : '该分组开关未开启'"
+                      />
+                      <span class="truncate">{{ option.label }}</span>
+                    </span>
+                  </template>
+                  <template #option="{ option, selected }">
+                    <div class="flex w-full items-center justify-between gap-2">
+                      <span class="inline-flex min-w-0 items-center gap-2">
+                        <i
+                          v-if="!option.isUngrouped && isCurrentAccountPlatformApplicable"
+                          class="h-2 w-2 flex-shrink-0 rounded-full"
+                          :class="option.groupEnabled ? 'bg-emerald-500' : 'bg-gray-300 dark:bg-dark-400'"
+                        />
+                        <span class="truncate">{{ option.label }}</span>
+                        <span
+                          v-if="!option.isUngrouped && isCurrentAccountPlatformApplicable && option.groupEnabled"
+                          class="flex-shrink-0 rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"
+                        >
+                          分组已开
+                        </span>
+                      </span>
+                      <span class="inline-flex flex-shrink-0 items-center gap-1.5 text-xs text-gray-400 dark:text-dark-400">
+                        <span>{{ option.count }} 个账号</span>
+                        <Icon v-if="selected" name="check" size="sm" class="text-primary-500" :stroke-width="2" />
+                      </span>
+                    </div>
+                  </template>
+                </Select>
               </div>
 
               <div class="w-[calc(50%-0.375rem)] sm:w-40">
@@ -493,12 +525,12 @@
                   :model-value="accountQuery.override"
                   :options="switchFilterOptions"
                   :searchable="false"
-                  aria-label="账号开关状态筛选"
+                  aria-label="本组账号开关状态筛选"
                   @update:model-value="onAccountFilterChange('override', $event)"
                 />
               </div>
 
-              <div class="w-full sm:w-64">
+              <div class="w-full sm:w-60">
                 <SearchInput
                   v-model="accountQuery.search"
                   placeholder="搜索账号名称…"
@@ -529,6 +561,28 @@
             </span>
           </div>
 
+          <!-- 当前所选分组尚未开启分组级开关时的快捷提示条 -->
+          <div
+            v-else-if="accountQuery.groupId && accountQuery.groupId !== 'ungrouped' && !selectedGroupEnabled"
+            data-testid="first-frame-selected-group-off-banner"
+            class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-2.5 text-xs text-amber-800 dark:border-amber-800/50 dark:bg-amber-900/15 dark:text-amber-200"
+          >
+            <span class="inline-flex items-center gap-2">
+              <Icon name="infoCircle" size="sm" class="flex-shrink-0 text-amber-500" />
+              <span>
+                当前分组 <b>{{ selectedGroupName || '当前分组' }}</b> 的分组开关尚未开启；下方账号开关仅对本分组独立保存，不会影响其他分组。
+              </span>
+            </span>
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm"
+              :disabled="enablingCurrentGroup"
+              @click="enableSelectedGroupDirectly"
+            >
+              开启本分组开关
+            </button>
+          </div>
+
           <!-- 批量操作条 -->
           <div
             v-if="selectedAccountIds.length > 0"
@@ -536,7 +590,7 @@
             data-testid="first-frame-account-bulk-bar"
           >
             <span class="font-medium text-primary-800 dark:text-primary-200">
-              已选择 {{ selectedAccountIds.length }} 个账号
+              已在「{{ selectedGroupName || '当前分组' }}」下选择 {{ selectedAccountIds.length }} 个账号
             </span>
             <div class="flex flex-wrap items-center gap-2">
               <button
@@ -545,7 +599,7 @@
                 :disabled="batchSaving"
                 @click="applyAccountsBatch(true)"
               >
-                批量开启
+                在本组批量开启
               </button>
               <button
                 type="button"
@@ -553,7 +607,7 @@
                 :disabled="batchSaving"
                 @click="applyAccountsBatch(false)"
               >
-                批量关闭
+                在本组批量关闭
               </button>
               <button
                 type="button"
@@ -585,9 +639,9 @@
                     <th>账号名称</th>
                     <th>平台 / 类型</th>
                     <th>运行状态</th>
-                    <th>所属分组</th>
-                    <th>当前生效</th>
-                    <th class="w-36">过滤开关</th>
+                    <th>关联分组</th>
+                    <th>本组当前生效</th>
+                    <th class="w-40">{{ accountQuery.groupId === 'ungrouped' ? '未分组过滤开关' : '本组过滤开关' }}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -601,7 +655,7 @@
                   </tr>
                   <tr v-else-if="!accountList.length">
                     <td colspan="7" class="py-14 text-center text-sm text-gray-400 dark:text-dark-400">
-                      当前筛选条件下没有符合的账号
+                      当前分组与筛选条件下没有符合的账号
                     </td>
                   </tr>
                   <tr
@@ -633,34 +687,37 @@
                         {{ formatAccountRuntimeStatus(a.runtime_status) }}
                       </span>
                     </td>
-                    <td class="max-w-[280px]">
+                    <td class="max-w-[300px]">
+                      <!-- 纯展示关联分组胶囊（不篡改查询条件），超过上限显示可点击 +N 弹出完整分组浮层 -->
                       <div v-if="a.groups.length" class="flex flex-wrap items-center gap-1.5">
-                        <button
-                          v-for="grp in a.groups.slice(0, 3)"
+                        <span
+                          v-for="grp in inlineDisplayGroups(a.groups)"
                           :key="grp.id"
-                          type="button"
-                          class="inline-flex max-w-[160px] items-center gap-1 rounded-md border px-2 py-0.5 text-xs transition-colors"
+                          data-testid="first-frame-account-group-badge"
+                          class="inline-flex max-w-[180px] items-center gap-1 rounded-md border px-2 py-0.5 text-xs"
                           :class="
                             String(grp.id) === accountQuery.groupId
-                              ? 'border-primary-300 bg-primary-50 font-medium text-primary-700 dark:border-primary-700 dark:bg-primary-900/30 dark:text-primary-300'
-                              : 'border-gray-200 bg-gray-50 text-gray-700 hover:bg-gray-100 dark:border-dark-600 dark:bg-dark-700 dark:text-dark-200 dark:hover:bg-dark-600'
+                              ? 'border-primary-300 bg-primary-50/70 font-medium text-primary-700 dark:border-primary-700 dark:bg-primary-900/25 dark:text-primary-300'
+                              : 'border-gray-200 bg-gray-50 text-gray-700 dark:border-dark-600 dark:bg-dark-700 dark:text-dark-200'
                           "
-                          :title="`点击按分组「${grp.name}」筛选（该分组开关${grp.enabled ? '已开启' : '已关闭'}）`"
-                          @click="filterByAccountGroup(grp.id)"
+                          :title="formatGroupBadgeTooltip(grp)"
                         >
                           <i
                             class="h-1.5 w-1.5 flex-shrink-0 rounded-full"
-                            :class="grp.enabled ? 'bg-emerald-500' : 'bg-gray-300 dark:bg-dark-400'"
+                            :class="accountGroupDotClass(grp)"
                           />
                           <span class="truncate">{{ grp.name }}</span>
-                        </button>
-                        <span
-                          v-if="a.groups.length > 3"
-                          class="rounded bg-gray-100 px-1.5 py-0.5 text-xs text-gray-500 dark:bg-dark-700 dark:text-dark-300"
-                          :title="a.groups.slice(3).map((g) => g.name).join('、')"
-                        >
-                          +{{ a.groups.length - 3 }}
                         </span>
+                        <button
+                          v-if="hiddenGroupsCount(a.groups) > 0"
+                          type="button"
+                          data-testid="first-frame-account-groups-more"
+                          class="inline-flex cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-md bg-gray-100 px-1.5 py-0.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-200 dark:bg-dark-600 dark:text-gray-300 dark:hover:bg-dark-500"
+                          title="点击查看该账号关联的全部所属分组"
+                          @click.stop="openGroupsPopover(a, $event)"
+                        >
+                          <span>+{{ hiddenGroupsCount(a.groups) }}</span>
+                        </button>
                       </div>
                       <span v-else class="text-xs text-gray-400 dark:text-dark-400">未分组</span>
                     </td>
@@ -670,11 +727,7 @@
                         <span>不适用</span>
                         <span>· 该平台暂不支持</span>
                       </div>
-                      <div
-                        v-else
-                        class="inline-flex items-center gap-1.5 text-xs"
-                        :title="accountEffectiveTooltip(a)"
-                      >
+                      <div v-else class="inline-flex items-center gap-1.5 text-xs">
                         <i
                           class="h-2 w-2 flex-shrink-0 rounded-full"
                           :class="accountEffectiveDotClass(a)"
@@ -720,11 +773,62 @@
         </template>
       </template>
     </div>
+
+    <!-- 关联分组完整列表浮层（对齐 AccountGroupsCell，点击 +N 展开全部分组及各组独立状态） -->
+    <Teleport to="body">
+      <template v-if="popoverAccount">
+        <div
+          class="fixed inset-0 z-40"
+          @click="closeGroupsPopover"
+        />
+        <div
+          data-testid="first-frame-account-groups-popover"
+          class="fixed z-50 min-w-64 max-w-md rounded-xl border border-gray-200 bg-white p-3.5 shadow-lg dark:border-dark-600 dark:bg-dark-800"
+          :style="popoverStyle"
+        >
+          <div class="mb-2.5 flex items-center justify-between gap-3">
+            <span class="truncate text-xs font-medium text-gray-600 dark:text-dark-200">
+              {{ popoverAccount.name }} · 共关联 {{ popoverAccount.groups.length }} 个分组
+            </span>
+            <button
+              type="button"
+              class="rounded p-0.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-dark-700 dark:hover:text-gray-300"
+              aria-label="关闭分组浮层"
+              @click="closeGroupsPopover"
+            >
+              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+          <div class="max-h-64 space-y-1.5 overflow-y-auto">
+            <div
+              v-for="grp in popoverAccount.groups"
+              :key="grp.id"
+              class="flex items-center justify-between gap-3 rounded-lg border px-2.5 py-1.5 text-xs"
+              :class="
+                String(grp.id) === accountQuery.groupId
+                  ? 'border-primary-300 bg-primary-50/60 dark:border-primary-700 dark:bg-primary-900/20'
+                  : 'border-gray-100 bg-gray-50/70 dark:border-dark-700 dark:bg-dark-700/60'
+              "
+            >
+              <span class="inline-flex min-w-0 items-center gap-1.5 font-medium text-gray-800 dark:text-gray-100">
+                <i class="h-1.5 w-1.5 flex-shrink-0 rounded-full" :class="accountGroupDotClass(grp)" />
+                <span class="break-all">{{ grp.name }}</span>
+              </span>
+              <span class="flex-shrink-0 text-[11px]" :class="accountGroupStatusTextClass(grp)">
+                {{ formatGroupBadgeShortStatus(grp) }}
+              </span>
+            </div>
+          </div>
+        </div>
+      </template>
+    </Teleport>
   </AppLayout>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Toggle from '@/components/common/Toggle.vue'
@@ -743,6 +847,7 @@ import { extractApiErrorMessage } from '@/utils/apiError'
 import { platformBadgeLightClass, platformLabel } from '@/utils/platformColors'
 import {
   firstFrameApi,
+  type FirstFrameAccountGroupBrief,
   type FirstFrameAccountRow,
   type FirstFrameEffectiveSource,
   type FirstFrameGroupRow,
@@ -754,6 +859,8 @@ import {
 
 type TabKey = 'groups' | 'accounts'
 
+const MAX_INLINE_GROUPS = 3
+
 const appStore = useAppStore()
 const route = useRoute()
 const router = useRouter()
@@ -763,6 +870,7 @@ const overviewLoading = ref(false)
 const overviewError = ref('')
 const savingGlobal = ref(false)
 const batchSaving = ref(false)
+const enablingCurrentGroup = ref(false)
 
 const activeTab = ref<TabKey>(route.query.tab === 'accounts' ? 'accounts' : 'groups')
 
@@ -781,7 +889,7 @@ const groupsLoading = ref(false)
 const selectedGroupIds = ref<number[]>([])
 const savingGroupIds = ref<Set<number>>(new Set())
 
-// ── 账号 Tab 状态 ──
+// ── 账号 Tab 状态（groupId 必选：具体分组 ID 或 'ungrouped'） ──
 const accountQuery = reactive({
   platform: typeof route.query.platform === 'string' && route.query.platform !== 'composite' ? route.query.platform : '',
   groupId: typeof route.query.group_id === 'string' ? route.query.group_id : '',
@@ -793,10 +901,17 @@ const accountQuery = reactive({
 })
 const accountList = ref<FirstFrameAccountRow[]>([])
 const platformGroupOptions = ref<FirstFramePlatformGroupOption[]>([])
+const selectedGroupName = ref('')
+const selectedGroupEnabled = ref(true)
+const ungroupedAccountCount = ref(0)
 const accountsTotal = ref(0)
 const accountsLoading = ref(false)
 const selectedAccountIds = ref<number[]>([])
 const savingAccountIds = ref<Set<number>>(new Set())
+
+// ── 关联分组 +N 浮层状态 ──
+const popoverAccount = ref<FirstFrameAccountRow | null>(null)
+const popoverStyle = ref<Record<string, string>>({})
 
 const listLoading = computed(() => (activeTab.value === 'groups' ? groupsLoading.value : accountsLoading.value))
 
@@ -822,7 +937,7 @@ const accountStatusOptions = [
   { value: 'inactive', label: '停用 / 已过期' }
 ]
 
-// ── 平台下拉候选项：严格复用「创建分组」的全平台列表与固定展示优先级顺序（不按数量二次重排） ──
+// ── 平台下拉候选项：严格复用「创建分组」的全平台列表与固定展示优先级顺序 ──
 function isDefaultPlatformApplicable(platform: string): boolean {
   if (platform === 'composite' || platform === 'anthropic') return true
   return getPlatformSpec(platform)?.gateway === 'openai'
@@ -880,18 +995,32 @@ function isAccountRowApplicable(row: FirstFrameAccountRow): boolean {
   return row.effective_source !== 'not_applicable' && isCurrentAccountPlatformApplicable.value
 }
 
+// 账号 Tab 顶部分组必选下拉框（无“全部分组”，默认落到首个分组，末尾提供「未分组账号」）
 const accountGroupFilterOptions = computed(() => {
-  const opts: Array<{ value: string; label: string }> = [
-    { value: '', label: '全部分组' },
-    { value: 'ungrouped', label: '未分组' }
-  ]
+  const opts: Array<{
+    value: string
+    label: string
+    count: number
+    groupEnabled: boolean
+    isUngrouped: boolean
+  }> = []
   for (const g of platformGroupOptions.value) {
     const suffix = g.status !== 'active' ? '（停用）' : ''
     opts.push({
       value: String(g.id),
-      label: `${g.name}${suffix}`
+      label: `${g.name}${suffix}`,
+      count: g.account_count,
+      groupEnabled: Boolean(g.enabled),
+      isUngrouped: false
     })
   }
+  opts.push({
+    value: 'ungrouped',
+    label: '未分组账号',
+    count: ungroupedAccountCount.value,
+    groupEnabled: true,
+    isUngrouped: true
+  })
   return opts
 })
 
@@ -908,15 +1037,16 @@ const totalEnabledSummary = computed(() => {
   const gCount = overview.value.platforms.reduce((s, p) => s + (p.group_enabled_count || 0), 0)
   const aCount = overview.value.platforms.reduce((s, p) => s + (p.account_enabled_count || 0), 0)
   if (!gCount && !aCount) return '当前所有分组与账号均为默认关闭'
-  return `已开启 ${gCount} 个分组、${aCount} 个账号`
+  return `已开启 ${gCount} 个分组、涉及 ${aCount} 个账号`
 })
 
 const hasGroupFilterReset = computed(
   () => Boolean(groupQuery.status || groupQuery.override || groupQuery.search.trim())
 )
 
+// 分组是必选作用域，重置筛选仅清空状态/开关/搜索关键字，不清空当前所选分组
 const hasAccountFilterReset = computed(
-  () => Boolean(accountQuery.groupId || accountQuery.status || accountQuery.override || accountQuery.search.trim())
+  () => Boolean(accountQuery.status || accountQuery.override || accountQuery.search.trim())
 )
 
 // ── 多选计算属性 ──
@@ -933,7 +1063,70 @@ const allVisibleAccountsSelected = computed(
     selectableAccounts.value.length > 0 && selectableAccounts.value.every((a) => selectedAccountIdSet.value.has(a.id))
 )
 
-// ── 展示格式化辅助（零原始英文枚举泄露、零 #ID 泄露） ──
+// ── 关联分组展示与 +N 浮层辅助（对齐 AccountGroupsCell，不篡改筛选器） ──
+function inlineDisplayGroups(groups: FirstFrameAccountGroupBrief[]): FirstFrameAccountGroupBrief[] {
+  if (groups.length <= MAX_INLINE_GROUPS) return groups
+  return groups.slice(0, MAX_INLINE_GROUPS - 1)
+}
+
+function hiddenGroupsCount(groups: FirstFrameAccountGroupBrief[]): number {
+  if (groups.length <= MAX_INLINE_GROUPS) return 0
+  return groups.length - (MAX_INLINE_GROUPS - 1)
+}
+
+function accountGroupDotClass(grp: FirstFrameAccountGroupBrief): string {
+  if (grp.effective) return 'bg-emerald-500'
+  if (grp.account_enabled) return 'bg-amber-500'
+  return 'bg-gray-300 dark:bg-dark-400'
+}
+
+function accountGroupStatusTextClass(grp: FirstFrameAccountGroupBrief): string {
+  if (grp.effective) return 'font-medium text-emerald-700 dark:text-emerald-400'
+  if (grp.account_enabled) return 'font-medium text-amber-700 dark:text-amber-400'
+  return 'text-gray-400 dark:text-dark-400'
+}
+
+function formatGroupBadgeShortStatus(grp: FirstFrameAccountGroupBrief): string {
+  if (grp.effective) return '该组已生效过滤'
+  if (grp.account_enabled && !grp.enabled) return '账号已开 · 分组未开'
+  if (grp.account_enabled) return '该组账号已开'
+  return '该组未开启'
+}
+
+function formatGroupBadgeTooltip(grp: FirstFrameAccountGroupBrief): string {
+  return `${grp.name}：${formatGroupBadgeShortStatus(grp)}`
+}
+
+function openGroupsPopover(account: FirstFrameAccountRow, evt: MouseEvent) {
+  if (popoverAccount.value?.id === account.id) {
+    closeGroupsPopover()
+    return
+  }
+  const target = evt.currentTarget as HTMLElement | null
+  if (target) {
+    const rect = target.getBoundingClientRect()
+    const vw = window.innerWidth || 1280
+    const vh = window.innerHeight || 800
+    let top = rect.bottom + 8
+    let left = rect.left
+    if (top + 280 > vh) top = Math.max(8, rect.top - 280)
+    if (left + 380 > vw) left = Math.max(8, vw - 392)
+    popoverStyle.value = { top: `${top}px`, left: `${left}px` }
+  }
+  popoverAccount.value = account
+}
+
+function closeGroupsPopover() {
+  popoverAccount.value = null
+}
+
+function handleKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && popoverAccount.value) {
+    closeGroupsPopover()
+  }
+}
+
+// ── 展示格式化辅助 ──
 function formatPlatformName(platform: string): string {
   const opt = GROUP_PLATFORM_OPTIONS.find((o) => o.value === platform)
   if (opt) return opt.label
@@ -997,19 +1190,17 @@ function formatEffectiveSource(source: FirstFrameEffectiveSource): string {
     case 'group_off':
       return '分组默认关闭'
     case 'account_off':
-      return '账号默认关闭'
+      return '本组下未开启'
     case 'need_account_on':
       return '需同时开启组内账号'
     case 'need_group_on':
-      return '所属分组未开启'
+      return '当前分组开关未开启'
     case 'partial_accounts':
       return '组内部分账号开启'
-    case 'partial_groups':
-      return '部分所属分组开启'
     case 'both_on':
-      return '分组与账号均已开启'
+      return '本组与该账号均已开启'
     case 'ungrouped_account_on':
-      return '未分组账号已开启'
+      return '未分组请求已开启'
     case 'not_applicable':
     default:
       return '该平台暂不支持'
@@ -1047,55 +1238,37 @@ function formatGroupEffectiveNote(row: FirstFrameGroupRow): string {
     return `${row.enabled_account_count}/${row.account_count} 个账号开启`
   }
   if (row.effective_mode === 'pending_account') {
-    return row.account_count > 0 ? '组内账号均未开启' : '组内暂无适用账号'
+    return row.account_count > 0 ? '本组账号均未开启' : '本组暂无适用账号'
   }
   return formatEffectiveSource(row.effective_source)
 }
 
 function accountEffectiveDotClass(row: FirstFrameAccountRow): string {
-  if (row.effective_mode === 'partial' || row.effective_source === 'need_group_on') return 'bg-amber-500'
+  if (row.effective_source === 'need_group_on') return 'bg-amber-500'
   return row.effective ? 'bg-emerald-500' : 'bg-gray-300 dark:bg-dark-500'
 }
 
 function accountEffectiveTextClass(row: FirstFrameAccountRow): string {
-  if (row.effective_mode === 'partial' || row.effective_source === 'need_group_on') {
+  if (row.effective_source === 'need_group_on') {
     return 'font-medium text-amber-700 dark:text-amber-400'
   }
   return row.effective ? 'font-medium text-emerald-700 dark:text-emerald-400' : 'text-gray-500 dark:text-dark-300'
 }
 
 function formatAccountEffectiveLabel(row: FirstFrameAccountRow): string {
-  if (row.effective_mode === 'partial') return '部分分组过滤'
-  if (row.effective_source === 'need_group_on') return '待开启分组'
+  if (row.effective_source === 'need_group_on') return '待开启本分组'
   if (row.effective_source === 'ungrouped_account_on') return '无分组请求过滤'
   return row.effective ? '过滤' : '不过滤'
 }
 
 function formatAccountEffectiveNote(row: FirstFrameAccountRow): string {
-  if (row.effective_mode === 'partial') {
-    const onCount = row.groups.filter((g) => g.enabled).length
-    return `${onCount}/${row.groups.length} 个分组开启`
-  }
-  if (row.effective_source === 'need_group_on') {
-    if (accountQuery.groupId && accountQuery.groupId !== 'ungrouped') {
-      return '当前筛选分组未开启'
-    }
-    return '所属分组均未开启'
-  }
-  if (row.effective_source === 'both_on' && accountQuery.groupId && accountQuery.groupId !== 'ungrouped') {
-    return '当前分组与账号均开启'
+  if (row.effective_source === 'account_off' && accountQuery.groupId === 'ungrouped') {
+    return '未分组下默认关闭'
   }
   return formatEffectiveSource(row.effective_source)
 }
 
-function accountEffectiveTooltip(row: FirstFrameAccountRow): string {
-  if (row.effective_mode !== 'partial') return ''
-  const onNames = row.groups.filter((g) => g.enabled).map((g) => g.name)
-  const offNames = row.groups.filter((g) => !g.enabled).map((g) => g.name)
-  return `开启过滤的分组：${onNames.join('、') || '无'}\n未开启过滤的分组：${offNames.join('、') || '无'}`
-}
-
-// ── 路由 Query 同步与默认平台选择（严格遵循 GROUP_PLATFORM_OPTIONS / CONCRETE_PLATFORM_OPTIONS 排序优先级） ──
+// ── 路由 Query 同步与默认平台选择 ──
 function pickDefaultGroupPlatform(): string {
   const candidates = groupPlatformOptions.value
   if (groupQuery.platform && candidates.some((p) => p.value === groupQuery.platform)) {
@@ -1176,6 +1349,7 @@ async function loadGroups() {
 
 async function loadAccounts() {
   if (!accountQuery.platform) return
+  closeGroupsPopover()
   accountsLoading.value = true
   try {
     const res = await firstFrameApi.listAccounts({
@@ -1189,7 +1363,14 @@ async function loadAccounts() {
     })
     accountList.value = res.items
     platformGroupOptions.value = res.platform_groups
+    ungroupedAccountCount.value = res.ungrouped_account_count ?? 0
+    selectedGroupName.value = res.selected_group_name || ''
+    selectedGroupEnabled.value = Boolean(res.selected_group_enabled)
     accountsTotal.value = res.total
+    if (res.selected_group && accountQuery.groupId !== res.selected_group) {
+      accountQuery.groupId = res.selected_group
+      syncRouteQuery()
+    }
     if (overview.value) {
       overview.value.config = res.config
       overview.value.version = res.version
@@ -1224,6 +1405,7 @@ async function refreshCurrentTab() {
 // ── Tab 与筛选联动 ──
 function switchTab(next: TabKey) {
   if (activeTab.value === next) return
+  closeGroupsPopover()
   activeTab.value = next
   if (next === 'accounts' && overview.value) {
     if (groupQuery.platform && groupQuery.platform !== 'composite' && accountQuery.platform !== groupQuery.platform) {
@@ -1317,20 +1499,19 @@ function onAccountPlatformChange(val: string | number | boolean | null) {
   void loadAccounts()
 }
 
-function onAccountFilterChange(field: 'groupId' | 'status' | 'override', val: string | number | boolean | null) {
-  accountQuery[field] = typeof val === 'string' ? val : ''
-  accountQuery.page = 1
-  selectedAccountIds.value = []
-  if (field === 'groupId') syncRouteQuery()
-  void loadAccounts()
-}
-
-function filterByAccountGroup(groupId: number) {
-  const next = String(groupId)
-  accountQuery.groupId = accountQuery.groupId === next ? '' : next
+function onAccountGroupScopeChange(val: string | number | boolean | null) {
+  if (typeof val !== 'string' || !val || val === accountQuery.groupId) return
+  accountQuery.groupId = val
   accountQuery.page = 1
   selectedAccountIds.value = []
   syncRouteQuery()
+  void loadAccounts()
+}
+
+function onAccountFilterChange(field: 'status' | 'override', val: string | number | boolean | null) {
+  accountQuery[field] = typeof val === 'string' ? val : ''
+  accountQuery.page = 1
+  selectedAccountIds.value = []
   void loadAccounts()
 }
 
@@ -1341,13 +1522,11 @@ function onAccountSearch() {
 }
 
 function resetAccountFilters() {
-  accountQuery.groupId = ''
   accountQuery.status = ''
   accountQuery.override = ''
   accountQuery.search = ''
   accountQuery.page = 1
   selectedAccountIds.value = []
-  syncRouteQuery()
   void loadAccounts()
 }
 
@@ -1395,7 +1574,7 @@ function toggleSelectAllAccounts(e: Event) {
   selectedAccountIds.value = checked ? selectableAccounts.value.map((a) => a.id) : []
 }
 
-// ── 保存操作（全局 / 单行独立 loading / 批量） ──
+// ── 保存操作（全局 / 分组 / 当前分组作用域下账号） ──
 async function saveGlobal(enabled: boolean) {
   if (!overview.value || savingGlobal.value) return
   savingGlobal.value = true
@@ -1432,6 +1611,21 @@ async function onGroupSwitchChange(row: FirstFrameGroupRow, next: boolean) {
   }
 }
 
+async function enableSelectedGroupDirectly() {
+  const gid = Number(accountQuery.groupId)
+  if (!gid || gid <= 0 || enablingCurrentGroup.value) return
+  enablingCurrentGroup.value = true
+  try {
+    await firstFrameApi.setGroup(gid, true)
+    await Promise.all([loadOverview(), loadAccounts()])
+    appStore.showSuccess(`已开启分组「${selectedGroupName.value || gid}」首帧过滤`)
+  } catch (e) {
+    appStore.showError(extractApiErrorMessage(e))
+  } finally {
+    enablingCurrentGroup.value = false
+  }
+}
+
 async function applyGroupsBatch(value: boolean) {
   if (!selectedGroupIds.value.length || batchSaving.value) return
   batchSaving.value = true
@@ -1449,14 +1643,17 @@ async function applyGroupsBatch(value: boolean) {
 }
 
 async function onAccountSwitchChange(row: FirstFrameAccountRow, next: boolean) {
-  if (next === row.enabled || savingAccountIds.value.has(row.id)) return
+  if (!accountQuery.groupId || next === row.enabled || savingAccountIds.value.has(row.id)) return
   const nextSet = new Set(savingAccountIds.value)
   nextSet.add(row.id)
   savingAccountIds.value = nextSet
   try {
-    await firstFrameApi.setAccount(row.id, next)
+    await firstFrameApi.setAccount(accountQuery.groupId, row.id, next)
     await Promise.all([loadOverview(), loadAccounts()])
-    appStore.showSuccess(next ? `已开启账号「${row.name}」首帧过滤` : `已关闭账号「${row.name}」首帧过滤`)
+    const scopeTitle = accountQuery.groupId === 'ungrouped' ? '未分组' : `分组「${selectedGroupName.value}」`
+    appStore.showSuccess(
+      next ? `已在${scopeTitle}下开启账号「${row.name}」` : `已在${scopeTitle}下关闭账号「${row.name}」`
+    )
   } catch (e) {
     appStore.showError(extractApiErrorMessage(e))
     await loadAccounts()
@@ -1468,14 +1665,15 @@ async function onAccountSwitchChange(row: FirstFrameAccountRow, next: boolean) {
 }
 
 async function applyAccountsBatch(value: boolean) {
-  if (!selectedAccountIds.value.length || batchSaving.value) return
+  if (!accountQuery.groupId || !selectedAccountIds.value.length || batchSaving.value) return
   batchSaving.value = true
   try {
     const count = selectedAccountIds.value.length
-    await firstFrameApi.setAccountsBatch(selectedAccountIds.value, value)
+    await firstFrameApi.setAccountsBatch(accountQuery.groupId, selectedAccountIds.value, value)
     selectedAccountIds.value = []
     await Promise.all([loadOverview(), loadAccounts()])
-    appStore.showSuccess(`已批量${value ? '开启' : '关闭'} ${count} 个账号的首帧过滤开关`)
+    const scopeTitle = accountQuery.groupId === 'ungrouped' ? '未分组' : `分组「${selectedGroupName.value}」`
+    appStore.showSuccess(`已在${scopeTitle}下批量${value ? '开启' : '关闭'} ${count} 个账号`)
   } catch (e) {
     appStore.showError(extractApiErrorMessage(e))
   } finally {
@@ -1484,6 +1682,11 @@ async function applyAccountsBatch(value: boolean) {
 }
 
 onMounted(() => {
+  window.addEventListener('keydown', handleKeydown)
   void initPage()
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', handleKeydown)
 })
 </script>
