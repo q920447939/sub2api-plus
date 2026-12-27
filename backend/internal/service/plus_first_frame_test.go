@@ -11,9 +11,62 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/tidwall/gjson"
 	coderws "github.com/coder/websocket"
 )
+
+type captureFirstFrameFilter struct {
+	lastGroup   *Group
+	lastAccount *Account
+	allow       func(g *Group, a *Account) bool
+}
+
+func (c *captureFirstFrameFilter) Enabled(_ context.Context, g *Group, a *Account) bool {
+	c.lastGroup = g
+	c.lastAccount = a
+	if c.allow != nil {
+		return c.allow(g, a)
+	}
+	return false
+}
+
+func (c *captureFirstFrameFilter) NewSession(_ bool) PlusFirstFrameSession {
+	return &fakeFirstFrameSession{}
+}
+
+func TestPlusNewUpstreamFirstFrameSessionUsesEffectiveContextGroupAndAccount(t *testing.T) {
+	prev := plusFirstFrame.Load()
+	t.Cleanup(func() { plusFirstFrame.Store(prev) })
+
+	capFilter := &captureFirstFrameFilter{
+		allow: func(g *Group, a *Account) bool {
+			return g != nil && g.ID == 202 && a != nil && a.ID == 88
+		},
+	}
+	SetPlusFirstFrameFilter(capFilter)
+
+	// account == nil 时必须安全返回 nil，不触发创建会话
+	origGroup := &Group{ID: 101, Platform: PlatformAntigravity}
+	ctx := context.WithValue(context.Background(), ctxkey.Group, origGroup)
+	if sess := plusNewUpstreamFirstFrameSession(ctx, nil); sess != nil {
+		t.Fatal("account 为 nil 时不应创建首帧过滤会话")
+	}
+
+	// 原分组 101 未开启，之后触发兜底切组更新 ctxkey.Group 为 202 → 必须按兜底分组 202 判定生效
+	acct := &Account{ID: 88, Platform: PlatformAnthropic}
+	if sess := plusNewUpstreamFirstFrameSession(ctx, acct); sess != nil {
+		t.Fatal("原分组 101 未开启时不应启用首帧过滤")
+	}
+	fallbackGroup := &Group{ID: 202, Platform: PlatformAnthropic}
+	fallbackCtx := context.WithValue(ctx, ctxkey.Group, fallbackGroup)
+	if sess := plusNewUpstreamFirstFrameSession(fallbackCtx, acct); sess == nil {
+		t.Fatal("兜底切组同步 ctxkey.Group=202 后应按实际执行的兜底分组开启会话")
+	}
+	if capFilter.lastGroup == nil || capFilter.lastGroup.ID != 202 || capFilter.lastAccount == nil || capFilter.lastAccount.ID != 88 {
+		t.Fatalf("传入 Enabled 的分组/账号不符合预期: group=%+v account=%+v", capFilter.lastGroup, capFilter.lastAccount)
+	}
+}
 
 type fakeFirstFrameSession struct {
 	dropPrefix string

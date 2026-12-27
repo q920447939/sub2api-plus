@@ -36,8 +36,8 @@ var errPlusFirstFramePlaceholderOnly = errors.New(plusPlaceholderOnlyMessage)
 
 // PlusFirstFrameFilter 由 plus/firstframe 实现
 type PlusFirstFrameFilter interface {
-	// Enabled 本次请求是否启用首帧过滤（全局关全关；开时 账号 > 分组 > 全局）
-	Enabled(ctx context.Context, groupID int64, accountExtra map[string]any) bool
+	// Enabled 本次请求是否启用首帧过滤（AND 语义：总开关开 + 账号已开 + 若有分组则分组也已开，且平台适用）
+	Enabled(ctx context.Context, group *Group, account *Account) bool
 	NewSession(enabled bool) PlusFirstFrameSession
 }
 
@@ -263,20 +263,16 @@ func (s *OpenAIGatewayService) plusNewFirstFrameSession(ctx context.Context, acc
 
 func plusNewUpstreamFirstFrameSession(ctx context.Context, account *Account) PlusFirstFrameSession {
 	f := plusFirstFrameFilter()
-	if f == nil {
+	if f == nil || account == nil {
 		return nil
 	}
-	var groupID int64
+	var group *Group
 	if ctx != nil {
 		if g, ok := ctx.Value(ctxkey.Group).(*Group); ok && g != nil {
-			groupID = g.ID
+			group = g
 		}
 	}
-	var extra map[string]any
-	if account != nil {
-		extra = account.Extra
-	}
-	if !f.Enabled(ctx, groupID, extra) {
+	if !f.Enabled(ctx, group, account) {
 		return nil
 	}
 	return f.NewSession(true)

@@ -61,73 +61,81 @@ describe('FirstFrameView', () => {
     Object.values(apiMock).forEach((fn) => fn.mockReset())
 
     apiMock.overview.mockResolvedValue({
-      config: { enabled: true, groups: { '102': false } },
+      config: { enabled: true, groups: { '101': true }, accounts: { '2': true } },
       version: 3,
       platforms: [
         {
           platform: 'openai',
           display_name: 'OpenAI',
+          applicable: true,
           supports_groups: true,
           supports_accounts: true,
           group_count: 2,
           active_group_count: 1,
-          group_override_count: 1,
+          group_enabled_count: 1,
           account_count: 2,
           active_account_count: 1,
-          account_override_count: 0
+          account_enabled_count: 1
         },
         {
           platform: 'grok',
           display_name: 'Grok',
+          applicable: true,
           supports_groups: true,
           supports_accounts: true,
           group_count: 1,
           active_group_count: 1,
-          group_override_count: 0,
+          group_enabled_count: 0,
           account_count: 1,
           active_account_count: 1,
-          account_override_count: 0
+          account_enabled_count: 0
         },
         {
           platform: 'composite',
           display_name: '组合分组',
+          applicable: true,
           supports_groups: true,
           supports_accounts: false,
           group_count: 0,
           active_group_count: 0,
-          group_override_count: 0,
+          group_enabled_count: 0,
           account_count: 0,
           active_account_count: 0,
-          account_override_count: 0
+          account_enabled_count: 0
         }
       ]
     })
 
     apiMock.listGroups.mockResolvedValue({
-      config: { enabled: true, groups: { '102': false } },
+      config: { enabled: true, groups: { '101': true }, accounts: { '2': true } },
       version: 3,
       platform: 'openai',
+      applicable: true,
       items: [
         {
           id: 101,
           name: '主力高速池',
           platform: 'openai',
+          applicable: true,
           status: 'active',
           account_count: 2,
-          account_override_count: 1,
-          explicit: null,
+          enabled_account_count: 1,
+          enabled: true,
           effective: true,
-          effective_source: 'inherit_global'
+          effective_mode: 'partial',
+          effective_source: 'partial_accounts'
         },
         {
           id: 102,
           name: '旧归档渠道',
           platform: 'openai',
+          applicable: true,
           status: 'inactive',
-          account_count: 0,
-          account_override_count: 0,
-          explicit: false,
+          account_count: 1,
+          enabled_account_count: 0,
+          enabled: false,
           effective: false,
+          effective_mode: 'off',
           effective_source: 'group_off'
         }
       ],
@@ -137,9 +145,10 @@ describe('FirstFrameView', () => {
     })
 
     apiMock.listAccounts.mockResolvedValue({
-      config: { enabled: true, groups: { '102': false } },
+      config: { enabled: true, groups: { '101': true }, accounts: { '2': true } },
       version: 3,
       platform: 'openai',
+      applicable: true,
       platform_groups: [
         { id: 101, name: '主力高速池', platform: 'openai', status: 'active', account_count: 2 },
         { id: 102, name: '旧归档渠道', platform: 'openai', status: 'inactive', account_count: 1 }
@@ -149,18 +158,19 @@ describe('FirstFrameView', () => {
           id: 2,
           name: '中转一号',
           platform: 'openai',
+          applicable: true,
           type: 'apikey',
           status: 'active',
           schedulable: false,
           runtime_status: 'unschedulable',
           groups: [
-            { id: 101, name: '主力高速池', platform: 'openai', status: 'active', effective: true },
-            { id: 102, name: '旧归档渠道', platform: 'openai', status: 'inactive', effective: false }
+            { id: 101, name: '主力高速池', platform: 'openai', status: 'active', enabled: true, effective: true },
+            { id: 102, name: '旧归档渠道', platform: 'openai', status: 'inactive', enabled: false, effective: false }
           ],
-          explicit: null,
+          enabled: true,
           effective: true,
           effective_mode: 'partial',
-          effective_source: 'inherit_group_partial'
+          effective_source: 'partial_groups'
         }
       ],
       total: 1,
@@ -180,29 +190,33 @@ describe('FirstFrameView', () => {
       }
     })
 
-  it('默认进入分组 Tab、自动按首个有数据的适用平台查询，不使用原生 select，不泄露 #ID 与 inactive 英文', async () => {
+  it('默认进入分组 Tab、展示默认关闭与 AND 生效规则，不使用原生 select，不泄露 #ID 与裸英文枚举', async () => {
     const w = mountView()
     await flushPromises()
 
     expect(apiMock.overview).toHaveBeenCalledTimes(1)
     expect(apiMock.listGroups).toHaveBeenCalledWith(expect.objectContaining({ platform: 'openai', page: 1 }))
-    // 不使用任何浏览器原生 <select>
     expect(w.findAll('select')).toHaveLength(0)
 
     const text = w.text()
+    expect(text).toContain('总开关已开启 + 所属分组已开启 + 命中账号已开启')
+    expect(text).toContain('已开启 1 个分组、1 个账号')
     expect(text).toContain('主力高速池')
     expect(text).toContain('旧归档渠道')
-    // 状态必须展示中文「正常 / 停用」，绝不出现裸英文 inactive
+    expect(text).toContain('部分账号过滤')
+    expect(text).toContain('1/2 个已开启')
+    expect(text).toContain('分组默认关闭')
     expect(text).toContain('正常')
     expect(text).toContain('停用')
     expect(text).not.toContain('inactive')
-    // 不展示 #101 / #102 等内部 ID
+    expect(text).not.toContain('继承全局')
     expect(text).not.toContain('#101')
     expect(text).not.toContain('#102')
     w.unmount()
   })
 
-  it('点击分组关联账号可联动跳到账号 Tab 并自动带入平台与分组筛选，展示真实运行状态且无 #ID', async () => {
+  it('点击分组关联账号可联动跳到账号 Tab 并自动带入平台与分组筛选，支持二态开关直接切换', async () => {
+    apiMock.setAccount.mockResolvedValue({ id: 2, value: false })
     const w = mountView()
     await flushPromises()
 
@@ -218,14 +232,66 @@ describe('FirstFrameView', () => {
     expect(text).toContain('中转一号')
     expect(text).toContain('未启用调度')
     expect(text).toContain('部分分组过滤')
+    expect(text).not.toContain('继承上级')
     expect(text).not.toContain('#2')
     expect(text).not.toContain('apikey')
+
+    // 点击行内 Toggle 直接关闭账号开关
+    const acctToggle = w.find('[data-testid="first-frame-account-switch"] button[role="switch"]')
+    expect(acctToggle.exists()).toBe(true)
+    await acctToggle.trigger('click')
+    await flushPromises()
+    expect(apiMock.setAccount).toHaveBeenCalledWith(2, false)
     w.unmount()
   })
 
-  it('平台下拉框严格复用「创建分组」全平台列表与固定排序优先级（Anthropic 排第一，绝不按数量重排，不适用平台标注暂不适用）', async () => {
+  it('分组开启但组内 0 个账号开启时明确提示「待开启账号 · 组内账号均未开启」且无恢复继承按钮', async () => {
+    apiMock.listGroups.mockResolvedValueOnce({
+      config: { enabled: true, groups: { '105': true }, accounts: {} },
+      version: 4,
+      platform: 'openai',
+      applicable: true,
+      items: [
+        {
+          id: 105,
+          name: '新接入分组',
+          platform: 'openai',
+          applicable: true,
+          status: 'active',
+          account_count: 3,
+          enabled_account_count: 0,
+          enabled: true,
+          effective: false,
+          effective_mode: 'pending_account',
+          effective_source: 'need_account_on'
+        }
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20
+    })
+
+    const w = mountView()
+    await flushPromises()
+
+    expect(w.text()).toContain('待开启账号')
+    expect(w.text()).toContain('0 个账号开启')
+
+    // 勾选后批量操作条仅提供批量开启/批量关闭，不再有恢复继承全局
+    const rowCheckbox = w.find('[data-testid="first-frame-group-row"] input[type="checkbox"]')
+    await rowCheckbox.setValue(true)
+    await flushPromises()
+    const bulkBar = w.find('[data-testid="first-frame-group-bulk-bar"]')
+    expect(bulkBar.exists()).toBe(true)
+    expect(bulkBar.text()).toContain('批量开启')
+    expect(bulkBar.text()).toContain('批量关闭')
+    expect(bulkBar.text()).not.toContain('继承')
+    w.unmount()
+  })
+
+  it('平台下拉框严格复用「创建分组」全平台列表与固定排序优先级（Anthropic 排第一，不适用平台只读展示无开关）', async () => {
     apiMock.overview.mockResolvedValueOnce({
-      config: { enabled: true, groups: {} },
+      config: { enabled: true, groups: {}, accounts: {} },
       version: 5,
       platforms: [
         {
@@ -236,10 +302,10 @@ describe('FirstFrameView', () => {
           supports_accounts: true,
           group_count: 2,
           active_group_count: 2,
-          group_override_count: 0,
+          group_enabled_count: 0,
           account_count: 3,
           active_account_count: 3,
-          account_override_count: 0
+          account_enabled_count: 0
         },
         {
           platform: 'openai',
@@ -249,10 +315,10 @@ describe('FirstFrameView', () => {
           supports_accounts: true,
           group_count: 99,
           active_group_count: 99,
-          group_override_count: 0,
+          group_enabled_count: 0,
           account_count: 99,
           active_account_count: 99,
-          account_override_count: 0
+          account_enabled_count: 0
         },
         {
           platform: 'gemini',
@@ -262,15 +328,15 @@ describe('FirstFrameView', () => {
           supports_accounts: true,
           group_count: 4,
           active_group_count: 4,
-          group_override_count: 0,
+          group_enabled_count: 0,
           account_count: 6,
           active_account_count: 6,
-          account_override_count: 0
+          account_enabled_count: 0
         }
       ]
     })
     apiMock.listGroups.mockResolvedValueOnce({
-      config: { enabled: true, groups: {} },
+      config: { enabled: true, groups: {}, accounts: {} },
       version: 5,
       platform: 'anthropic',
       applicable: true,
@@ -282,10 +348,11 @@ describe('FirstFrameView', () => {
           applicable: true,
           status: 'active',
           account_count: 3,
-          account_override_count: 0,
-          explicit: null,
-          effective: true,
-          effective_source: 'inherit_global'
+          enabled_account_count: 0,
+          enabled: false,
+          effective: false,
+          effective_mode: 'off',
+          effective_source: 'group_off'
         }
       ],
       total: 1,
@@ -296,10 +363,9 @@ describe('FirstFrameView', () => {
     const w = mountView()
     await flushPromises()
 
-    // 即使 OpenAI 分组数 (99) 远大于 Anthropic (2)，默认优先级也必须先命中排第一位的 Anthropic
     expect(apiMock.listGroups).toHaveBeenCalledWith(expect.objectContaining({ platform: 'anthropic', page: 1 }))
+    expect(w.text()).toContain('当前所有分组与账号均为默认关闭')
 
-    // 展开平台下拉框，校验候选项顺序与 GROUP_PLATFORM_OPTIONS 100% 一致
     const platformSelectTrigger = w.find('[data-testid="first-frame-group-platform-select"] button.select-trigger')
     expect(platformSelectTrigger.exists()).toBe(true)
     await platformSelectTrigger.trigger('click')
@@ -311,13 +377,11 @@ describe('FirstFrameView', () => {
     expectedLabels.forEach((label, idx) => {
       expect(optionItems[idx]?.textContent).toContain(label)
     })
-    // Gemini / Antigravity / TypeSafe 在下拉中明确标注「暂不适用」
     const geminiIdx = GROUP_PLATFORM_OPTIONS.findIndex((o) => o.value === 'gemini')
     expect(optionItems[geminiIdx]?.textContent).toContain('暂不适用')
 
-    // 点击选择 Gemini：只读展示列表并出现不适用提示，不渲染可编辑过滤下拉开关
     apiMock.listGroups.mockResolvedValueOnce({
-      config: { enabled: true, groups: {} },
+      config: { enabled: true, groups: {}, accounts: {} },
       version: 5,
       platform: 'gemini',
       applicable: false,
@@ -329,9 +393,10 @@ describe('FirstFrameView', () => {
           applicable: false,
           status: 'active',
           account_count: 2,
-          account_override_count: 0,
-          explicit: null,
+          enabled_account_count: 0,
+          enabled: false,
           effective: false,
+          effective_mode: 'off',
           effective_source: 'not_applicable'
         }
       ],

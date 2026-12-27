@@ -86,9 +86,10 @@ func (h *Handler) getAccounts(c *gin.Context) {
 
 // SaveGlobalRequest 全局配置保存请求。
 type SaveGlobalRequest struct {
-	Enabled bool            `json:"enabled"`
-	Groups  map[string]bool `json:"groups"`
-	Version int64           `json:"version"`
+	Enabled  bool            `json:"enabled"`
+	Groups   map[string]bool `json:"groups"`
+	Accounts map[string]bool `json:"accounts"`
+	Version  int64           `json:"version"`
 }
 
 // putSettings PUT /plus/admin/first-frame/settings
@@ -187,6 +188,7 @@ func (h *Handler) saveError(c *gin.Context, err error) {
 		return
 	}
 	if errors.Is(err, errInvalidGroupKey) ||
+		errors.Is(err, errInvalidAccountKey) ||
 		errors.Is(err, errInvalidGroupID) ||
 		errors.Is(err, errInvalidAccountID) ||
 		errors.Is(err, errPlatformRequired) ||

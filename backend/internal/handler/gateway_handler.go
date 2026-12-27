@@ -1298,6 +1298,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						}
 						// 兜底重试按"直接请求兜底分组"处理：清除强制平台与原分组的 composite 路由/池上下文，允许按兜底分组调度
 						ctx := service.WithoutCompositeRouteContext(context.WithValue(c.Request.Context(), ctxkey.ForcePlatform, ""))
+						ctx = context.WithValue(ctx, ctxkey.Group, fallbackGroup) // [plus] 兜底切组时同步 ctxkey.Group，供首帧过滤按实际执行分组判定
 						c.Request = c.Request.WithContext(ctx)
 						currentAPIKey = fallbackAPIKey
 						currentSubscription = nil
